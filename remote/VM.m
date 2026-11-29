@@ -256,7 +256,7 @@ static struct VMObject vm_get_object_impl(uint64_t map, uint64_t address, uint64
     // the stack vm_get_object -> vm_map_find_entry -> vm_map_iterate_entries ->
     // kreadbuf -> early_kread -> set_target_kaddr -> setsockopt.
     uint64_t entryAddr = knownEntry ? knownEntry : vm_map_find_entry(map, address);
-    if (!entryAddr) {
+    if (!entryAddr || !is_kaddr_valid(entryAddr) || (entryAddr & 0x7ULL) != 0) {
         // Rate limited rather than removed. A miss on an address the game has
         // freed is an expected event at a match boundary -- the caller asked for
         // a page that is genuinely gone -- so this used to print once per read
@@ -276,7 +276,7 @@ static struct VMObject vm_get_object_impl(uint64_t map, uint64_t address, uint64
     }
 
     struct vm_map_entry entry = {0};
-    kreadbuf(entryAddr, &entry, sizeof(struct vm_map_entry));
+    kreadbuf(entryAddr, &entry, VME_ENTRY_ZONE_BYTES);
     if (entry.links.end <= entry.links.start ||
         address < entry.links.start || address >= entry.links.end) {
         return result;
