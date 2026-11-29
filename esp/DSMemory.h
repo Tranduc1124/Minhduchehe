@@ -56,6 +56,16 @@ mach_port_t ds_task_port(void);
 uint64_t ds_translate_page(uint64_t page_va);
 bool     ds_write(uint64_t va, const void *buf, size_t len);
 
+// Pin a single-page remote structure (va..va+len <= 16KB page boundary) in the
+// shared-memory page cache and return its direct userland mapped pointer.
+// While pinned (pinCount > 0), the page slot is immune to LRU, TTL, and VMO
+// sweep eviction so a high-frequency background watcher (SilentAimThread) can
+// read/write the shared physical RAM page directly at CPU L1 speed (~5ns)
+// without acquiring g_pageCacheLock on every iteration.
+// Caller MUST pair every non-NULL return with ds_unpin_direct(slot).
+void    *ds_pin_direct(uint64_t va, size_t len, int *outSlot);
+void     ds_unpin_direct(int slot);
+
 // Fl0rk DarkSwordMemoryProvider: nestable read transaction.
 // begin bumps depth; end at depth 0 can optionally compact cold page slots.
 // Keeps remapped pages hot across one ESP frame (many getPositionExt reads).

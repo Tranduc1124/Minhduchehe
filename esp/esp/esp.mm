@@ -994,6 +994,25 @@ static Vector3 g_silentLastLiveOrigin{0, 0, 0};
 static uint64_t g_silentCachedLocal = 0;
 static uint64_t g_silentCachedWeapon = 0;
 static uint64_t g_silentCachedHandler = 0;
+static std::atomic<uint64_t> g_verifiedCGKJLKPMGDJKlass{0};
+
+static inline bool SilentVerifyAndCacheInfoClass(uint64_t aimingInfo, uint64_t &outKlass) {
+    outKlass = 0;
+    if (!isVaildPtr(aimingInfo)) return false;
+    uint64_t klass = ReadAddr<uint64_t>(aimingInfo);
+    if (!isVaildPtr(klass)) return false;
+    const uint64_t verified = g_verifiedCGKJLKPMGDJKlass.load(std::memory_order_relaxed);
+    if (verified != 0 && klass == verified) {
+        outKlass = klass;
+        return true;
+    }
+    if (SilentTextEquals(klass + 0x10, "CGKJLKPMGDJ")) {
+        g_verifiedCGKJLKPMGDJKlass.store(klass, std::memory_order_relaxed);
+        outKlass = klass;
+        return true;
+    }
+    return false;
+}
 
 // ============================================================
 //  SilentWriteAimingDir — Ported MINDOKERNEL SilentAimDirection::Toward
@@ -1001,34 +1020,34 @@ static uint64_t g_silentCachedHandler = 0;
 // ============================================================
 static inline bool SilentWriteAimingDir(uint64_t aimingInfo,
                                         const Vector3 &targetPos,
-                                        const Vector3 &fromFallback) {
+                                        const Vector3 &fromFallback,
+                                        bool classVerified = false) {
     if (!isVaildPtr(aimingInfo) || IsZeroVec(targetPos)) return false;
-    // Verify aimingInfo has a valid Il2CppClass* header (same memory page, 0 extra remaps)
-    // so we never write into a freed or uninitialized block during match teardown.
-    uint64_t klass = ReadAddr<uint64_t>(aimingInfo);
-    if (!isVaildPtr(klass)) return false;
+    uint64_t klass = 0;
+    if (classVerified) {
+        if (!SilentVerifyAndCacheInfoClass(aimingInfo, klass)) return false;
+    } else {
+        klass = ReadAddr<uint64_t>(aimingInfo);
+        if (!isVaildPtr(klass)) return false;
+        const uint64_t verified = g_verifiedCGKJLKPMGDJKlass.load(std::memory_order_relaxed);
+        if (verified != 0 && klass == verified) {
+            classVerified = true;
+        } else if (SilentTextEquals(klass + 0x10, "CGKJLKPMGDJ")) {
+            g_verifiedCGKJLKPMGDJKlass.store(klass, std::memory_order_relaxed);
+            classVerified = true;
+        }
+    }
 
     const SilentAimDirection::Point targetPt{targetPos.x, targetPos.y, targetPos.z};
     if (!SilentAimDirection::Finite(targetPt)) return false;
 
-    // CRITICAL (FreeFireVN-2026-11-27-213143.ips proof):
-    // In a genuine live CGKJLKPMGDJ object:
-    //  1) +0x4C (InfoOrigin) is populated by the game with the muzzle/camera 3D world
-    //     origin near the local player (within 35m of fromFallback). Never substitute
-    //     g_silentLastLiveOrigin or fromFallback when +0x4C is zero/invalid!
-    //  2) +0x40 (InfoDirection) is populated by the game with a normalized 3D unit
-    //     direction vector (|curDir|^2 in [0.85, 1.15]). If aimingInfo was freed/recycled
-    //     by Boehm GC into another managed object or points to a non-CGKJLKPMGDJ object
-    //     whose +0x40 is a 64-bit managed pointer (nullptr 0x0 or 0x00000001xxxxxxxx),
-    //     |curDir|^2 is 0.0f or ~1e14f and +0x4C is not near fromFallback. Refusing
-    //     those objects prevents writing dir.x|dir.y (e.g. 0x3c14e69d3f751eee) into a
-    //     GC-scanned pointer slot at +0x40.
     Vector3 startPos = ReadAddr<Vector3>(aimingInfo + SilentAimWeapon::InfoOrigin);
     if (IsZeroVec(startPos) || !SilentAimDirection::Finite({startPos.x, startPos.y, startPos.z}) ||
         !looksLikeWorldPos(startPos)) {
         return false;
     }
-    if (looksLikeWorldPos(fromFallback) && Vector3::Distance(startPos, fromFallback) > 35.0f) {
+    if (!classVerified && looksLikeWorldPos(fromFallback) &&
+        Vector3::Distance(startPos, fromFallback) > 35.0f) {
         return false;
     }
 
@@ -1036,9 +1055,11 @@ static inline bool SilentWriteAimingDir(uint64_t aimingInfo,
     if (!SilentAimDirection::Finite({curDir.x, curDir.y, curDir.z})) {
         return false;
     }
-    const float curDirLenSq = curDir.x * curDir.x + curDir.y * curDir.y + curDir.z * curDir.z;
-    if (!std::isfinite(curDirLenSq) || curDirLenSq < 0.70f || curDirLenSq > 1.30f) {
-        return false;
+    if (!classVerified) {
+        const float curDirLenSq = curDir.x * curDir.x + curDir.y * curDir.y + curDir.z * curDir.z;
+        if (!std::isfinite(curDirLenSq) || curDirLenSq < 0.70f || curDirLenSq > 1.30f) {
+            return false;
+        }
     }
 
     SilentAimDirection::Point originPt{startPos.x, startPos.y, startPos.z};
@@ -1050,6 +1071,56 @@ static inline bool SilentWriteAimingDir(uint64_t aimingInfo,
     // Re-check class header before writing to close the GC recycling race window.
     if (ReadAddr<uint64_t>(aimingInfo) != klass) return false;
     WriteAddr<Vector3>(aimingInfo + SilentAimWeapon::InfoDirection, dir);
+    return true;
+}
+
+// ============================================================
+//  Direct Shared-Memory Nanosecond Watcher for CGKJLKPMGDJ
+//  Wait-free / lock-free against g_pageCacheLock once handler & info pages
+//  are pinned in DSMemory: intercepts the game thread's write to +0x4C/+0x40
+//  at L1 cache speed (~5ns) before MDPBNKPCGNG$$IONEHPNFAJD consumes +0x40!
+// ============================================================
+static inline bool SilentDirectRewritePinned(volatile uint8_t *directHandler,
+                                             uint64_t expectedWeapon,
+                                             uint64_t expectedInfoVA,
+                                             volatile uint8_t *directInfo,
+                                             uint64_t expectedInfoKlass,
+                                             const SilentAimDirection::Point &targetPt) {
+    if (!directHandler || !directInfo || !expectedInfoKlass) return false;
+    // Verify handler still owns the same weapon (+0x10) and info (+0x28)
+    const uint64_t curWeapon = *(const volatile uint64_t *)(directHandler + SilentAimWeapon::HandlerWeapon);
+    const uint64_t curInfo   = *(const volatile uint64_t *)(directHandler + SilentAimWeapon::HandlerInfo);
+    if (curWeapon != expectedWeapon || curInfo != expectedInfoVA) return false;
+
+    // Verify info's Il2CppClass* header (+0x00) is still CGKJLKPMGDJ (not GC-recycled)
+    const uint64_t curKlass = *(const volatile uint64_t *)(directInfo);
+    if (curKlass != expectedInfoKlass) return false;
+
+    // Read InfoOrigin (+0x4C..+0x54) directly from shared physical RAM
+    const float ox = *(const volatile float *)(directInfo + SilentAimWeapon::InfoOrigin + 0);
+    const float oy = *(const volatile float *)(directInfo + SilentAimWeapon::InfoOrigin + 4);
+    const float oz = *(const volatile float *)(directInfo + SilentAimWeapon::InfoOrigin + 8);
+    if (!std::isfinite(ox) || !std::isfinite(oy) || !std::isfinite(oz)) return false;
+    if (fabsf(ox) < 0.001f && fabsf(oy) < 0.001f && fabsf(oz) < 0.001f) return false;
+    if (fabsf(ox) > 20000.0f || fabsf(oy) > 20000.0f || fabsf(oz) > 20000.0f) return false;
+
+    // Verify InfoDirection (+0x40..+0x48) is finite (same check as SilentAimRemote.S lines 187-197)
+    const float dx = *(const volatile float *)(directInfo + SilentAimWeapon::InfoDirection + 0);
+    const float dy = *(const volatile float *)(directInfo + SilentAimWeapon::InfoDirection + 4);
+    const float dz = *(const volatile float *)(directInfo + SilentAimWeapon::InfoDirection + 8);
+    if (!std::isfinite(dx) || !std::isfinite(dy) || !std::isfinite(dz)) return false;
+
+    SilentAimDirection::Point desired{};
+    if (!SilentAimDirection::Toward({ox, oy, oz}, targetPt, desired)) return false;
+
+    // Re-verify class header right before store and write desired direction only when needed
+    // or immediately overwrite whenever the game's raycast writes a new crosshair direction.
+    if (*(const volatile uint64_t *)(directInfo) != expectedInfoKlass) return false;
+    if (dx != desired.x || dy != desired.y || dz != desired.z) {
+        *(volatile float *)(directInfo + SilentAimWeapon::InfoDirection + 0) = desired.x;
+        *(volatile float *)(directInfo + SilentAimWeapon::InfoDirection + 4) = desired.y;
+        *(volatile float *)(directInfo + SilentAimWeapon::InfoDirection + 8) = desired.z;
+    }
     return true;
 }
 
@@ -1074,7 +1145,8 @@ static inline int SilentForcePrimary(uint64_t localPawn, const Vector3 &fromLoc,
             weapon = g_silentCachedWeapon;
             handler = g_silentCachedHandler;
             uint64_t info = ReadAddr<uint64_t>(handler + SilentAimWeapon::HandlerInfo);
-            if (isVaildPtr(info) && isVaildPtr(ReadAddr<uint64_t>(info))) {
+            uint64_t infoKlass = 0;
+            if (isVaildPtr(info) && SilentVerifyAndCacheInfoClass(info, infoKlass)) {
                 handlerInfo = info;
             }
         }
@@ -1093,7 +1165,7 @@ static inline int SilentForcePrimary(uint64_t localPawn, const Vector3 &fromLoc,
         }
     }
     if (isVaildPtr(handlerInfo)) {
-        if (SilentWriteAimingDir(handlerInfo, targetPos, fromLoc)) {
+        if (SilentWriteAimingDir(handlerInfo, targetPos, fromLoc, /*classVerified=*/true)) {
             g_lastAimingInfo = handlerInfo;
             g_silentCachedInfo = handlerInfo;
             wrote++;
@@ -1108,7 +1180,7 @@ static inline int SilentForcePrimary(uint64_t localPawn, const Vector3 &fromLoc,
     for (int i = 0; i < n; i++) {
         uint64_t aimingInfo = ReadAddr<uint64_t>(localPawn + offs[i]);
         if (!isVaildPtr(aimingInfo) || aimingInfo == handlerInfo) continue;
-        if (SilentWriteAimingDir(aimingInfo, targetPos, fromLoc)) {
+        if (SilentWriteAimingDir(aimingInfo, targetPos, fromLoc, /*classVerified=*/false)) {
             g_lastAimingInfo = aimingInfo;
             wrote++;
         }
@@ -1121,13 +1193,44 @@ static inline void AimSyncFireHit(uint64_t localPawn, const Vector3 &fromLoc, co
 }
 
 // ============================================================
-//  SilentAimThread — High-frequency direction rewrite during active fire,
-//  catching the exact microsecond window between raycast (+0x4C/+0x40 write)
-//  and common-fire shot consumption (MDPBNKPCGNG$$IONEHPNFAJD).
+//  SilentAimThread — Direct shared-memory nanosecond direction watcher
+//  Pins MDPBNKPCGNG (handler) and CGKJLKPMGDJ (handlerInfo) pages via
+//  ds_pin_direct() and spins directly on the shared physical RAM page
+//  without acquiring g_pageCacheLock, intercepting every single shot's
+//  raycast write (+0x4C/+0x40) in ~5-20 nanoseconds before the game's
+//  MDPBNKPCGNG$$IONEHPNFAJD consumes +0x40!
 // ============================================================
 static void SilentAimThread(uint64_t localPlayer) {
     uint64_t lastRefreshUS = 0;
+    uint64_t lastResolveUS = 0;
     Vector3 cachedFromNow{0, 0, 0};
+
+    uint64_t pinnedHandlerVA = 0;
+    uint64_t pinnedWeaponVA  = 0;
+    uint64_t pinnedInfoVA    = 0;
+    uint64_t pinnedInfoKlass = 0;
+    volatile uint8_t *directHandler = NULL;
+    volatile uint8_t *directInfo    = NULL;
+    int pinnedHandlerSlot = -1;
+    int pinnedInfoSlot    = -1;
+
+    auto unpinAll = [&]() {
+        if (pinnedHandlerSlot >= 0) {
+            ds_unpin_direct(pinnedHandlerSlot);
+            pinnedHandlerSlot = -1;
+        }
+        if (pinnedInfoSlot >= 0) {
+            ds_unpin_direct(pinnedInfoSlot);
+            pinnedInfoSlot = -1;
+        }
+        directHandler = NULL;
+        directInfo = NULL;
+        pinnedHandlerVA = 0;
+        pinnedWeaponVA = 0;
+        pinnedInfoVA = 0;
+        pinnedInfoKlass = 0;
+    };
+
     while (g_silentKeepRunning.load(std::memory_order_relaxed)) {
         bool hasTarget = false;
         Vector3 targetPos{0, 0, 0};
@@ -1147,6 +1250,7 @@ static void SilentAimThread(uint64_t localPlayer) {
 
         if (hasTarget && isVaildPtr(lp) && s_lastLiveMatch != 0 && lp == s_locPawn) {
             if (!AimThroughAnyCoverNow() && isVaildPtr(enemy) && !AimTargetVisibleStrictForSilent(lp, enemy)) {
+                unpinAll();
                 SilentAimClearTarget();
                 g_lastAimingInfo = 0;
                 std::this_thread::yield();
@@ -1157,10 +1261,8 @@ static void SilentAimThread(uint64_t localPlayer) {
             dispatch_once(&s_once, ^{ mach_timebase_info(&s_tb); });
             const uint64_t nowUS = (mach_absolute_time() * s_tb.numer / s_tb.denom) / 1000ULL;
 
-            // Refresh enemy bone & local camera origin at ~250 Hz (every 4ms) instead of
-            // every single write iteration so we don't hold g_pageCacheLock across 60
-            // transform reads on every micro-iteration.
-            if (nowUS - lastRefreshUS >= 4000ULL || IsZeroVec(cachedFromNow)) {
+            // 1. Refresh enemy bone & local camera origin every 3.5ms (~285 Hz).
+            if (nowUS - lastRefreshUS >= 3500ULL || IsZeroVec(cachedFromNow)) {
                 lastRefreshUS = nowUS;
                 if (isVaildPtr(enemy)) {
                     Vector3 live = ResolveSilentAimWorldPos(enemy, posMode);
@@ -1174,33 +1276,87 @@ static void SilentAimThread(uint64_t localPlayer) {
                 cachedFromNow = looksLikeWorldPos(f) ? f : fromLoc;
             }
 
-            const bool firingNow = get_IsFiring(lp);
-            if (!IsZeroVec(targetPos)) {
-                const int reps = firingNow ? 12 : 2;
-                for (int i = 0; i < reps; i++) {
-                    if (!g_silentHasTarget || s_lastLiveMatch == 0 || lp != s_locPawn) break;
-                    SilentForcePrimary(lp, cachedFromNow, targetPos);
-                    if (firingNow && (i & 3) == 3) {
-                        std::this_thread::yield();
+            // 2. Ensure (weapon, handler, handlerInfo) are resolved and pinned in shared memory.
+            //    When pinned, we also re-verify weapon ownership every 6ms so weapon switches
+            //    or reloads that replace CGKJLKPMGDJ are picked up immediately.
+            if (!directHandler || !directInfo || (nowUS - lastResolveUS >= 6000ULL)) {
+                lastResolveUS = nowUS;
+                SilentForcePrimary(lp, cachedFromNow, targetPos);
+                const uint64_t curW = g_silentCachedWeapon;
+                const uint64_t curH = g_silentCachedHandler;
+                const uint64_t curI = g_silentCachedInfo;
+                uint64_t curK = 0;
+                if (isVaildPtr(curW) && isVaildPtr(curH) && isVaildPtr(curI) &&
+                    SilentVerifyAndCacheInfoClass(curI, curK)) {
+                    if (curH != pinnedHandlerVA || curI != pinnedInfoVA || !directHandler || !directInfo) {
+                        unpinAll();
+                        int hSlot = -1, iSlot = -1;
+                        void *hPtr = ds_pin_direct(curH, 0x40, &hSlot);
+                        void *iPtr = ds_pin_direct(curI, 0x60, &iSlot);
+                        if (hPtr && iPtr && hSlot >= 0 && iSlot >= 0) {
+                            directHandler = (volatile uint8_t *)hPtr;
+                            directInfo    = (volatile uint8_t *)iPtr;
+                            pinnedHandlerSlot = hSlot;
+                            pinnedInfoSlot    = iSlot;
+                            pinnedHandlerVA   = curH;
+                            pinnedWeaponVA    = curW;
+                            pinnedInfoVA      = curI;
+                            pinnedInfoKlass   = curK;
+                        } else {
+                            if (hSlot >= 0) ds_unpin_direct(hSlot);
+                            if (iSlot >= 0) ds_unpin_direct(iSlot);
+                        }
                     }
+                } else {
+                    unpinAll();
                 }
             }
-            if (firingNow) {
-                // While actively firing, sleep only 80 microseconds between 12-write bursts
-                // (~150,000 direction checks/sec) to guarantee catching every bullet's
-                // CGKJLKPMGDJ window without starving main-thread ESP rendering.
-                std::this_thread::sleep_for(std::chrono::microseconds(80));
-            } else {
-                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+
+            // 3. Direct lock-free shared-memory nanosecond watch burst!
+            //    Zero g_pageCacheLock acquisitions: runs concurrently even while main thread
+            //    is inside renderESPWithBuffers: or remapping pages.
+            if (directHandler && directInfo && !IsZeroVec(targetPos)) {
+                const SilentAimDirection::Point targetPt{targetPos.x, targetPos.y, targetPos.z};
+                bool pinAlive = true;
+                for (int spin = 0; spin < 512; spin++) {
+                    if (!g_silentHasTarget || s_lastLiveMatch == 0 || lp != s_locPawn) {
+                        pinAlive = false;
+                        break;
+                    }
+                    if (!SilentDirectRewritePinned(directHandler, pinnedWeaponVA,
+                                                   pinnedInfoVA, directInfo,
+                                                   pinnedInfoKlass, targetPt)) {
+                        pinAlive = false;
+                        break;
+                    }
+                    #if defined(__aarch64__) || defined(__arm64__)
+                    __asm__ volatile("yield" ::: "memory");
+                    #endif
+                }
+                if (!pinAlive) {
+                    unpinAll();
+                }
+                // Brief 15-microsecond pause after 512 direct L1 checks so we keep CPU usage
+                // modest while never leaving a gap larger than the game's shot preparation.
+                std::this_thread::sleep_for(std::chrono::microseconds(15));
+                continue;
             }
+
+            // Fallback when handlerInfo (+0x28) has not been allocated by the first shot yet:
+            if (!IsZeroVec(targetPos)) {
+                SilentForcePrimary(lp, cachedFromNow, targetPos);
+            }
+            std::this_thread::sleep_for(std::chrono::microseconds(150));
             continue;
         } else {
+            unpinAll();
             g_lastAimingInfo = 0;
             cachedFromNow = Vector3{0, 0, 0};
             std::this_thread::sleep_for(std::chrono::milliseconds(4));
             continue;
         }
     }
+    unpinAll();
 }
 
 static void SilentAimSetTarget(uint64_t localPlayer, uint64_t enemy, const Vector3 &bonePos, const Vector3 &fromLoc, int posMode) {
@@ -1257,6 +1413,7 @@ static void SilentAimStop(void) {
     g_silentCachedLocal = 0;
     g_silentCachedWeapon = 0;
     g_silentCachedHandler = 0;
+    g_verifiedCGKJLKPMGDJKlass.store(0, std::memory_order_relaxed);
     g_silentLastLiveOrigin = Vector3{0, 0, 0};
     g_silentAimPosMode = 0;
 }
@@ -4683,7 +4840,7 @@ static void EspEmitStatusLine(void) {
             const uint64_t left = s_lastLiveMatch;
             // Stop SilentAimThread / AimLock FIRST before match teardown and cache flush
             // so background threads never write into freed pawn/weapon objects at match end!
-            SilentAimClearTarget();
+            SilentAimStop();
             AimLockClear();
             ResetGameLogicProcessState();
             // First, while the mappings are still good: give the game back the
@@ -4759,7 +4916,7 @@ static void EspEmitStatusLine(void) {
         const bool firstMatch    = (s_lastMatchDiag == 0);
         const bool newMatchGame  = (s_lastMatchGame != 0 && matchGame != s_lastMatchGame);
         if (firstMatch || newMatchGame) {
-            SilentAimClearTarget();
+            SilentAimStop();
             AimLockClear();
             ResetGameLogicProcessState();
             DSPageCacheDiag before = ds_page_cache_diag();

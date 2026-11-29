@@ -645,6 +645,7 @@ static struct {
     // answered that was built. Zero means not armed yet.
     uint64_t vmo;
     uint64_t vmoEpochMs;
+    uint32_t pinCount;
 } g_pageCache[DS_PAGE_CACHE_SLOTS];
 
 // Direct-mapped page -> slot accelerator for the hit path.
@@ -849,6 +850,7 @@ static void ds_release_page_slot_locked(int i) {
     g_pageCache[i].vmo = 0;
     g_pageCache[i].vmoEpochMs = 0;
     g_pageCache[i].useCount = 0;
+    g_pageCache[i].pinCount = 0;
 }
 
 // Monotonic milliseconds. Not wall clock: a clock jump must not expire the
@@ -1108,6 +1110,7 @@ static void ds_vmo_publish_and_judge(uint64_t nowMs) {
     uint32_t deferred = 0;
     for (int i = 0; i < DS_PAGE_CACHE_SLOTS; i++) {
         if (!g_pageCache[i].localAddr) continue;
+        if (g_pageCache[i].pinCount > 0) continue;
         if (g_pageCache[i].vmo == 0) blind++;
         // A slot mapped after the pass that is now live began would be judged against
         // a map that predates it. It waits one cycle, which is a fraction of a second
@@ -1309,6 +1312,7 @@ void ds_end_read_transaction(void) {
         int evicted = 0;
         for (int i = 0; i < DS_PAGE_CACHE_SLOTS && evicted < DS_MAX_EVICT_PER_TXN; i++) {
             if (!g_pageCache[i].localAddr) continue;
+            if (g_pageCache[i].pinCount > 0) continue;
             if (nowMs - g_pageCache[i].lastUseMs < DS_PAGE_TTL_MS) continue;
             ds_release_page_slot_locked(i);
             evicted++;
@@ -1486,6 +1490,7 @@ static uint64_t ds_page_local(uint64_t pageVA) {
         uint64_t bestUse = UINT64_MAX;
         for (int i = 0; i < DS_PAGE_CACHE_SLOTS; i++) {
             if (g_pageCache[i].localAddr == 0 && g_pageCache[i].port == 0) continue;
+            if (g_pageCache[i].pinCount > 0) continue;
             // LRU order is unchanged -- this only removes from the candidate set
             // the pages this frame has already read. Evicting one of those is how a
             // full table becomes a remap storm: the next frame asks for it again,
@@ -1508,6 +1513,7 @@ static uint64_t ds_page_local(uint64_t pageVA) {
             // never starved or refused.
             uint64_t oldestAny = UINT64_MAX;
             for (int i = 0; i < DS_PAGE_CACHE_SLOTS; i++) {
+                if (g_pageCache[i].pinCount > 0) continue;
                 if (g_pageCache[i].lastUse < oldestAny) {
                     oldestAny = g_pageCache[i].lastUse;
                     victim = i;
@@ -1635,6 +1641,60 @@ bool ds_read(uint64_t va, void *buf, size_t len) {
 
 bool ds_write(uint64_t va, const void *buf, size_t len) {
     return ds_rw_remap(va, buf, len, true);
+}
+
+void *ds_pin_direct(uint64_t va, size_t len, int *outSlot) {
+    if (outSlot) *outSlot = -1;
+    if (!K(g_ff_map) || !va || !len || len > PAGE_SIZE) return NULL;
+    const uint64_t pageVA = va & ~PAGE_MASK;
+    const uint64_t pageOff = va & PAGE_MASK;
+    if (pageOff + len > PAGE_SIZE) return NULL;
+
+    ds_lock();
+    const uint64_t localPage = ds_page_local(pageVA);
+    if (!localPage) {
+        ds_unlock();
+        return NULL;
+    }
+    int foundSlot = -1;
+    const int h = ds_page_index_hash(pageVA);
+    for (int way = 0; way < DS_PAGE_INDEX_WAYS; way++) {
+        const int32_t cand = g_pageIndex[h][way];
+        if (cand >= 0 && cand < DS_PAGE_CACHE_SLOTS &&
+            g_pageCache[cand].pageVA == pageVA &&
+            g_pageCache[cand].localAddr == localPage) {
+            foundSlot = (int)cand;
+            break;
+        }
+    }
+    if (foundSlot < 0) {
+        for (int i = 0; i < DS_PAGE_CACHE_SLOTS; i++) {
+            if (g_pageCache[i].pageVA == pageVA &&
+                g_pageCache[i].localAddr == localPage) {
+                foundSlot = i;
+                break;
+            }
+        }
+    }
+    if (foundSlot < 0) {
+        ds_unlock();
+        return NULL;
+    }
+    g_pageCache[foundSlot].pinCount++;
+    g_pageCache[foundSlot].lastUseMs = ds_now_ms();
+    if (outSlot) *outSlot = foundSlot;
+    void *directPtr = (void *)(uintptr_t)(localPage + pageOff);
+    ds_unlock();
+    return directPtr;
+}
+
+void ds_unpin_direct(int slot) {
+    if (slot < 0 || slot >= DS_PAGE_CACHE_SLOTS) return;
+    ds_lock();
+    if (g_pageCache[slot].pinCount > 0) {
+        g_pageCache[slot].pinCount--;
+    }
+    ds_unlock();
 }
 
 uint8_t  ds_read8(uint64_t va)  { uint8_t v=0;  ds_read(va,&v,1); return v; }
