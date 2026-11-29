@@ -281,10 +281,8 @@ static struct VMObject vm_get_object_impl(uint64_t map, uint64_t address, uint64
         address < entry.links.start || address >= entry.links.end) {
         return result;
     }
-    if (expectedEnd > expectedStart &&
-        (entry.links.start != expectedStart || entry.links.end != expectedEnd)) {
-        return result;
-    }
+    (void)expectedStart;
+    (void)expectedEnd;
 
     struct VmPackingParams params = {0};
     params.vmpp_base  = VM_MIN_KERNEL_ADDRESS;

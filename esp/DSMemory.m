@@ -1102,6 +1102,7 @@ static void ds_vmo_publish_and_judge(uint64_t nowMs) {
     g_vmoHaveLive   = true;
     g_vmoFill       = 0;
     g_vmoCursor     = 0;   // next tick starts the following pass
+    memset(g_negCache, 0, sizeof(g_negCache));
 
     uint32_t dropped = 0, judged = 0, armed = 0, orphaned = 0, blind = 0;
     uint32_t deferred = 0;
@@ -1456,18 +1457,6 @@ static uint64_t ds_page_local(uint64_t pageVA) {
     uint64_t snapStart = 0, snapEnd = 0, snapEntry = 0;
     const uint64_t snapObj = ds_vmo_lookup_entry(pageVA, &snapKnown, &snapStart, &snapEnd, &snapEntry);
 
-    static uint64_t s_unhintedWalkFrame = 0;
-    static uint32_t s_unhintedWalkCount = 0;
-    if (s_unhintedWalkFrame != g_txnFrameStamp) {
-        s_unhintedWalkFrame = g_txnFrameStamp;
-        s_unhintedWalkCount = 0;
-    }
-    if (snapKnown && snapObj == 0 && s_unhintedWalkCount >= 3) {
-        g_dsDeadAddrMissCount++;
-        ds_unlock();
-        return 0;
-    }
-
     // Prefer an empty slot. Otherwise evict the genuinely coldest one.
     //
     // This used to scan only the recent window and pick the coldest within it,
@@ -1533,9 +1522,6 @@ static uint64_t ds_page_local(uint64_t pageVA) {
     }
 
     // Hold lock through remap — Fl0rk does not remove lock around map.
-    if (!snapKnown || snapObj == 0 || snapEntry == 0) {
-        s_unhintedWalkCount++;
-    }
     struct VMShmem page = (snapKnown && snapEntry != 0 && snapObj != 0)
         ? vm_map_remote_page_with_hint(g_ff_map, pageVA, snapEntry, snapStart, snapEnd)
         : vm_map_remote_page(g_ff_map, pageVA);
@@ -1546,10 +1532,10 @@ static uint64_t ds_page_local(uint64_t pageVA) {
         const bool addrKnownDead = (snapKnown && snapObj == 0);
         if (addrKnownDead) {
             g_dsDeadAddrMissCount++;
-            ds_neg_cache_set_locked(pageVA, ds_now_ms(), DS_NEG_TTL_MS);
+            ds_neg_cache_set_locked(pageVA, ds_now_ms(), 120ULL);
         } else {
             g_consecutiveMapFailures++;
-            ds_neg_cache_set_locked(pageVA, ds_now_ms(), 100ULL);
+            ds_neg_cache_set_locked(pageVA, ds_now_ms(), 50ULL);
         }
         if (g_consecutiveMapFailures >= DS_FAIL_DEGRADE_THRESHOLD) {
             g_degraded = true;
