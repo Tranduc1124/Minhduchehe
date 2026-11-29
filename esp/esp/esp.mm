@@ -5679,12 +5679,6 @@ static void EspEmitStatusLine(void) {
         (void)headSrcNow;
         (void)hipSrcNow;
 
-        // Pre-warm left & right ankle transforms into BeginTransformFrame()'s per-frame
-        // positionCache now (during Phase-1 before GetViewMatrixInto), so ESPRenderPawnCore
-        // in Phase-2 hits positionCache in 0 syscalls with zero temporal skew.
-        (void)getPositionExt(getLeftAnkle(PawnObject));
-        (void)getPositionExt(getRightAnkle(PawnObject));
-
         // Always use real local↔enemy distance when we have a local world anchor.
         float tempDisForAim = useLocalDistance
             ? Vector3::Distance(myLocation, headBonePos)
@@ -5740,6 +5734,12 @@ static void EspEmitStatusLine(void) {
                     wantDraw = true;
                 }
             }
+        }
+        // Pre-warm left & right ankle transforms into BeginTransformFrame()'s per-frame
+        // positionCache only when Pro ESP will actually draw this pawn.
+        if (wantDraw && isESP && useLocalDistance && dis >= 1.0f && dis <= 400.0f) {
+            (void)getPositionExt(getLeftAnkle(PawnObject));
+            (void)getPositionExt(getRightAnkle(PawnObject));
         }
 
         // Belt-and-suspenders: never emit a dead shell into the snapshot (CurHP<=0 is terminal).

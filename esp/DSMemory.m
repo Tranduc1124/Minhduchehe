@@ -599,7 +599,7 @@ uint64_t ds_translate_page(uint64_t page_va) {
 // absent map does not become a kread per frame.
 #define DS_VMO_RESTART_MS     2000ULL
 
-typedef struct { uint64_t start, end, object; } DSVmoRange;
+typedef struct { uint64_t start, end, object, entry; } DSVmoRange;
 
 // Two buffers. One is being filled and the other is the one every lookup answers
 // from, and they swap when a pass completes.
@@ -666,9 +666,21 @@ static struct {
 //
 // -1 means empty. Every read and write of this array is under g_pageCacheLock,
 // same as g_pageCache itself.
-// 2-way set-associative page -> slot accelerator so hash collisions between
+// 4-way set-associative page -> slot accelerator so hash collisions between
 // active pages stay O(1) instead of falling back to a 2048-slot linear scan.
-static int32_t     g_pageIndex[DS_PAGE_CACHE_SLOTS][2];
+#define DS_PAGE_INDEX_WAYS 4
+static int32_t     g_pageIndex[DS_PAGE_CACHE_SLOTS][DS_PAGE_INDEX_WAYS];
+
+// Short-lived negative page cache so unmapped/dead VA reads do not trigger
+// full kernel vm_map walks repeatedly on every frame.
+#define DS_NEG_BUCKETS 128
+#define DS_NEG_TTL_MS  500ULL
+typedef struct {
+    uint64_t pageVA;
+    uint64_t failMs;
+    uint64_t ttlMs;
+} DSNegCacheSlot;
+static DSNegCacheSlot g_negCache[DS_NEG_BUCKETS][2];
 
 static inline int ds_page_index_hash(uint64_t pageVA) {
     return (int)((pageVA >> PAGE_SHIFT) & (uint64_t)(DS_PAGE_CACHE_SLOTS - 1));
@@ -677,12 +689,16 @@ static inline int ds_page_index_hash(uint64_t pageVA) {
 static inline void ds_page_index_set(uint64_t pageVA, int slot) {
     if (slot < 0 || slot >= DS_PAGE_CACHE_SLOTS) return;
     const int h = ds_page_index_hash(pageVA);
-    if (g_pageIndex[h][0] == (int32_t)slot || g_pageIndex[h][1] == (int32_t)slot) return;
-    if (g_pageIndex[h][0] < 0) { g_pageIndex[h][0] = (int32_t)slot; return; }
-    if (g_pageIndex[h][1] < 0) { g_pageIndex[h][1] = (int32_t)slot; return; }
-    // Evict way 0 by shifting way 1 -> way 0 (keeps the most recently inserted pair).
-    g_pageIndex[h][0] = g_pageIndex[h][1];
-    g_pageIndex[h][1] = (int32_t)slot;
+    for (int w = 0; w < DS_PAGE_INDEX_WAYS; w++) {
+        if (g_pageIndex[h][w] == (int32_t)slot) return;
+    }
+    for (int w = 0; w < DS_PAGE_INDEX_WAYS; w++) {
+        if (g_pageIndex[h][w] < 0) { g_pageIndex[h][w] = (int32_t)slot; return; }
+    }
+    for (int w = 0; w < DS_PAGE_INDEX_WAYS - 1; w++) {
+        g_pageIndex[h][w] = g_pageIndex[h][w + 1];
+    }
+    g_pageIndex[h][DS_PAGE_INDEX_WAYS - 1] = (int32_t)slot;
 }
 
 static inline void ds_page_index_drop(int slot) {
@@ -690,8 +706,37 @@ static inline void ds_page_index_drop(int slot) {
     const uint64_t pva = g_pageCache[slot].pageVA;
     if (pva == 0) return;
     const int h = ds_page_index_hash(pva);
-    if (g_pageIndex[h][0] == (int32_t)slot) g_pageIndex[h][0] = -1;
-    if (g_pageIndex[h][1] == (int32_t)slot) g_pageIndex[h][1] = -1;
+    for (int w = 0; w < DS_PAGE_INDEX_WAYS; w++) {
+        if (g_pageIndex[h][w] == (int32_t)slot) g_pageIndex[h][w] = -1;
+    }
+}
+
+static inline bool ds_neg_cache_hit_locked(uint64_t pageVA, uint64_t nowMs) {
+    const int nh = (int)((pageVA >> PAGE_SHIFT) & (uint64_t)(DS_NEG_BUCKETS - 1));
+    for (int w = 0; w < 2; w++) {
+        if (g_negCache[nh][w].pageVA == pageVA &&
+            (nowMs - g_negCache[nh][w].failMs) < g_negCache[nh][w].ttlMs) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static inline void ds_neg_cache_set_locked(uint64_t pageVA, uint64_t nowMs, uint64_t ttlMs) {
+    const int nh = (int)((pageVA >> PAGE_SHIFT) & (uint64_t)(DS_NEG_BUCKETS - 1));
+    for (int w = 0; w < 2; w++) {
+        if (g_negCache[nh][w].pageVA == pageVA || g_negCache[nh][w].pageVA == 0 ||
+            (nowMs - g_negCache[nh][w].failMs) >= g_negCache[nh][w].ttlMs) {
+            g_negCache[nh][w].pageVA = pageVA;
+            g_negCache[nh][w].failMs = nowMs;
+            g_negCache[nh][w].ttlMs  = ttlMs;
+            return;
+        }
+    }
+    g_negCache[nh][0] = g_negCache[nh][1];
+    g_negCache[nh][1].pageVA = pageVA;
+    g_negCache[nh][1].failMs = nowMs;
+    g_negCache[nh][1].ttlMs  = ttlMs;
 }
 
 // Bumped on every match change by the ESP layer; see ds_cache_bump_generation.
@@ -752,9 +797,11 @@ static void ds_page_cache_lock_init(void) {
     // Every entry starts empty, so a miss is one comparison instead of a scan
     // through slots nobody has ever populated.
     for (int i = 0; i < DS_PAGE_CACHE_SLOTS; i++) {
-        g_pageIndex[i][0] = -1;
-        g_pageIndex[i][1] = -1;
+        for (int w = 0; w < DS_PAGE_INDEX_WAYS; w++) {
+            g_pageIndex[i][w] = -1;
+        }
     }
+    memset(g_negCache, 0, sizeof(g_negCache));
     pthread_mutexattr_t attr;
     pthread_mutexattr_init(&attr);
     pthread_mutexattr_settype(&attr, PTHREAD_MUTEX_RECURSIVE);
@@ -869,8 +916,12 @@ static void ds_expire_degrade_locked(void) {
 // known distinguishes "no completed pass yet" from "a completed pass covers the whole
 // map and nothing covers this address". Those are different claims and the difference
 // is the entire orphan case, so they are not collapsed into one zero.
-static uint64_t ds_vmo_lookup(uint64_t page_va, bool *known) {
+static uint64_t ds_vmo_lookup_entry(uint64_t page_va, bool *known,
+                                    uint64_t *outStart, uint64_t *outEnd, uint64_t *outEntry) {
     if (known) *known = g_vmoHaveLive;
+    if (outStart) *outStart = 0;
+    if (outEnd)   *outEnd   = 0;
+    if (outEntry) *outEntry = 0;
     if (!g_vmoHaveLive) return 0;
     const uint64_t p = page_va & ~(uint64_t)(PAGE_SIZE - 1);
     const DSVmoRange *a = g_vmoSnap[g_vmoLive];
@@ -882,10 +933,17 @@ static uint64_t ds_vmo_lookup(uint64_t page_va, bool *known) {
         } else if (a[mid].start > p) {
             hi = mid;
         } else {
+            if (outStart) *outStart = a[mid].start;
+            if (outEnd)   *outEnd   = a[mid].end;
+            if (outEntry) *outEntry = a[mid].entry;
             return a[mid].object;
         }
     }
     return 0;
+}
+
+static uint64_t ds_vmo_lookup(uint64_t page_va, bool *known) {
+    return ds_vmo_lookup_entry(page_va, known, NULL, NULL, NULL);
 }
 
 // What may be recorded as a baseline right now. Zero means no completed pass to answer
@@ -993,6 +1051,7 @@ static bool ds_vmo_walk_tick(uint64_t nowMs) {
         a[g_vmoFill].start  = kread64(g_vmoCursor + E_START);
         a[g_vmoFill].end    = kread64(g_vmoCursor + E_END);
         a[g_vmoFill].object = kread_ptr(g_vmoCursor + E_OBJECT);
+        a[g_vmoFill].entry  = g_vmoCursor;
         g_vmoFill++;
         g_vmoCursor = kread_ptr(g_vmoCursor + off_vm_map_entry_links_next);
     }
@@ -1356,7 +1415,7 @@ static uint64_t ds_page_local(uint64_t pageVA) {
     // pageVA, so a stale or colliding entry costs one comparison and falls through.
     {
         const int h = ds_page_index_hash(pageVA);
-        for (int way = 0; way < 2; way++) {
+        for (int way = 0; way < DS_PAGE_INDEX_WAYS; way++) {
             const int32_t cand = g_pageIndex[h][way];
             if (cand >= 0 && cand < DS_PAGE_CACHE_SLOTS) {
                 const uint64_t aIndexed = ds_page_hit((int)cand, pageVA);
@@ -1378,60 +1437,35 @@ static uint64_t ds_page_local(uint64_t pageVA) {
         }
     }
 
+    const uint64_t missNowMs = ds_now_ms();
+    if (ds_neg_cache_hit_locked(pageVA, missNowMs)) {
+        g_dsDeadAddrMissCount++;
+        ds_unlock();
+        return 0;
+    }
+
     if (g_degraded) {
-        // A cooldown, not a latch.
-        //
-        // This used to stay true until something called ds_detach or
-        // ds_flush_page_cache, and ds_detach only runs on a pid change. So three
-        // failed vm_map_remote_page calls — which is three pages the kernel would
-        // not hand over, and under a match's allocation rate that is a normal
-        // moment, not an exception — blinded every read in the process: ds_rw_remap
-        // and ds_read_uncached both return false on g_degraded, so the player
-        // dictionary, the HP pool and the bones all read as zero.
-        //
-        // That is the reported instability exactly: it works, then after a while
-        // in the same match the targets stop being found, and it stays that way
-        // until the session is restarted. Nothing in the log said why, because the
-        // degrade line is the only trace and it reads like a deliberate decision.
-        //
-        // The cache is NOT dropped on the way back in. That used to be the stated
-        // plan -- "a mapping the kernel no longer honours is the likeliest reason
-        // the remap failed, and keeping it is what made the next attempt fail too"
-        // -- and it is what turned a pause into a loop.
-        //
-        // A failed remap is the kernel declining to map an address NOW. It says
-        // nothing about the 256 mappings already held, each of which was handed
-        // over successfully and is still referenced by a live shmem entry. There
-        // is no mechanism by which holding them makes a new mapping of a different
-        // address any less likely to succeed, and if the address itself is the
-        // problem -- freed, no longer in the map -- then dropping whatever we
-        // cached for it would not help either, because the next attempt maps the
-        // same dead address and fails the same way.
-        //
-        // Dropping it anyway cost three things and bought nothing measurable. It
-        // forced 256 fresh remaps immediately after, which is more mapping pressure
-        // than the state we were escaping, so it drove the next failure and the
-        // next latch. It did 512 mach_vm_deallocate and mach_port_deallocate calls
-        // while holding g_pageCacheLock, which is the lock the render thread on the
-        // main queue and the aim thread both contend for. And it discarded mappings
-        // that were fine, so every page of the working set had to be re-fetched
-        // while the cache was cold.
-        //
-        // This is why the failure was mode-dependent. Clash Squad has a handful of
-        // players and the kernel rarely refuses, so three consecutive failures never
-        // happen and none of this runs. Survival has fifty to a hundred, allocating
-        // continuously, and refusals are routine -- so it latched, wiped, burst,
-        // and latched again. Same code, same offsets, different memory pressure.
-        if (ds_now_ms() < g_degradedUntilMs) {
-            // While the cooldown runs a cold read is refused and a warm one was
-            // already served above. The release moved to ds_expire_degrade_locked,
-            // which both transaction hooks call: it cannot live here, because
-            // ds_rw_remap returned false on g_degraded before this function was
-            // ever entered.
+        if (missNowMs < g_degradedUntilMs) {
             g_dsBlockedLastSecond = true;
             ds_unlock();
             return 0;
         }
+    }
+
+    bool snapKnown = false;
+    uint64_t snapStart = 0, snapEnd = 0, snapEntry = 0;
+    const uint64_t snapObj = ds_vmo_lookup_entry(pageVA, &snapKnown, &snapStart, &snapEnd, &snapEntry);
+
+    static uint64_t s_unhintedWalkFrame = 0;
+    static uint32_t s_unhintedWalkCount = 0;
+    if (s_unhintedWalkFrame != g_txnFrameStamp) {
+        s_unhintedWalkFrame = g_txnFrameStamp;
+        s_unhintedWalkCount = 0;
+    }
+    if (snapKnown && snapObj == 0 && s_unhintedWalkCount >= 3) {
+        g_dsDeadAddrMissCount++;
+        ds_unlock();
+        return 0;
     }
 
     // Prefer an empty slot. Otherwise evict the genuinely coldest one.
@@ -1499,45 +1533,23 @@ static uint64_t ds_page_local(uint64_t pageVA) {
     }
 
     // Hold lock through remap — Fl0rk does not remove lock around map.
-    struct VMShmem page = vm_map_remote_page(g_ff_map, pageVA);
+    if (!snapKnown || snapObj == 0 || snapEntry == 0) {
+        s_unhintedWalkCount++;
+    }
+    struct VMShmem page = (snapKnown && snapEntry != 0 && snapObj != 0)
+        ? vm_map_remote_page_with_hint(g_ff_map, pageVA, snapEntry, snapStart, snapEnd)
+        : vm_map_remote_page(g_ff_map, pageVA);
     if (!page.localAddress) {
         if (page.port) {
             mach_port_deallocate(mach_task_self_, (mach_port_name_t)page.port);
         }
-        // A failed map is two different events sharing one return value, and the
-        // streak below must not be a count of both.
-        //
-        // VM.m says it plainly at the three ways vm_map_remote_page can fail: a
-        // lookup for an address the game has already freed is "an expected event at
-        // a match boundary". Pawn dies, bone chain released, object torn down -- the
-        // object graph still points there for a frame or two, so a run of three
-        // dead addresses in a row is normal under a fight, not a kernel refusing to
-        // map.
-        //
-        // The other event is the kernel declining to hand over a live page. That is
-        // the one the degrade exists for, and it is the one that runs in bursts.
-        // Counting a dead address towards it turns a normal moment into a 250ms
-        // blackout of every cold read in the process -- which is the ESP going
-        // still, the aim having nothing to resolve against, and both coming back on
-        // their own when the cooldown expires. That is the report, to the letter.
-        //
-        // The discriminator needs no new machinery: ds_vmo_lookup answers exactly
-        // "does the completed map pass cover this address, and with what object".
-        // known && object == 0 is positive proof the whole map was walked and
-        // nothing covers the page -- the same test the sweep judge uses to release
-        // an orphan slot. A slot the pass has not answered for (known == false, or
-        // object != 0) leaves the streak as before, so a kernel that is genuinely
-        // refusing still latches.
-        bool addrKnownDead = false;
-        {
-            bool known = false;
-            const uint64_t covered = ds_vmo_lookup(pageVA, &known);
-            addrKnownDead = (known && covered == 0);
-        }
+        const bool addrKnownDead = (snapKnown && snapObj == 0);
         if (addrKnownDead) {
             g_dsDeadAddrMissCount++;
+            ds_neg_cache_set_locked(pageVA, ds_now_ms(), DS_NEG_TTL_MS);
         } else {
             g_consecutiveMapFailures++;
+            ds_neg_cache_set_locked(pageVA, ds_now_ms(), 100ULL);
         }
         if (g_consecutiveMapFailures >= DS_FAIL_DEGRADE_THRESHOLD) {
             g_degraded = true;
@@ -1659,9 +1671,11 @@ void ds_detach(void) {
     ds_lock();
     for (int i = 0; i < DS_PAGE_CACHE_SLOTS; i++) {
         ds_release_page_slot_locked(i);
-        g_pageIndex[i][0] = -1;
-        g_pageIndex[i][1] = -1;
+        for (int w = 0; w < DS_PAGE_INDEX_WAYS; w++) {
+            g_pageIndex[i][w] = -1;
+        }
     }
+    memset(g_negCache, 0, sizeof(g_negCache));
     g_pageCacheNext = 0;
     g_consecutiveMapFailures = 0;
     g_degraded = false;
@@ -1728,9 +1742,11 @@ void ds_flush_page_cache(void) {
     ds_lock();
     for (int i = 0; i < DS_PAGE_CACHE_SLOTS; i++) {
         ds_release_page_slot_locked(i);
-        g_pageIndex[i][0] = -1;
-        g_pageIndex[i][1] = -1;
+        for (int w = 0; w < DS_PAGE_INDEX_WAYS; w++) {
+            g_pageIndex[i][w] = -1;
+        }
     }
+    memset(g_negCache, 0, sizeof(g_negCache));
     g_pageCacheNext = 0;
     g_pageUseCounter++;
     // Clearing the mappings without clearing the flag was the worst of both: an

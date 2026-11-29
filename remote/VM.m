@@ -110,7 +110,7 @@ void vm_map_iterate_entries(uint64_t vm_map_ptr, void (^itBlock)(uint64_t start,
     }
 }
 
-#define VME_RANGE_CACHE_SLOTS 32
+#define VME_RANGE_CACHE_SLOTS 256
 typedef struct {
     uint64_t map;
     uint64_t start;
@@ -240,7 +240,8 @@ uint64_t VME_OFFSET(uint64_t vme_offset_raw)
     return vme_offset_raw << 12;
 }
 
-static struct VMObject vm_get_object_impl(uint64_t map, uint64_t address, uint64_t knownEntry)
+static struct VMObject vm_get_object_impl(uint64_t map, uint64_t address, uint64_t knownEntry,
+                                          uint64_t expectedStart, uint64_t expectedEnd)
 {
     struct VMObject result = {0};
 
@@ -276,6 +277,14 @@ static struct VMObject vm_get_object_impl(uint64_t map, uint64_t address, uint64
 
     struct vm_map_entry entry = {0};
     kreadbuf(entryAddr, &entry, sizeof(struct vm_map_entry));
+    if (entry.links.end <= entry.links.start ||
+        address < entry.links.start || address >= entry.links.end) {
+        return result;
+    }
+    if (expectedEnd > expectedStart &&
+        (entry.links.start != expectedStart || entry.links.end != expectedEnd)) {
+        return result;
+    }
 
     struct VmPackingParams params = {0};
     params.vmpp_base  = VM_MIN_KERNEL_ADDRESS;
@@ -318,7 +327,7 @@ static struct VMObject vm_get_object_impl(uint64_t map, uint64_t address, uint64
 
 struct VMObject vm_get_object(uint64_t map, uint64_t address)
 {
-    return vm_get_object_impl(map, address, 0);
+    return vm_get_object_impl(map, address, 0, 0, 0);
 }
 
 // Same answer as vm_get_object(map, address) for an address inside an entry the
@@ -330,7 +339,7 @@ struct VMObject vm_get_object_from_entry(uint64_t entryAddr, uint64_t address)
     // does not define it, and the entry is about to be kreadbuf'd whole anyway,
     // so validating the pointer itself is the whole of the check.
     if (!is_kaddr_valid(entryAddr)) return empty;
-    return vm_get_object_impl(0, address, entryAddr);
+    return vm_get_object_impl(0, address, entryAddr, 0, 0);
 }
  
 
@@ -881,4 +890,19 @@ struct VMShmem vm_map_remote_page(uint64_t vmMap, uint64_t address)
     }
 
     return vm_create_shmem_with_object(&vmObject);
+}
+
+struct VMShmem vm_map_remote_page_with_hint(uint64_t vmMap, uint64_t address,
+                                            uint64_t knownEntry,
+                                            uint64_t expectedStart,
+                                            uint64_t expectedEnd)
+{
+    if (is_kaddr_valid(knownEntry) && expectedEnd > expectedStart &&
+        address >= expectedStart && address < expectedEnd) {
+        struct VMObject vmObject = vm_get_object_impl(0, address, knownEntry, expectedStart, expectedEnd);
+        if (vmObject.address) {
+            return vm_create_shmem_with_object(&vmObject);
+        }
+    }
+    return vm_map_remote_page(vmMap, address);
 }

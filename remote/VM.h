@@ -86,6 +86,10 @@ struct vm_map_entry {
 };
 
 struct VMShmem vm_map_remote_page(uint64_t vmMap, uint64_t address);
+struct VMShmem vm_map_remote_page_with_hint(uint64_t vmMap, uint64_t address,
+                                            uint64_t knownEntry,
+                                            uint64_t expectedStart,
+                                            uint64_t expectedEnd);
 
 // Same as vm_get_object for a caller that already holds the map entry covering
 // the address. Skips the map walk, which is the point: walking it twice is what
