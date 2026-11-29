@@ -142,6 +142,7 @@ static inline bool looksLikeWorldPos(const Vector3 &p);
 static float esp_aim_delta_time(void);
 static inline int PosTrackSlot(uint64_t pawn);
 bool get_IsBot(uint64_t player);
+bool get_IsFiring(uint64_t player);
 bool get_IsVisible(uint64_t player);
 bool get_IsFPPVisible(uint64_t player);
 static inline uint32_t get_VisibleFlags(uint64_t player);
@@ -900,9 +901,9 @@ static inline void SilentFillPrimaryOnly(uint64_t *out, int *outCount) {
 
 static inline Vector3 ResolveSilentHeadWorldPos(uint64_t pawn) {
     if (!isVaildPtr(pawn)) return Vector3{0, 0, 0};
-    Vector3 head = getPositionExt(getHead(pawn));
+    Vector3 head = getPositionExtUncached(getHead(pawn));
     if (looksLikeWorldPos(head) && !IsZeroVec(head)) {
-        Vector3 hip = getPositionExt(getHip(pawn));
+        Vector3 hip = getPositionExtUncached(getHip(pawn));
         if (looksLikeWorldPos(hip)) {
             float dx = head.x - hip.x, dy = head.y - hip.y, dz = head.z - hip.z;
             float d2 = dx*dx + dy*dy + dz*dz;
@@ -912,8 +913,6 @@ static inline Vector3 ResolveSilentHeadWorldPos(uint64_t pawn) {
             return head;
         }
     }
-    head = getPositionExt(getHead(pawn));
-    if (looksLikeWorldPos(head) && !IsZeroVec(head)) return head;
     head = ResolveAimHeadWorldPos(pawn);
     if (looksLikeWorldPos(head) && !IsZeroVec(head)) return head;
     return Vector3{0, 0, 0};
@@ -961,7 +960,7 @@ static inline Vector3 ResolveSilentAimWorldPos(uint64_t pawn, int posMode) {
     if (posMode == 0) {
         return head;
     }
-    Vector3 hip = getPositionExt(getHip(pawn));
+    Vector3 hip = getPositionExtUncached(getHip(pawn));
     if (looksLikeWorldPos(head) && !IsZeroVec(head) &&
         looksLikeWorldPos(hip) && !IsZeroVec(hip)) {
         if (posMode == 1) {
@@ -992,6 +991,9 @@ static inline void ZeroWeaponScatterForAim(uint64_t localPawn) {
 }
 
 static Vector3 g_silentLastLiveOrigin{0, 0, 0};
+static uint64_t g_silentCachedLocal = 0;
+static uint64_t g_silentCachedWeapon = 0;
+static uint64_t g_silentCachedHandler = 0;
 
 // ============================================================
 //  SilentWriteAimingDir — Ported MINDOKERNEL SilentAimDirection::Toward
@@ -1012,7 +1014,7 @@ static inline bool SilentWriteAimingDir(uint64_t aimingInfo,
     // CRITICAL (FreeFireVN-2026-11-27-213143.ips proof):
     // In a genuine live CGKJLKPMGDJ object:
     //  1) +0x4C (InfoOrigin) is populated by the game with the muzzle/camera 3D world
-    //     origin near the local player (within 25m of fromFallback). Never substitute
+    //     origin near the local player (within 35m of fromFallback). Never substitute
     //     g_silentLastLiveOrigin or fromFallback when +0x4C is zero/invalid!
     //  2) +0x40 (InfoDirection) is populated by the game with a normalized 3D unit
     //     direction vector (|curDir|^2 in [0.85, 1.15]). If aimingInfo was freed/recycled
@@ -1026,7 +1028,7 @@ static inline bool SilentWriteAimingDir(uint64_t aimingInfo,
         !looksLikeWorldPos(startPos)) {
         return false;
     }
-    if (looksLikeWorldPos(fromFallback) && Vector3::Distance(startPos, fromFallback) > 25.0f) {
+    if (looksLikeWorldPos(fromFallback) && Vector3::Distance(startPos, fromFallback) > 35.0f) {
         return false;
     }
 
@@ -1035,7 +1037,7 @@ static inline bool SilentWriteAimingDir(uint64_t aimingInfo,
         return false;
     }
     const float curDirLenSq = curDir.x * curDir.x + curDir.y * curDir.y + curDir.z * curDir.z;
-    if (!std::isfinite(curDirLenSq) || curDirLenSq < 0.85f || curDirLenSq > 1.15f) {
+    if (!std::isfinite(curDirLenSq) || curDirLenSq < 0.70f || curDirLenSq > 1.30f) {
         return false;
     }
 
@@ -1048,24 +1050,6 @@ static inline bool SilentWriteAimingDir(uint64_t aimingInfo,
     // Re-check class header before writing to close the GC recycling race window.
     if (ReadAddr<uint64_t>(aimingInfo) != klass) return false;
     WriteAddr<Vector3>(aimingInfo + SilentAimWeapon::InfoDirection, dir);
-
-    Vector3 start2 = ReadAddr<Vector3>(aimingInfo + SilentAimWeapon::InfoOrigin);
-    if (!IsZeroVec(start2) && SilentAimDirection::Finite({start2.x, start2.y, start2.z}) &&
-        looksLikeWorldPos(start2) &&
-        (!looksLikeWorldPos(fromFallback) || Vector3::Distance(start2, fromFallback) <= 25.0f)) {
-        g_silentLastLiveOrigin = start2;
-        if (fabsf(start2.x - startPos.x) > 0.0005f ||
-            fabsf(start2.y - startPos.y) > 0.0005f ||
-            fabsf(start2.z - startPos.z) > 0.0005f) {
-            SilentAimDirection::Point origin2Pt{start2.x, start2.y, start2.z};
-            SilentAimDirection::Point desired2{};
-            if (SilentAimDirection::Toward(origin2Pt, targetPt, desired2) &&
-                ReadAddr<uint64_t>(aimingInfo) == klass) {
-                dir = Vector3(desired2.x, desired2.y, desired2.z);
-                WriteAddr<Vector3>(aimingInfo + SilentAimWeapon::InfoDirection, dir);
-            }
-        }
-    }
     return true;
 }
 
@@ -1075,16 +1059,43 @@ static inline int SilentForcePrimary(uint64_t localPawn, const Vector3 &fromLoc,
 
     // 1. MINDOKERNEL primary path: resolve active weapon -> WeaponHandler (+0x80, MDPBNKPCGNG)
     //    -> HandlerInfo (+0x28, CGKJLKPMGDJ).
-    uint64_t weapon = 0, handler = 0;
-    uint64_t handlerInfo = SilentAimWeapon::ResolveHandlerInfo(
-        localPawn,
-        [](uint64_t a, auto &v) { return SilentReadAny(a, v); },
-        SilentTextEquals,
-        [](uint64_t a) { return isVaildPtr(a); },
-        &weapon, &handler);
+    // Fast-path: verify cached (weapon, handler) first in 3 reads (same as SilentAimRemote.S lines 55-62)
+    // so the tight fire loop can rewrite HandlerInfo (+0x28) at maximum frequency!
+    uint64_t weapon = 0, handler = 0, handlerInfo = 0;
+    if (g_silentCachedLocal == localPawn &&
+        isVaildPtr(g_silentCachedWeapon) &&
+        isVaildPtr(g_silentCachedHandler)) {
+        uint64_t hWeapon = ReadAddr<uint64_t>(g_silentCachedHandler + SilentAimWeapon::HandlerWeapon);
+        uint64_t wOwner  = (hWeapon == g_silentCachedWeapon)
+            ? ReadAddr<uint64_t>(g_silentCachedWeapon + SilentAimWeapon::WeaponOwner) : 0;
+        uint64_t wHandler = (wOwner == localPawn)
+            ? ReadAddr<uint64_t>(g_silentCachedWeapon + SilentAimWeapon::WeaponHandler) : 0;
+        if (wHandler == g_silentCachedHandler) {
+            weapon = g_silentCachedWeapon;
+            handler = g_silentCachedHandler;
+            uint64_t info = ReadAddr<uint64_t>(handler + SilentAimWeapon::HandlerInfo);
+            if (isVaildPtr(info) && isVaildPtr(ReadAddr<uint64_t>(info))) {
+                handlerInfo = info;
+            }
+        }
+    }
+    if (!isVaildPtr(handlerInfo)) {
+        handlerInfo = SilentAimWeapon::ResolveHandlerInfo(
+            localPawn,
+            [](uint64_t a, auto &v) { return SilentReadAny(a, v); },
+            SilentTextEquals,
+            [](uint64_t a) { return isVaildPtr(a); },
+            &weapon, &handler);
+        if (isVaildPtr(weapon) && isVaildPtr(handler)) {
+            g_silentCachedLocal = localPawn;
+            g_silentCachedWeapon = weapon;
+            g_silentCachedHandler = handler;
+        }
+    }
     if (isVaildPtr(handlerInfo)) {
         if (SilentWriteAimingDir(handlerInfo, targetPos, fromLoc)) {
             g_lastAimingInfo = handlerInfo;
+            g_silentCachedInfo = handlerInfo;
             wrote++;
         }
     }
@@ -1110,9 +1121,13 @@ static inline void AimSyncFireHit(uint64_t localPawn, const Vector3 &fromLoc, co
 }
 
 // ============================================================
-//  SilentAimThread — FIX: refresh origin từ camera mỗi vòng.
+//  SilentAimThread — High-frequency direction rewrite during active fire,
+//  catching the exact microsecond window between raycast (+0x4C/+0x40 write)
+//  and common-fire shot consumption (MDPBNKPCGNG$$IONEHPNFAJD).
 // ============================================================
 static void SilentAimThread(uint64_t localPlayer) {
+    uint64_t lastRefreshUS = 0;
+    Vector3 cachedFromNow{0, 0, 0};
     while (g_silentKeepRunning.load(std::memory_order_relaxed)) {
         bool hasTarget = false;
         Vector3 targetPos{0, 0, 0};
@@ -1137,34 +1152,54 @@ static void SilentAimThread(uint64_t localPlayer) {
                 std::this_thread::yield();
                 continue;
             }
-            if (isVaildPtr(enemy)) {
-                Vector3 live = ResolveSilentAimWorldPos(enemy, posMode);
-                if (!IsZeroVec(live)) {
-                    targetPos = live;
-                    std::lock_guard<std::mutex> lk(g_silentMtx);
-                    g_silentTargetPos = live;
+            static mach_timebase_info_data_t s_tb;
+            static dispatch_once_t s_once;
+            dispatch_once(&s_once, ^{ mach_timebase_info(&s_tb); });
+            const uint64_t nowUS = (mach_absolute_time() * s_tb.numer / s_tb.denom) / 1000ULL;
+
+            // Refresh enemy bone & local camera origin at ~250 Hz (every 4ms) instead of
+            // every single write iteration so we don't hold g_pageCacheLock across 60
+            // transform reads on every micro-iteration.
+            if (nowUS - lastRefreshUS >= 4000ULL || IsZeroVec(cachedFromNow)) {
+                lastRefreshUS = nowUS;
+                if (isVaildPtr(enemy)) {
+                    Vector3 live = ResolveSilentAimWorldPos(enemy, posMode);
+                    if (!IsZeroVec(live) && looksLikeWorldPos(live)) {
+                        targetPos = live;
+                        std::lock_guard<std::mutex> lk(g_silentMtx);
+                        g_silentTargetPos = live;
+                    }
                 }
+                Vector3 f = AimCameraOrigin(lp, fromLoc);
+                cachedFromNow = looksLikeWorldPos(f) ? f : fromLoc;
             }
-            // Refresh origin từ camera mỗi vòng.
-            Vector3 fromNow = AimCameraOrigin(lp, fromLoc);
-            if (!looksLikeWorldPos(fromNow)) fromNow = fromLoc;
+
+            const bool firingNow = get_IsFiring(lp);
             if (!IsZeroVec(targetPos)) {
-                for (int i = 0; i < 3; i++) {
+                const int reps = firingNow ? 12 : 2;
+                for (int i = 0; i < reps; i++) {
                     if (!g_silentHasTarget || s_lastLiveMatch == 0 || lp != s_locPawn) break;
-                    SilentForcePrimary(lp, fromNow, targetPos);
+                    SilentForcePrimary(lp, cachedFromNow, targetPos);
+                    if (firingNow && (i & 3) == 3) {
+                        std::this_thread::yield();
+                    }
                 }
             }
+            if (firingNow) {
+                // While actively firing, sleep only 80 microseconds between 12-write bursts
+                // (~150,000 direction checks/sec) to guarantee catching every bullet's
+                // CGKJLKPMGDJ window without starving main-thread ESP rendering.
+                std::this_thread::sleep_for(std::chrono::microseconds(80));
+            } else {
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            continue;
         } else {
             g_lastAimingInfo = 0;
-            // No target: do not spin a full core. The old yield-only loop kept
-            // burning a quantum whenever the thread had nothing to write, which
-            // is most of the match and shows up as heat/throttle/stutter.
+            cachedFromNow = Vector3{0, 0, 0};
             std::this_thread::sleep_for(std::chrono::milliseconds(4));
             continue;
         }
-        // Brief sleep (~1ms) avoids starving g_pageCacheLock / main-queue ESP reads
-        // and prevents thermal throttling while still refreshing ~1000Hz during combat.
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
 }
 
@@ -1219,6 +1254,9 @@ static void SilentAimStop(void) {
     g_silentFromLoc = Vector3{0, 0, 0};
     g_lastAimingInfo = 0;
     g_silentCachedInfo = 0;
+    g_silentCachedLocal = 0;
+    g_silentCachedWeapon = 0;
+    g_silentCachedHandler = 0;
     g_silentLastLiveOrigin = Vector3{0, 0, 0};
     g_silentAimPosMode = 0;
 }
@@ -7111,38 +7149,24 @@ static void EspEmitStatusLine(void) {
 
         Vector3 silentBone = ResolveSilentAimWorldPos(bestTarget, silentPosMode);
         if (!IsZeroVec(silentBone) && bestDistance >= 0.15f) {
-            SilentAimSetTarget(myPawnObject, bestTarget, silentBone, myLocation, silentPosMode);
+            Vector3 fromNow = AimCameraOrigin(myPawnObject, myLocation);
+            if (!looksLikeWorldPos(fromNow)) fromNow = myLocation;
+            SilentAimSetTarget(myPawnObject, bestTarget, silentBone, fromNow, silentPosMode);
             s_lastAimPawn = bestTarget;
             bestHeadPos = silentBone;
 
-            Vector3 liveBone = ResolveSilentAimWorldPos(bestTarget, silentPosMode);
-            if (IsZeroVec(liveBone)) liveBone = silentBone;
-            {
-                std::lock_guard<std::mutex> lk(g_silentMtx);
-                g_silentTargetPos = liveBone;
-                g_silentFromLoc = myLocation;
-            }
-            // Tăng 160 burst khi firing (trước 120) — viên trúng viên.
-            const int bursts = silentFireWindow ? 160 : 6;
+            // SilentAimThread handles the high-frequency microsecond direction rewrite
+            // between frames; keep main-thread work lightweight (4 bursts on fire, 1 idle)
+            // so the main queue never stalls ESP rendering or starves SilentAimThread.
+            const int bursts = silentFireWindow ? 4 : 1;
             for (int burst = 0; burst < bursts; burst++) {
-                if ((burst & 3) == 0) {
-                    Vector3 h2 = ResolveSilentAimWorldPos(bestTarget, silentPosMode);
-                    if (!IsZeroVec(h2) && looksLikeWorldPos(h2)) {
-                        liveBone = h2;
-                        std::lock_guard<std::mutex> lk(g_silentMtx);
-                        g_silentTargetPos = liveBone;
-                    }
-                }
-                // Origin mới mỗi burst — muzzle có thể đổi giữa burst.
-                Vector3 fromNow = AimCameraOrigin(myPawnObject, myLocation);
-                if (!looksLikeWorldPos(fromNow)) fromNow = myLocation;
-                AimSyncFireHit(myPawnObject, fromNow, liveBone);
+                AimSyncFireHit(myPawnObject, fromNow, silentBone);
             }
 
             // Vẽ Line to Target từ tâm màn hình vào đúng bone đang ngắm/bắn của Silent Aim khi bật FOV & Line to Target
             if (isAimTargetLine && isShowFovCircle && stats.aimAssistPath) {
                 Vector3 w2sTargetBone = WorldToScreenLayer(
-                    liveBone, matrixData,
+                    silentBone, matrixData,
                     (float)matrixVpWidth, (float)matrixVpHeight,
                     (float)viewWidth, (float)viewHeight);
                 if (std::isfinite(w2sTargetBone.x) && std::isfinite(w2sTargetBone.y) &&

@@ -118,6 +118,10 @@ Vector3 getPositionExt(uint64_t transform) {
     return value;
 }
 
+Vector3 getPositionExtUncached(uint64_t transform) {
+    return ReadPosition(transform);
+}
+
 static BOOL NickClusterIsIconOrEmoji(NSString *cluster) {
     if (cluster.length == 0) return YES;
     unichar h0 = [cluster characterAtIndex:0];
