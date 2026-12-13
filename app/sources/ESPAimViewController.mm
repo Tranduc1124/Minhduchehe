@@ -2,7 +2,6 @@
 #import "MDUI.h"
 #import "MDTheme.h"
 #import "ESPPrefs.h"
-#import "AimbotMaintenance.h"
 #import "esp.h"
 
 #pragma mark - Switch row
@@ -398,10 +397,8 @@ typedef NS_ENUM(NSInteger, ESPSection) {
             return @[
                 @[ @"s", @"FOV Circle",        @"ShowFovCircle", @YES ],
                 @[ @"l", @"FOV Size",          @"FovSize",       @(10.0f), @(190.0f), @(120.0f) ],
-                @[ @"s", @"Enable Aim",        @"AimMaster",     @NO ],
-                @[ @"s", @"Kill Game AA",     @"KillGameAA",   @YES ],
-                @[ @"g", @"Aim Range",         @"AimSphereMode", @(0.0f),
-                   @[ @"FOV", @"180°", @"360°" ] ],
+                @[ @"s", @"Aim Silent",        @"AimSilent",     @NO ],
+                @[ @"s", @"Kill Game AA",      @"KillGameAA",    @YES ],
                 @[ @"s", @"Aim Behind Wall",   @"AimBehindWall", @NO ],
                 // Everything on the far side of this already exists in esp.mm:
                 // ESPSyncFromPrefs reads the AimIgnoreKnock pref into
@@ -418,21 +415,13 @@ typedef NS_ENUM(NSInteger, ESPSection) {
                 // just the initial pick -- AimTargetStillValid carries the same test,
                 // so a target that drops is released rather than kept.
                 @[ @"s", @"Ignore Knocked",    @"AimIgnoreKnock", @NO ],
-                @[ @"g", @"Aim Mode",          @"AimMode",       @(1.0f),
-                   @[ @"Safe (PC)", @"Normal", @"Rage" ] ],
-                @[ @"g", @"Aim Type",          @"AimTypeMode",   @(0.0f),
-                   @[ @"Aimbot", @"Aim Assist" ] ],
-                @[ @"s", @"Aim Silent",        @"AimSilent",     @NO ],
                 @[ @"s", @"Line to Target",    @"AimTargetLine", @YES ],
                 @[ @"g", @"Aim Position",      @"AimPos",        @(0.0f),
                    @[ @"Head", @"Neck", @"Chest" ] ],
                 @[ @"l", @"Tỉ lệ Headshot",    @"HeadshotRate",  @(0.0f),  @(100.0f), @(100.0f) ],
                 @[ @"g", @"Target",            @"AimTargetMode", @(0.0f),
                    @[ @"Crosshair", @"Low HP", @"Closest" ] ],
-                @[ @"g", @"Trigger",           @"TriggerMode",   @(0.0f),
-                   @[ @"Auto", @"Fire", @"Scope", @"Both" ] ],
                 @[ @"l", @"Aim Distance",      @"AimDistance",   @(1.0f),  @(400.0f), @(200.0f) ],
-                @[ @"l", @"Aim Speed",         @"AimSpeed",      @(1.0f),  @(100.0f),  @(100.0f) ],
             ];
     }
     return @[];
@@ -442,66 +431,11 @@ typedef NS_ENUM(NSInteger, ESPSection) {
     return [self rowsInSection:indexPath.section][indexPath.row];
 }
 
-// Rows that only mean something with Aimbot on.
-//
-// esp.mm reads aimSphereMode as "isAimbot ? mode : 0" and picks the radius
-// differently per pipeline: Aimbot tests the FOV square, Aim Assist solo tests
-// assistRadiusSq and never looks at aimFov. So with Aim Type on Aim Assist the
-// FOV circle, its size and the FOV/180/360 sphere describe a value the engine
-// is not using, and a slider that looks adjustable but does nothing is worse
-// than one that is visibly not applicable.
-// FOV and Aim Type are two prefs describing one pipeline, and the engine
-// refuses to resolve a conflict between them. esp.mm computes
-// useAssistOnly as "isAimAssist && !isAimbot" and then tests assistRadiusSq
-// without consulting aimFov at all, so an FOV left on while Aim Assist is
-// selected describes a radius that is never used.
-//
-// Settled in both directions here, where the user can see it happen:
-//
-//   Aimbot -> Aim Assist   switches the FOV off
-//   FOV switched on        switches Aim Type back to Aimbot
-//
-// Reload the whole AIM section rather than named rows. One tap here changes
-// AimTypeMode, AimMaster, Aimbot, AimAssist and ShowFovCircle together, which
-// spans several rows, and reloadRowsAtIndexPaths with an index computed before
-// the change is how that turns into a crash rather than a redraw.
 - (void)reloadAimSection {
     NSMutableIndexSet *sections = [NSMutableIndexSet indexSet];
     [sections addIndex:ESPSectionAim];
     [self.tableView reloadSections:sections
                   withRowAnimation:UITableViewRowAnimationNone];
-}
-
-// Turning the FOV off does not touch Aim Type: Aimbot without an FOV ring is
-// a legitimate combination and forcing a type change on it would take the
-// choice away for no reason.
-- (void)applyFovRequiresAimbot:(BOOL)fovJustTurnedOn {
-    if (!fovJustTurnedOn) return;
-    int type = (int)ESPPrefsFloat(@"AimTypeMode", 0.0f);
-    if (type == 0) return;                        // already Aimbot
-    if (!ESPPrefsBool(@"AimMaster", NO)) return;  // aim is off entirely
-
-    ESPPrefsSetFloat(@"AimTypeMode", 0.0f);
-    ESPPrefsSetBool(@"Aimbot", YES);
-    ESPPrefsSetBool(@"AimAssist", NO);
-    ESPPrefsSetBool(@"AimLegit", NO);
-    ESPPrefsSetFloat(@"AimSphereMode", 0.0f);
-    ESPPrefsSync();
-    ESPSyncFromPrefs();
-    [self reloadAimSection];
-}
-
-// The other direction: leaving Aimbot for Aim Assist while the FOV is on.
-// ShowFovCircle is written off rather than restored on return, because the
-// user turned it off here on purpose and silently switching it back later is
-// the sort of thing that makes a switch untrustworthy.
-- (void)applyAssistTurnsOffFov:(BOOL)assistJustSelected {
-    if (!assistJustSelected) return;
-    if (!ESPPrefsBool(@"ShowFovCircle", NO)) return;
-
-    ESPPrefsSetBool(@"ShowFovCircle", NO);
-    ESPPrefsSetFloat(@"AimSphereMode", 0.0f);
-    ESPPrefsSetBool(@"Aim360", NO);
 }
 
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return ESPSectionCount; }
@@ -618,7 +552,7 @@ static float ESPRowClamp(float v, float lo, float hi) {
         cell.nameLabel.text = title;
         cell.slider.minimumValue = min;
         cell.slider.maximumValue = max;
-        BOOL isPct = [key isEqualToString:@"HeadshotRate"] || [key isEqualToString:@"AimSpeed"];
+        BOOL isPct = [key isEqualToString:@"HeadshotRate"];
         cell.slider.value = ESPPrefsFloat(key, [row[5] floatValue]);
         cell.valueLabel.text = [NSString stringWithFormat:(isPct ? @"%.0f%%" : @"%.0f"), cell.slider.value];
 
@@ -704,55 +638,12 @@ static float ESPRowClamp(float v, float lo, float hi) {
         ESPSetAimBehindWallLive(isOn);
     }
 
-    // Enable Aim is the master: on arms the selected type, off kills every
-    // camera aim mode. Same rule the in-game menu applies, kept here so the
-    // two screens cannot disagree.
-    if ([key isEqualToString:@"AimMaster"]) {
-        int type = (int)ESPPrefsFloat(@"AimTypeMode", 0.0f);
-        if (type < 0) type = 0;
-        if (type > 1) type = 1;
-        if (isOn && type == 0) {
-            // Aimbot is under maintenance: refuse the master switch and leave
-            // it visibly off instead of on with no active aim mode.
-            AimbotShowMaintenanceAlert();
-            ESPPrefsSetBoolLive(@"AimMaster", NO);
-            ESPPrefsSetBool(@"Aimbot", NO);
-            ESPPrefsSetBool(@"AimAssist", NO);
-            ESPPrefsSetBool(@"AimLegit", NO);
-            ESPPrefsSetBool(@"AimSilent", NO);
-            ESPPrefsSetFloat(@"AimSphereMode", 0.0f);
-            ESPPrefsSync();
-            ESPSyncFromPrefs();
-            [self reloadAimSection];
-            return;
-        }
-        ESPPrefsSetBool(@"Aimbot", isOn && type == 0);
-        ESPPrefsSetBool(@"AimAssist", isOn && type == 1);
-        ESPPrefsSetBool(@"AimLegit", NO);
-        ESPPrefsSetBool(@"AimSilent", NO);
-        ESPPrefsSetFloat(@"AimSphereMode", 0.0f);
-        ESPPrefsSync();
-        ESPSyncFromPrefs();
-        [self reloadAimSection];
-        return;
-    }
-
-    // Turning the FOV on while Aim Assist is selected means the user wants the
-    // FOV path, and that path is Aimbot's. Switching back here rather than
-    // leaving a ring the engine will not draw is the difference between the
-    // switch doing what it says and doing nothing.
-    if ([key isEqualToString:@"ShowFovCircle"] && isOn) {
-        [self applyFovRequiresAimbot:YES];
-    }
-
     ESPPrefsSetBool(key, isOn);
     ESPPrefsSync();
     ESPSyncFromPrefs();
 }
 
-// Every segmented row lands here. Only two of them need a side effect; the
-// rest are a straight pref write, and treating them all the same is what keeps
-// a new row from needing its own handler.
+// Every segmented row lands here.
 - (void)segmentChanged:(UISegmentedControl *)sender {
     NSString *key = sender.accessibilityIdentifier;
     if (key.length == 0) return;
@@ -760,51 +651,15 @@ static float ESPRowClamp(float v, float lo, float hi) {
     int idx = (int)sender.selectedSegmentIndex;
     ESPPrefsSetFloat(key, (float)idx);
 
-    if ([key isEqualToString:@"AimTypeMode"]) {
-        if (idx == 0) {
-            // Aimbot is under maintenance: keep the selector on Assist and
-            // leave the aim master off.
-            AimbotShowMaintenanceAlert();
-            ESPPrefsSetFloat(key, 1.0f);
-            sender.selectedSegmentIndex = 1;
-            ESPPrefsSetBool(@"Aimbot", NO);
-            ESPPrefsSetBool(@"AimAssist", NO);
-            ESPPrefsSetBool(@"AimLegit", NO);
-            ESPPrefsSetBool(@"AimMaster", NO);
-            ESPPrefsSync();
-            ESPSyncFromPrefs();
-            [self reloadAimSection];
-            return;
-        }
-        // Aimbot or Aim Assist. Silent is deliberately not an option here:
-        // esp.mm treats it as an independent pipeline that works on its own or
-        // on top of either, so it is a switch below rather than a third choice.
-        ESPPrefsSetBool(@"AimMaster", YES);
-        ESPPrefsSetBool(@"Aimbot", idx == 0);
-        ESPPrefsSetBool(@"AimAssist", idx == 1);
-        ESPPrefsSetBool(@"AimLegit", NO);
-        if (idx != 0) {
-            ESPPrefsSetFloat(@"AimSphereMode", 0.0f);
-            ESPPrefsSetBool(@"Aim360", NO);
-        }
-        // Aim Assist never reads aimFov, so an FOV left on would describe a
-        // radius the engine ignores. It goes off with the type change.
-        [self applyAssistTurnsOffFov:idx == 1];
-    } else if ([key isEqualToString:@"AimPos"]) {
+    if ([key isEqualToString:@"AimPos"]) {
         // MenuView listens for this to relabel its floating HEAD/NECK/BODY
         // button, and that menu lives in this same process, so the post lands.
         [[NSNotificationCenter defaultCenter]
             postNotificationName:@"AimPosChangedNotification" object:nil];
-    } else if ([key isEqualToString:@"AimSphereMode"]) {
-        ESPPrefsSetBool(@"Aim360", idx == 2);
     }
 
     ESPPrefsSync();
     ESPSyncFromPrefs();
-
-    if ([key isEqualToString:@"AimTypeMode"]) {
-        [self reloadAimSection];
-    }
 }
 
 @end

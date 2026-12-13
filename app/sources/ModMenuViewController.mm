@@ -1,7 +1,6 @@
 #import "ModMenuViewController.h"
 #import "esp.h"
 #import "ESPPrefs.h"
-#import "AimbotMaintenance.h"
 #import "menu.h"
 #import "mahoa.h"
 #import <UIKit/UIKit.h>
@@ -675,7 +674,7 @@ typedef NS_ENUM(NSInteger, MenuTab) {
 
     NSArray *tabTitles = @[
         @(oxorany("ESP")),
-        @(oxorany("Aimbot")),
+        @(oxorany("Silent")),
         @(oxorany("Other")),
         @(oxorany("Settings"))
     ];
@@ -1139,78 +1138,25 @@ typedef NS_ENUM(NSInteger, MenuTab) {
     } else if (tab == MenuTabAimbot) {
         addSectionHeader(@(oxorany("Switch")));
 
-        // Master aim enable + exclusive mode dropdown (Aimbot / Assist / Legit).
-        BOOL aimbotOn = ESPPrefsBool(@(oxorany("Aimbot")), NO);
-        BOOL aimAssistOn = ESPPrefsBool(@(oxorany("AimAssist")), NO);
-        BOOL aimLegitOn = ESPPrefsBool(@(oxorany("AimLegit")), NO);
-        // Prefer one active hard mode; Legit wins if somehow multi-on from old prefs.
-        int aimTypeSel = 0; // 0 Aimbot, 1 Assist, 2 Legit
-        if (aimLegitOn && !aimbotOn && !aimAssistOn) aimTypeSel = 2;
-        else if (aimAssistOn && !aimbotOn) aimTypeSel = 1;
-        else aimTypeSel = 0;
-        BOOL aimMasterOn = aimbotOn || aimAssistOn || aimLegitOn;
-        // Keep prefs exclusive when opening tab (old builds could stack).
-        if (aimMasterOn) {
-            if (aimTypeSel == 0) {
-                // Aimbot is under maintenance: opening the tab must not re-arm
-                // it. Turn the whole aim master off instead of writing Aimbot=YES.
-                if (aimbotOn) ESPPrefsSetBool(@(oxorany("Aimbot")), NO);
-                if (aimAssistOn) ESPPrefsSetBool(@(oxorany("AimAssist")), NO);
-                if (aimLegitOn) ESPPrefsSetBool(@(oxorany("AimLegit")), NO);
-                aimbotOn = NO; aimAssistOn = NO; aimLegitOn = NO;
-                aimMasterOn = NO;
-            } else if (aimTypeSel == 1) {
-                if (aimbotOn) ESPPrefsSetBool(@(oxorany("Aimbot")), NO);
-                if (!aimAssistOn) ESPPrefsSetBool(@(oxorany("AimAssist")), YES);
-                if (aimLegitOn) ESPPrefsSetBool(@(oxorany("AimLegit")), NO);
-                aimbotOn = NO; aimAssistOn = YES; aimLegitOn = NO;
-            } else {
-                if (aimbotOn) ESPPrefsSetBool(@(oxorany("Aimbot")), NO);
-                if (aimAssistOn) ESPPrefsSetBool(@(oxorany("AimAssist")), NO);
-                if (!aimLegitOn) ESPPrefsSetBool(@(oxorany("AimLegit")), YES);
-                aimbotOn = NO; aimAssistOn = NO; aimLegitOn = YES;
-            }
-        }
+        // Camera aimbot / assist / legit & sphere overrides are removed — Silent Aim + FOV only.
+        if (ESPPrefsBool(@(oxorany("Aimbot")), NO))      ESPPrefsSetBool(@(oxorany("Aimbot")), NO);
+        if (ESPPrefsBool(@(oxorany("AimAssist")), NO))   ESPPrefsSetBool(@(oxorany("AimAssist")), NO);
+        if (ESPPrefsBool(@(oxorany("AimLegit")), NO))    ESPPrefsSetBool(@(oxorany("AimLegit")), NO);
+        if (ESPPrefsBool(@(oxorany("AimMaster")), NO))   ESPPrefsSetBool(@(oxorany("AimMaster")), NO);
+        if ((int)ESPPrefsFloat(@(oxorany("AimSphereMode")), 0.0f) != 0) ESPPrefsSetFloat(@(oxorany("AimSphereMode")), 0.0f);
+        if (ESPPrefsBool(@(oxorany("Aim360")), NO))      ESPPrefsSetBool(@(oxorany("Aim360")), NO);
 
-        // AimSphereMode: 0=FOV, 1=180, 2=360. Migrate legacy Aim360 bool.
-        int sphereMode = (int)ESPPrefsFloat(@(oxorany("AimSphereMode")), -1.0f);
-        if (sphereMode < 0) {
-            sphereMode = ESPPrefsBool(@(oxorany("Aim360")), NO) ? 2 : 0;
-            ESPPrefsSetFloat(@(oxorany("AimSphereMode")), (float)sphereMode);
-        }
-        if (sphereMode < 0) sphereMode = 0;
-        if (sphereMode > 2) sphereMode = 2;
-        if (!aimbotOn) sphereMode = 0; // sphere modes require Aimbot
-        BOOL hideFovSlider = aimbotOn && sphereMode != 0;
-
-        addSwitchRow([self localized:@(oxorany("Enable Aim")) viText:@(oxorany("Bật Aim"))], @(oxorany("AimMaster")), aimMasterOn);
-        if (aimMasterOn) {
-            NSArray *typeOpts = self.isVietnamese
-                ? @[@(oxorany("Aimbot")), @(oxorany("Assist")), @(oxorany("Legit"))]
-                : @[@(oxorany("Aimbot")), @(oxorany("Assist")), @(oxorany("Legit"))];
-            UIView *typeRow = [self createSegmentRowWithTitle:[self localized:@(oxorany("Aim Type")) viText:@(oxorany("Chế độ Aim"))]
-                                                      options:typeOpts
-                                                selectedIndex:aimTypeSel
-                                                            y:y width:contentWidth key:@(oxorany("AimTypeMode"))];
-            [_contentContainer addSubview:typeRow];
-            y += typeRow.frame.size.height + 8.0f;
-        }
+        addSwitchRow([self localized:@(oxorany("Aim Silent (Magic)")) viText:@(oxorany("Aim Silent (Đạn ma)"))], @(oxorany("AimSilent")), NO);
 
         if (menuStyle == 0) {
-            // Floating on-screen AIM quick toggle (MenuView AIM button)
-            addSwitchRow([self localized:@(oxorany("Show AIM Quick Button")) viText:@(oxorany("Hiện nút tắt/bật Aim nhanh"))], @(oxorany("FloatAimBtn")), YES);
+            // Floating on-screen SILENT quick toggle (MenuView quick button)
+            addSwitchRow([self localized:@(oxorany("Show Silent Quick Button")) viText:@(oxorany("Hiện nút tắt/bật Silent nhanh"))], @(oxorany("FloatAimBtn")), YES);
         }
 
         // Always show bot toggle so training vs real players is one switch away.
         addSwitchRow([self localized:@(oxorany("Aim Bot")) viText:@(oxorany("Aim vào Bot"))], @(oxorany("AimOnBot")), YES);
         if (menuStyle == 0) {
             addSwitchRow([self localized:@(oxorany("Ignore Knock")) viText:@(oxorany("Bỏ qua Knock"))], @(oxorany("AimIgnoreKnock")), NO);
-        }
-
-        // Silent / magic bullet — independent of camera aim type.
-        addSwitchRow([self localized:@(oxorany("Aim Silent (Magic)")) viText:@(oxorany("Aim Silent (Đạn ma)"))], @(oxorany("AimSilent")), NO);
-
-        if (menuStyle == 0) {
             // Single wall-through toggle (bom keo / ice wall removed).
             addSwitchRow([self localized:@(oxorany("Aim Behind Wall")) viText:@(oxorany("Aim sau tường"))],
                          @(oxorany("AimBehindWall")), NO);
@@ -1218,49 +1164,12 @@ typedef NS_ENUM(NSInteger, MenuTab) {
 
         addSectionHeader(@(oxorany("Config")));
 
-        // Aim range mode (requires Aimbot): FOV circle / 180 front / 360 full.
-        if (aimbotOn) {
-            NSArray *sphereOpts = self.isVietnamese
-                ? @[@(oxorany("FOV")), @(oxorany("180°")), @(oxorany("360°"))]
-                : @[@(oxorany("FOV")), @(oxorany("180°")), @(oxorany("360°"))];
-            UIView *sphereRow = [self createSegmentRowWithTitle:[self localized:@(oxorany("Aim Range")) viText:@(oxorany("Phạm vi Aim"))]
-                                                        options:sphereOpts
-                                                  selectedIndex:sphereMode
-                                                              y:y width:contentWidth key:@(oxorany("AimSphereMode"))];
-            [_contentContainer addSubview:sphereRow];
-            y += sphereRow.frame.size.height;
-        }
-
-        // Trigger always shown (Lite + Pro). Lite previously hid it → TriggerMode stayed 0 (Auto) → cam locked.
-        {
-            NSArray *triggerOpts = self.isVietnamese
-                ? @[@(oxorany("Tự động")), @(oxorany("Bắn")), @(oxorany("Ngắm")), @(oxorany("Bắn&Ngắm"))]
-                : @[@(oxorany("Auto")), @(oxorany("Fire")), @(oxorany("Scope")), @(oxorany("Both"))];
-            int trigSel = (int)ESPPrefsFloat(@(oxorany("TriggerMode")), (menuStyle == 1) ? 3.0f : 0.0f);
-            if (trigSel < 0) trigSel = 0;
-            if (trigSel > 3) trigSel = 3;
-            UIView *triggerRow = [self createSegmentRowWithTitle:[self localized:@(oxorany("Trigger Mode")) viText:@(oxorany("Kích hoạt"))]
-                                                     options:triggerOpts
-                                               selectedIndex:trigSel
-                                                           y:y width:contentWidth key:@(oxorany("TriggerMode"))];
-            [_contentContainer addSubview:triggerRow];
-            y += triggerRow.frame.size.height;
-        }
-
         if (menuStyle == 0) {
-            NSArray *aimModeOpts = @[@(oxorany("Safe (PC)")), @(oxorany("Normal")), @(oxorany("Rage"))];
-            UIView *aimModeRow = [self createSegmentRowWithTitle:[self localized:@(oxorany("Aim Mode")) viText:@(oxorany("Chế độ ngắm"))]
-                                                     options:aimModeOpts
-                                               selectedIndex:(int)ESPPrefsFloat(@(oxorany("AimMode")), 1.0f)
-                                                           y:y width:contentWidth key:@(oxorany("AimMode"))];
-            [_contentContainer addSubview:aimModeRow];
-            y += aimModeRow.frame.size.height;
-
             NSArray *targetOpts = self.isVietnamese ? @[@(oxorany("Gần tâm")), @(oxorany("Thấp HP")), @(oxorany("Gần nhất"))] : @[@(oxorany("Crosshair")), @(oxorany("Low HP")), @(oxorany("Closest"))];
             UIView *targetRow = [self createSegmentRowWithTitle:[self localized:@(oxorany("Target")) viText:@(oxorany("Ưu tiên Mục tiêu"))]
-                                                     options:targetOpts
-                                               selectedIndex:(int)ESPPrefsFloat(@(oxorany("AimTargetMode")), 0.0f)
-                                                           y:y width:contentWidth key:@(oxorany("AimTargetMode"))];
+                                                      options:targetOpts
+                                                selectedIndex:(int)ESPPrefsFloat(@(oxorany("AimTargetMode")), 0.0f)
+                                                            y:y width:contentWidth key:@(oxorany("AimTargetMode"))];
             [_contentContainer addSubview:targetRow];
             y += targetRow.frame.size.height;
         }
@@ -1301,12 +1210,10 @@ typedef NS_ENUM(NSInteger, MenuTab) {
             addSwitchRow([self localized:@(oxorany("Show Aim Mode Quick Button")) viText:@(oxorany("Hiện nút chế độ Aim nhanh"))], @(oxorany("FloatAimPosBtn")), YES);
         }
 
-
-        // FOV slider only in FOV mode. 180/360 hide FOV (sphere modes).
-        if (!hideFovSlider) {
-            // Show/hide the on-screen FOV ring (Lite + Pro) when Aim range = FOV.
-            addSwitchRow([self localized:@(oxorany("Show FOV Circle")) viText:@(oxorany("Hiện vòng FOV"))],
-                         @(oxorany("ShowFovCircle")), YES);
+        // FOV mode is always active by default (180/360 range options removed).
+        addSwitchRow([self localized:@(oxorany("Show FOV Circle")) viText:@(oxorany("Hiện vòng FOV"))],
+                     @(oxorany("ShowFovCircle")), YES);
+        {
             CGFloat fov = ESPPrefsFloat(@(oxorany("Fov")), 150.0f);
             UILabel *fovLbl = [[UILabel alloc] initWithFrame:CGRectMake(16, y+5, contentWidth - 32, 20)];
             fovLbl.text = [NSString stringWithFormat:[self localized:@(oxorany("Aim FOV: %.0f")) viText:@(oxorany("Vòng FOV: %.0f"))], fov];
@@ -1322,16 +1229,6 @@ typedef NS_ENUM(NSInteger, MenuTab) {
             [fovSlider addTarget:self action:@selector(sliderChanged:) forControlEvents:UIControlEventValueChanged];
             [_contentContainer addSubview:fovSlider];
             y += 40;
-        } else {
-            UILabel *fovOffLbl = [[UILabel alloc] initWithFrame:CGRectMake(16, y+5, contentWidth - 32, 20)];
-            NSString *modeName = (sphereMode == 1)
-                ? [self localized:@(oxorany("180° front")) viText:@(oxorany("180° phía trước"))]
-                : [self localized:@(oxorany("360° full")) viText:@(oxorany("360° toàn hướng"))];
-            fovOffLbl.text = [NSString stringWithFormat:[self localized:@(oxorany("Aim FOV: OFF (%@)")) viText:@(oxorany("Vòng FOV: TẮT (%@)"))], modeName];
-            fovOffLbl.font = MDFont(13, UIFontWeightMedium);
-            fovOffLbl.textColor = MDMuted();
-            [_contentContainer addSubview:fovOffLbl];
-            y += 30;
         }
 
         if (menuStyle == 0) {
@@ -1358,22 +1255,6 @@ typedef NS_ENUM(NSInteger, MenuTab) {
             objc_setAssociatedObject(distSlider, kLabelKey, distLbl, OBJC_ASSOCIATION_ASSIGN);
             [distSlider addTarget:self action:@selector(sliderChanged:) forControlEvents:UIControlEventValueChanged];
             [_contentContainer addSubview:distSlider];
-            y += 40;
-
-            CGFloat speedPct = ESPPrefsFloat(@(oxorany("AimSpeed")), 100.0f);
-            UILabel *spdLbl = [[UILabel alloc] initWithFrame:CGRectMake(16, y+5, contentWidth - 32, 20)];
-            spdLbl.text = [NSString stringWithFormat:[self localized:@(oxorany("Aim Speed: %.0f%%")) viText:@(oxorany("Tốc độ kéo: %.0f%%"))], speedPct];
-            spdLbl.font = MDFont(14, UIFontWeightMedium);
-            spdLbl.textColor = textColor;
-            [_contentContainer addSubview:spdLbl];
-            y += 25;
-            UISlider *spdSlider = [[UISlider alloc] initWithFrame:CGRectMake(16, y, contentWidth - 32, 30)];
-            spdSlider.minimumValue = 1.0f; spdSlider.maximumValue = 100.0f; spdSlider.value = speedPct;
-            spdSlider.minimumTrackTintColor = MDAccent();
-            objc_setAssociatedObject(spdSlider, kKeyKey, @(oxorany("AimSpeed")), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            objc_setAssociatedObject(spdSlider, kLabelKey, spdLbl, OBJC_ASSOCIATION_ASSIGN);
-            [spdSlider addTarget:self action:@selector(sliderChanged:) forControlEvents:UIControlEventValueChanged];
-            [_contentContainer addSubview:spdSlider];
             y += 40;
         }
 
@@ -2061,47 +1942,6 @@ typedef NS_ENUM(NSInteger, MenuTab) {
     [self updateSegmentedRowVisual:row selectedIndex:(int)idx];
 
     if (prefsKey) {
-        // Master aim type dropdown: exactly one of Aimbot / Assist / Legit.
-        if ([prefsKey isEqualToString:@(oxorany("AimTypeMode"))]) {
-            if (idx == 0) {
-                // Aimbot is under maintenance: do not select it, and leave the
-                // aim master off so the menu cannot look armed.
-                AimbotShowMaintenanceAlert();
-                ESPPrefsSetBool(@(oxorany("Aimbot")), NO);
-                ESPPrefsSetBool(@(oxorany("AimAssist")), NO);
-                ESPPrefsSetBool(@(oxorany("AimLegit")), NO);
-                ESPPrefsSetBool(@(oxorany("AimMaster")), NO);
-                ESPPrefsSetFloat(prefsKey, 1.0f);
-                [self updateSegmentedRowVisual:row selectedIndex:1];
-                ESPPrefsSync();
-                ESPSyncFromPrefs();
-                if (self.currentTab == MenuTabAimbot) [self loadTabContent:self.currentTab];
-                return;
-            }
-            ESPPrefsSetFloat(prefsKey, (float)idx);
-            ESPPrefsSetBool(@(oxorany("AimMaster")), YES);
-            if (idx == 0) {
-                ESPPrefsSetBool(@(oxorany("Aimbot")), YES);
-                ESPPrefsSetBool(@(oxorany("AimAssist")), NO);
-                ESPPrefsSetBool(@(oxorany("AimLegit")), NO);
-            } else if (idx == 1) {
-                ESPPrefsSetBool(@(oxorany("Aimbot")), NO);
-                ESPPrefsSetBool(@(oxorany("AimAssist")), YES);
-                ESPPrefsSetBool(@(oxorany("AimLegit")), NO);
-                ESPPrefsSetFloat(@(oxorany("AimSphereMode")), 0.0f);
-                ESPPrefsSetBool(@(oxorany("Aim360")), NO);
-            } else {
-                ESPPrefsSetBool(@(oxorany("Aimbot")), NO);
-                ESPPrefsSetBool(@(oxorany("AimAssist")), NO);
-                ESPPrefsSetBool(@(oxorany("AimLegit")), YES);
-                ESPPrefsSetFloat(@(oxorany("AimSphereMode")), 0.0f);
-                ESPPrefsSetBool(@(oxorany("Aim360")), NO);
-            }
-            ESPPrefsSync();
-            ESPSyncFromPrefs();
-            if (self.currentTab == MenuTabAimbot) [self loadTabContent:self.currentTab];
-            return;
-        }
         if ([prefsKey isEqualToString:@(oxorany("MenuLayoutStyle"))]) {
             // Write layout first so ResolveKey uses the new Pro/Lite namespace.
             ESPPrefsSetFloat(prefsKey, (float)idx);
@@ -2124,11 +1964,8 @@ typedef NS_ENUM(NSInteger, MenuTab) {
 
                 ESPPrefsSetBool(@(oxorany("AimIgnoreBot")), NO);
                 ESPPrefsSetBool(@(oxorany("AimIgnoreKnock")), NO);
-                ESPPrefsSetBool(@(oxorany("AimAssist")), NO);
                 ESPPrefsSetBool(@(oxorany("AimBehindWall")), NO);
                 ESPSetAimBehindWallLive(false);
-                // Lite default trigger = Fire&Scope (3). Auto (0) locks cam always.
-                ESPPrefsSetFloat(@(oxorany("TriggerMode")), 3.0f);
 
                 ESPPrefsSetBool(@(oxorany("StreamerMode")), NO);
 
@@ -2155,10 +1992,6 @@ typedef NS_ENUM(NSInteger, MenuTab) {
             [[NSNotificationCenter defaultCenter] postNotificationName:NSUserDefaultsDidChangeNotification object:nil];
         } else {
             ESPPrefsSetFloat(prefsKey, (float)idx);
-            // Keep legacy Aim360 bool in sync for older prefs readers.
-            if ([prefsKey isEqualToString:@(oxorany("AimSphereMode"))]) {
-                ESPPrefsSetBool(@(oxorany("Aim360")), idx == 2);
-            }
             ESPPrefsSync();
             ESPSyncFromPrefs();
 
@@ -2167,10 +2000,6 @@ typedef NS_ENUM(NSInteger, MenuTab) {
             }
             // Color mode dropdown: reload so color board shows/hides.
             if ([prefsKey hasSuffix:@(oxorany("ColorMode"))]) {
-                [self loadTabContent:self.currentTab];
-            }
-            // Aim range FOV/180/360: rebuild to show/hide FOV slider.
-            if ([prefsKey isEqualToString:@(oxorany("AimSphereMode"))]) {
                 [self loadTabContent:self.currentTab];
             }
             // Accent mode Default/Custom: rebuild board + refresh chrome colors.
@@ -2260,75 +2089,6 @@ typedef NS_ENUM(NSInteger, MenuTab) {
             ESPPrefsSetBool(@(oxorany("AimIgnoreBot")), !sender.on);
         } else if ([key isEqualToString:@(oxorany("AimIgnoreBot"))]) {
             ESPPrefsSetBool(@(oxorany("AimOnBot")), !sender.on);
-        } else if ([key isEqualToString:@(oxorany("AimMaster"))]) {
-            // Master aim switch: ON enables selected type; OFF kills all camera aim modes.
-            if (sender.on) {
-                int type = (int)ESPPrefsFloat(@(oxorany("AimTypeMode")), 0.0f);
-                if (type < 0) type = 0;
-                if (type > 2) type = 2;
-                ESPPrefsSetFloat(@(oxorany("AimTypeMode")), (float)type);
-                if (type == 0) {
-                    // Aimbot is under maintenance: keep the master switch off
-                    // instead of leaving it ON with no active aim mode.
-                    AimbotShowMaintenanceAlert();
-                    ESPPrefsSetBool(@(oxorany("Aimbot")), NO);
-                    ESPPrefsSetBool(@(oxorany("AimAssist")), NO);
-                    ESPPrefsSetBool(@(oxorany("AimLegit")), NO);
-                    ESPPrefsSetBool(@(oxorany("AimMaster")), NO);
-                    sender.on = NO;
-                    ESPPrefsSync();
-                    ESPSyncFromPrefs();
-                    if (self.currentTab == MenuTabAimbot) [self loadTabContent:self.currentTab];
-                    return;
-                } else if (type == 1) {
-                    ESPPrefsSetBool(@(oxorany("Aimbot")), NO);
-                    ESPPrefsSetBool(@(oxorany("AimAssist")), YES);
-                    ESPPrefsSetBool(@(oxorany("AimLegit")), NO);
-                    ESPPrefsSetFloat(@(oxorany("AimSphereMode")), 0.0f);
-                    ESPPrefsSetBool(@(oxorany("Aim360")), NO);
-                } else {
-                    ESPPrefsSetBool(@(oxorany("Aimbot")), NO);
-                    ESPPrefsSetBool(@(oxorany("AimAssist")), NO);
-                    ESPPrefsSetBool(@(oxorany("AimLegit")), YES);
-                    ESPPrefsSetFloat(@(oxorany("AimSphereMode")), 0.0f);
-                    ESPPrefsSetBool(@(oxorany("Aim360")), NO);
-                }
-            } else {
-                ESPPrefsSetBool(@(oxorany("Aimbot")), NO);
-                ESPPrefsSetBool(@(oxorany("AimAssist")), NO);
-                ESPPrefsSetBool(@(oxorany("AimLegit")), NO);
-                ESPPrefsSetFloat(@(oxorany("AimSphereMode")), 0.0f);
-                ESPPrefsSetBool(@(oxorany("Aim360")), NO);
-            }
-        } else if ([key isEqualToString:@(oxorany("Aimbot"))]) {
-            if (sender.on) {
-                // Aimbot is under maintenance; refuse the switch and leave it off.
-                AimbotShowMaintenanceAlert();
-                ESPPrefsSetBool(@(oxorany("Aimbot")), NO);
-                ESPPrefsSetBool(@(oxorany("AimMaster")), NO);
-                sender.on = NO;
-                ESPPrefsSync();
-                ESPSyncFromPrefs();
-                if (self.currentTab == MenuTabAimbot) [self loadTabContent:self.currentTab];
-                return;
-            } else {
-                ESPPrefsSetFloat(@(oxorany("AimSphereMode")), 0.0f);
-                ESPPrefsSetBool(@(oxorany("Aim360")), NO);
-            }
-        } else if ([key isEqualToString:@(oxorany("AimLegit"))] && sender.on) {
-            ESPPrefsSetBool(@(oxorany("AimMaster")), YES);
-            ESPPrefsSetFloat(@(oxorany("AimTypeMode")), 2.0f);
-            ESPPrefsSetBool(@(oxorany("Aimbot")), NO);
-            ESPPrefsSetBool(@(oxorany("AimAssist")), NO);
-            ESPPrefsSetFloat(@(oxorany("AimSphereMode")), 0.0f);
-            ESPPrefsSetBool(@(oxorany("Aim360")), NO);
-        } else if ([key isEqualToString:@(oxorany("AimAssist"))] && sender.on) {
-            ESPPrefsSetBool(@(oxorany("AimMaster")), YES);
-            ESPPrefsSetFloat(@(oxorany("AimTypeMode")), 1.0f);
-            ESPPrefsSetBool(@(oxorany("Aimbot")), NO);
-            ESPPrefsSetBool(@(oxorany("AimLegit")), NO);
-            ESPPrefsSetFloat(@(oxorany("AimSphereMode")), 0.0f);
-            ESPPrefsSetBool(@(oxorany("Aim360")), NO);
         } else if ([key isEqualToString:@(oxorany("AimBehindWall"))]) {
             ESPSetAimBehindWallLive(sender.on);
         } else if ([key isEqualToString:@(oxorany("Norecoil"))] && sender.on) {
@@ -2390,8 +2150,6 @@ typedef NS_ENUM(NSInteger, MenuTab) {
         lbl.text = [NSString stringWithFormat:[self localized:@(oxorany("Aim FOV: %.0f")) viText:@(oxorany("Vòng FOV: %.0f"))], v];
     } else if ([key isEqualToString:@(oxorany("Distance"))] || [key isEqualToString:@(oxorany("AimDistance"))]) {
         lbl.text = [NSString stringWithFormat:[self localized:@(oxorany("Distance: %.0fm")) viText:@(oxorany("Cự ly Aim: %.0fm"))], v];
-    } else if ([key isEqualToString:@(oxorany("AimSpeed"))]) {
-        lbl.text = [NSString stringWithFormat:[self localized:@(oxorany("Aim Speed: %.0f%%")) viText:@(oxorany("Tốc độ kéo: %.0f%%"))], v];
     } else if ([key isEqualToString:@(oxorany("HeadshotRate"))]) {
         lbl.text = [NSString stringWithFormat:[self localized:@(oxorany("Headshot Rate: %.0f%%")) viText:@(oxorany("Tỉ lệ Headshot: %.0f%%"))], v];
     } else if ([key isEqualToString:@(oxorany("SpeedValue"))]) {

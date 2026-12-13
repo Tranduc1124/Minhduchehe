@@ -4,7 +4,6 @@
 
 #import "ESPPrefs.h"
 #import "esp.h"
-#import "AimbotMaintenance.h"
 
 #include <sys/types.h>
 
@@ -246,8 +245,8 @@ static const CGFloat kQuickPanelHeight = 230.0f;
     _aimbotButton.frame = CGRectMake(CGRectGetMaxX(_menuButton.frame) + kAuxGap, _menuButton.frame.origin.y, kAuxButtonSize, kAuxButtonSize);
     _aimbotButton.backgroundColor = [UIColor colorWithRed:0.17f green:0.21f blue:0.22f alpha:0.40f];
     _aimbotButton.layer.cornerRadius = kAuxButtonSize / 2.0f;
-    _aimbotButton.titleLabel.font = [UIFont boldSystemFontOfSize:14.0f]; 
-    [_aimbotButton setTitle:@"AIM" forState:UIControlStateNormal];
+    _aimbotButton.titleLabel.font = [UIFont boldSystemFontOfSize:10.0f]; 
+    [_aimbotButton setTitle:@"SILENT" forState:UIControlStateNormal];
     [_secureCanvas addSubview:_aimbotButton];
     
     _aimPosButton = [UIButton buttonWithType:UIButtonTypeSystem];
@@ -538,8 +537,8 @@ static const CGFloat kQuickPanelHeight = 230.0f;
 }
 
 - (void)refreshAllButtonTitles {
-    BOOL aimOn = ESPPrefsBool(@"Aimbot", NO);
-    [_aimbotButton setTitleColor:(aimOn ? [UIColor greenColor] : [UIColor redColor]) forState:UIControlStateNormal];
+    BOOL silentOn = ESPPrefsBool(@"AimSilent", NO);
+    [_aimbotButton setTitleColor:(silentOn ? [UIColor greenColor] : [UIColor redColor]) forState:UIControlStateNormal];
     
     int aimPos = (int)ESPPrefsFloat(@"AimPos", 0.0f);
     if (aimPos == 0) {
@@ -820,18 +819,10 @@ static const CGFloat kQuickPanelHeight = 230.0f;
                     ESPPrefsSetFloat(@"FloatingAimBtnY", _aimbotButton.frame.origin.y);
                     ESPPrefsSync();
                 } else {
-                    BOOL on = ESPPrefsBool(@"Aimbot", NO);
-                    if (!on) {
-                        // Aimbot is disabled in this build. Show the notice and
-                        // leave the button off instead of flipping the pref on.
-                        AimbotShowMaintenanceAlert();
-                        [self refreshAllButtonTitles];
-                        ESPSyncFromPrefs();
-                    } else {
-                        ESPPrefsSetBool(@"Aimbot", NO);
-                        [self refreshAllButtonTitles];
-                        ESPSyncFromPrefs();
-                    }
+                    BOOL on = ESPPrefsBool(@"AimSilent", NO);
+                    ESPPrefsSetBool(@"AimSilent", !on);
+                    [self refreshAllButtonTitles];
+                    ESPSyncFromPrefs();
                 }
                 return YES;
             }

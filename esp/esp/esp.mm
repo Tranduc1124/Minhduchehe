@@ -3710,32 +3710,18 @@ void ESPSyncFromPrefs(void) {
     // from an older install once, then keep the engine flag false regardless
     // of what the pref says. The UI setter also refuses Aimbot=YES and shows
     // the maintenance notice, so this is the second line of defence.
-    if (ESPPrefsBool(@"Aimbot", NO)) {
-        ESPPrefsSetBool(@"Aimbot", NO);
-    }
-    isAimbot    = NO;
-    isAimAssist = ESPPrefsBool(@"AimAssist", NO);
-    isKillGameAA = ESPPrefsBool(@"KillGameAA", YES);
-    isAimLegit  = ESPPrefsBool(@"AimLegit", NO);
-    if (isAimbot && isAimLegit) {
-        ESPPrefsSetBool(@"AimLegit", NO);
-        isAimLegit = NO;
-    } else if (!isAimbot && isAimAssist && isAimLegit) {
-        ESPPrefsSetBool(@"AimLegit", NO);
-        isAimLegit = NO;
-    }
-    // Aim sphere: FOV / 180 / 360. Only active with Aimbot.
-    // Migrate legacy Aim360 bool → mode 2.
-    {
-        int mode = (int)ESPPrefsFloat(@"AimSphereMode", -1.0f);
-        if (mode < 0) {
-            mode = ESPPrefsBool(@"Aim360", NO) ? 2 : 0;
-            ESPPrefsSetFloat(@"AimSphereMode", (float)mode);
-        }
-        if (mode < 0) mode = 0;
-        if (mode > 2) mode = 2;
-        aimSphereMode = isAimbot ? mode : 0;
-    }
+    // Camera aimbot / assist / legit & range overrides removed: Silent Aim + FOV default only.
+    if (ESPPrefsBool(@"Aimbot", NO))      ESPPrefsSetBool(@"Aimbot", NO);
+    if (ESPPrefsBool(@"AimAssist", NO))   ESPPrefsSetBool(@"AimAssist", NO);
+    if (ESPPrefsBool(@"AimLegit", NO))    ESPPrefsSetBool(@"AimLegit", NO);
+    if (ESPPrefsBool(@"AimMaster", NO))   ESPPrefsSetBool(@"AimMaster", NO);
+    if ((int)ESPPrefsFloat(@"AimSphereMode", 0.0f) != 0) ESPPrefsSetFloat(@"AimSphereMode", 0.0f);
+    if (ESPPrefsBool(@"Aim360", NO))      ESPPrefsSetBool(@"Aim360", NO);
+    isAimbot      = NO;
+    isAimAssist   = NO;
+    isAimLegit    = NO;
+    aimSphereMode = 0;
+    isKillGameAA  = ESPPrefsBool(@"KillGameAA", YES);
     // Silent / magic bullet — independent of Aimbot (works alone or together).
     // Approach from AimSilent.h: high-freq thread rewrites AimingInfo direction.
     bool wasSilent = isAimSilent;
@@ -3760,10 +3746,8 @@ void ESPSyncFromPrefs(void) {
 
     ESPSyncTickRate();
 
-    aimMode = (int)ESPPrefsFloat(@"AimMode", 1.0f);
-    triggerMode = (int)ESPPrefsFloat(@"TriggerMode", 0.0f);
-    if (triggerMode < 0) triggerMode = 0;
-    if (triggerMode > 3) triggerMode = 3;
+    aimMode = 1;
+    triggerMode = 0;
     aimPosition = (int)ESPPrefsFloat(@"AimPos", 0.0f);
     if (aimPosition < 0) aimPosition = 0;
     if (aimPosition > 2) aimPosition = 2;
@@ -3810,9 +3794,7 @@ void ESPSyncFromPrefs(void) {
     }
     if (aimDistance <= 1.0f) aimDistance = 200.0f;
 
-    aimSpeed = ESPPrefsFloat(@"AimSpeed", 100.0f) / 100.0f;
-    if (aimSpeed < 0.01f) aimSpeed = 0.01f;
-    if (aimSpeed > 1.0f) aimSpeed = 1.0f;
+    aimSpeed = 1.0f;
 
     espDistanceLimit = ESPPrefsFloat(@"EspDistanceLimit", 150.0f);
     if (espDistanceLimit < 10.0f) espDistanceLimit = 150.0f;
