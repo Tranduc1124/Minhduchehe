@@ -55,7 +55,7 @@ extern uint64_t early_kread64(uint64_t where);
 // enough that a game which appears is still picked up promptly. Declared here
 // rather than with the other cache constants because ds_attach, near the top of
 // this file, is what enforces it.
-#define DS_ATTACH_RETRY_MS 5000ULL
+#define DS_ATTACH_RETRY_MS 1500ULL
 
 static uint64_t ds_now_ms(void);      // defined with the cache, below
 static uint64_t g_lastBaseWalkMs = 0; // when the last base walk ran

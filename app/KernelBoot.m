@@ -54,10 +54,10 @@ static void boot_start_esp_host(void) {
 }
 
 static void boot_start_sb_overlay(void) {
-    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
-        static const int delays[] = {3, 2, 3, 4}; // cumulative: 3s, 5s, 8s, 12s
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        static const useconds_t delaysUS[] = {0, 500000, 1500000, 2500000}; // 0s, 0.5s, 2.0s, 4.5s cumulative
         for (int attempt = 0; attempt < 4; attempt++) {
-            sleep(delays[attempt]);
+            if (delaysUS[attempt] > 0) usleep(delaysUS[attempt]);
             int sbret = SBoardStartOverlay();
             if (sbret == 0) {
                 NSLog(@"[BOOT] SpringBoard overlay OK attempt %d", attempt + 1);

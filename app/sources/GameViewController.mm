@@ -346,7 +346,7 @@ static NSString *const kMDGameSessionKey = @"App_LocalHUDState";
     // retries at 3s, 5s, 8s and 12s cumulative — so the old fixed 2.5s put the row
     // back to "Start ESP" while the overlay was still coming up, and the user saw
     // the button flicker through three states.
-    _pendingHUDEnableUntil = CACurrentMediaTime() + (kernelBootReady() ? 15.0 : 2.5);
+    _pendingHUDEnableUntil = CACurrentMediaTime() + (kernelBootReady() ? 6.0 : 2.5);
     GameOffsetsReload();
     [MDLog appendLine:@"RUN Starting a new session…"];
 

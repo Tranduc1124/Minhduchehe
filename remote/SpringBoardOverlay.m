@@ -1841,7 +1841,9 @@ static int sb_open_session(void) {
     // Not zero. A non-zero value still gives a failing perform somewhere to be
     // caught, and 800 leaves a few hundred microseconds of margin on a path that
     // already waits hundreds of milliseconds per timeout.
-    r_settle_us(800);
+    // 150us settle during overlay construction (down from 800us/3000us) trims
+    // ~0.5s of idle waits while keeping synchronous waitUntilDone:YES margin.
+    r_settle_us(150);
     // Fl0rk: EXTRA trojan thread only. Never originalThreadOnly on SpringBoard —
     // that parks com.apple.main-thread at FAKE_PC 0x101 between calls → WATCHDOG
     // (seen IPS: main unresponsive, PC=0x101, 60s checkin timeout).
