@@ -747,6 +747,7 @@ bool set_exception_port_on_thread(mach_port_t exceptionPort, uint64_t currThread
 
     if (!thread_resume_wrapper(machThread))
     {
+        thread_set_mutex(g_RC_dummyThreadAddr, 0x40000000);
         pthread_cancel(pthread);
         mach_port_deallocate(mach_task_self_, machThread);
         return false;
@@ -912,6 +913,7 @@ static bool tro_swap_thread_op(uint64_t targetThread,
     thread_set_mutex(g_RC_dummyThreadAddr, g_RC_selfThreadCtid);
 
     if (!thread_resume_wrapper(machThread)) {
+        thread_set_mutex(g_RC_dummyThreadAddr, 0x40000000);
         pthread_cancel(pthread);
         mach_port_deallocate(mach_task_self_, machThread);
         return false;
@@ -2719,7 +2721,12 @@ int init_remote_call(const char* process, bool useMigFilterBypass) {
 
     if (!set_exception_port_on_thread(secondExceptionPort, g_RC_callThreadAddr, useMigFilterBypass)) {
         printf("[%s:%d] Failed set exc port on new thread, retrying...\n", __FUNCTION__, __LINE__);
+        if (g_RC_dummyThread) pthread_cancel(g_RC_dummyThread);
+        if (MACH_PORT_VALID(g_RC_dummyThreadMach)) {
+            mach_port_deallocate(mach_task_self_, g_RC_dummyThreadMach);
+        }
         pthread_create_suspended_np(&dummyThread, NULL, (void *(*)(void *))dummyFunc, NULL);
+        g_RC_dummyThread = dummyThread;
         g_RC_dummyThreadMach = pthread_mach_thread_np(dummyThread);
         g_RC_dummyThreadAddr = task_get_ipc_port_kobject(selfTask, g_RC_dummyThreadMach);
         g_RC_dummyThreadTro  = kread64(g_RC_dummyThreadAddr + off_thread_t_tro);

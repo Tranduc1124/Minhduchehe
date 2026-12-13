@@ -305,7 +305,7 @@ static struct VMObject vm_get_object_impl(uint64_t map, uint64_t address, uint64
     uint64_t vmeObject = vm_unpack_pointer((uint64_t)vme_object, &params);
     if (!is_kaddr_valid(vmeObject) ||
         (vmeObject & 0x3FULL) != 0 ||
-        vmeObject < (VM_MIN_KERNEL_ADDRESS + 0x10000000ULL)) {
+        vmeObject < (VM_MIN_KERNEL_ADDRESS + 0x01000000ULL)) {
         static uint32_t s_badObjLogged = 0;
         if (s_badObjLogged < 4) {
             s_badObjLogged++;

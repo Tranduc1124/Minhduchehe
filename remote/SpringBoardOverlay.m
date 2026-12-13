@@ -1983,8 +1983,10 @@ static void sb_cost_probe(void) {
 }
 
 static int sb_fail_start_overlay(bool destroySession) {
-    if (destroySession) {
-        if (!remote_call_current_success()) {
+    if (destroySession && remote_call_has_local_state()) {
+        if (remote_call_current_success()) {
+            destroy_remote_call();
+        } else {
             abandon_remote_call();
         }
     }
