@@ -65,6 +65,9 @@ bool     ds_write(uint64_t va, const void *buf, size_t len);
 // Caller MUST pair every non-NULL return with ds_unpin_direct(slot).
 void    *ds_pin_direct(uint64_t va, size_t len, int *outSlot);
 void     ds_unpin_direct(int slot);
+uint64_t ds_direct_epoch(void);
+void     ds_direct_enter(void);
+void     ds_direct_leave(void);
 
 // Fl0rk DarkSwordMemoryProvider: nestable read transaction.
 // begin bumps depth; end at depth 0 can optionally compact cold page slots.

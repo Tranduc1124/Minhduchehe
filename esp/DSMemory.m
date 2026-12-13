@@ -31,6 +31,8 @@
 #import <mach/mach_time.h>
 #import <sys/sysctl.h>
 #import <pthread.h>
+#import <stdatomic.h>
+#import <unistd.h>
 
 // Same declares as remote/VM.m — mach/mach_vm.h is not always public in the SDK.
 extern kern_return_t mach_vm_deallocate(task_t task, mach_vm_address_t addr, mach_vm_size_t size);
@@ -1643,6 +1645,31 @@ bool ds_write(uint64_t va, const void *buf, size_t len) {
     return ds_rw_remap(va, buf, len, true);
 }
 
+static _Atomic(uint64_t) g_directPinEpoch = 1;
+static _Atomic(int32_t)  g_directPinBusy  = 0;
+
+uint64_t ds_direct_epoch(void) {
+    return atomic_load_explicit(&g_directPinEpoch, memory_order_acquire);
+}
+
+void ds_direct_enter(void) {
+    atomic_fetch_add_explicit(&g_directPinBusy, 1, memory_order_acq_rel);
+}
+
+void ds_direct_leave(void) {
+    atomic_fetch_sub_explicit(&g_directPinBusy, 1, memory_order_release);
+}
+
+static void ds_invalidate_direct_pins_locked(void) {
+    atomic_fetch_add_explicit(&g_directPinEpoch, 1, memory_order_acq_rel);
+    // Wait briefly for any lock-free direct dereference outside g_pageCacheLock to leave
+    // before mach_vm_deallocate unmaps the cached physical page slots.
+    for (int w = 0; w < 5000; w++) {
+        if (atomic_load_explicit(&g_directPinBusy, memory_order_acquire) <= 0) break;
+        usleep(1);
+    }
+}
+
 void *ds_pin_direct(uint64_t va, size_t len, int *outSlot) {
     if (outSlot) *outSlot = -1;
     if (!K(g_ff_map) || !va || !len || len > PAGE_SIZE) return NULL;
@@ -1715,6 +1742,7 @@ bool ds_read_str(uint64_t va, char *out, size_t maxlen) {
 
 void ds_detach(void) {
     ds_lock();
+    ds_invalidate_direct_pins_locked();
     for (int i = 0; i < DS_PAGE_CACHE_SLOTS; i++) {
         ds_release_page_slot_locked(i);
         for (int w = 0; w < DS_PAGE_INDEX_WAYS; w++) {
@@ -1786,6 +1814,7 @@ bool ds_read_uncached(uint64_t va, void *buf, size_t len) {
 
 void ds_flush_page_cache(void) {
     ds_lock();
+    ds_invalidate_direct_pins_locked();
     for (int i = 0; i < DS_PAGE_CACHE_SLOTS; i++) {
         ds_release_page_slot_locked(i);
         for (int w = 0; w < DS_PAGE_INDEX_WAYS; w++) {

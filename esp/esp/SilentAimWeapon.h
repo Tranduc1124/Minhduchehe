@@ -41,6 +41,13 @@ uint64_t ResolveHandlerInfo(uint64_t local, Reader read, TextCheck textEq, Valid
             weapon = cand;
         }
     }
+    if (!valid(weapon) && kRuntimeWeapon) {
+        uint64_t cand = 0, owner = 0;
+        if (read(local + (uint64_t)kRuntimeWeapon, cand) && valid(cand) &&
+            read(cand + WeaponOwner, owner) && owner == local) {
+            weapon = cand;
+        }
+    }
     if (!valid(weapon)) return 0;
     if (outWeapon) *outWeapon = weapon;
 

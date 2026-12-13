@@ -928,14 +928,27 @@ static inline bool SilentReadMemU8(uint64_t address, uint8_t &value) {
     return _read((long)address, &value, sizeof(value));
 }
 
-static inline bool SilentTextEquals(uint64_t ptrAddress, const char *expected) {
-    if (!isVaildPtr(ptrAddress) || !expected) return false;
+enum class SilentClassCheckResult { Unreadable, Match, Mismatch };
+
+static inline SilentClassCheckResult SilentCheckTextEquals(uint64_t ptrAddress, const char *expected) {
+    if (!isVaildPtr(ptrAddress) || !expected) return SilentClassCheckResult::Unreadable;
     uint64_t textPtr = 0;
-    if (!_read((long)ptrAddress, &textPtr, sizeof(textPtr)) || !isVaildPtr(textPtr)) return false;
+    if (!_read((long)ptrAddress, &textPtr, sizeof(textPtr)) || !isVaildPtr(textPtr)) {
+        return SilentClassCheckResult::Unreadable;
+    }
     char buffer[64]{};
     const size_t length = std::strlen(expected) + 1;
-    if (length > sizeof(buffer)) return false;
-    return _read((long)textPtr, buffer, (int)length) && std::memcmp(buffer, expected, length) == 0;
+    if (length > sizeof(buffer)) return SilentClassCheckResult::Mismatch;
+    if (!_read((long)textPtr, buffer, (int)length)) {
+        return SilentClassCheckResult::Unreadable;
+    }
+    return (std::memcmp(buffer, expected, length) == 0)
+        ? SilentClassCheckResult::Match
+        : SilentClassCheckResult::Mismatch;
+}
+
+static inline bool SilentTextEquals(uint64_t ptrAddress, const char *expected) {
+    return SilentCheckTextEquals(ptrAddress, expected) == SilentClassCheckResult::Match;
 }
 
 template <typename T>
@@ -991,27 +1004,52 @@ static inline void ZeroWeaponScatterForAim(uint64_t localPawn) {
 }
 
 static Vector3 g_silentLastLiveOrigin{0, 0, 0};
+static std::mutex g_silentWeaponMtx;
 static uint64_t g_silentCachedLocal = 0;
 static uint64_t g_silentCachedWeapon = 0;
 static uint64_t g_silentCachedHandler = 0;
 static std::atomic<uint64_t> g_verifiedCGKJLKPMGDJKlass{0};
+static std::atomic<uint64_t> g_lastProbedInfoKlass{0};
+static std::atomic<uint64_t> g_lastProbedInfoKlassMs{0};
 
-static inline bool SilentVerifyAndCacheInfoClass(uint64_t aimingInfo, uint64_t &outKlass) {
+static inline uint64_t SilentMonotonicMs(void) {
+    static mach_timebase_info_data_t s_tb;
+    static dispatch_once_t s_once;
+    dispatch_once(&s_once, ^{ mach_timebase_info(&s_tb); });
+    return (mach_absolute_time() * s_tb.numer / s_tb.denom) / 1000000ULL;
+}
+
+// Reads HandlerInfo (+0x00) Il2CppClass* header and opportunistically verifies
+// metadata name "CGKJLKPMGDJ" without hammering unreadable RO metadata pages or
+// hard-vetoing ownership-proven HandlerInfo objects when metadata remap misses.
+static inline bool SilentInspectInfoClass(uint64_t aimingInfo,
+                                          uint64_t &outKlass,
+                                          bool &outNameVerified) {
     outKlass = 0;
+    outNameVerified = false;
     if (!isVaildPtr(aimingInfo)) return false;
     uint64_t klass = ReadAddr<uint64_t>(aimingInfo);
     if (!isVaildPtr(klass)) return false;
+    outKlass = klass;
+
     const uint64_t verified = g_verifiedCGKJLKPMGDJKlass.load(std::memory_order_relaxed);
     if (verified != 0 && klass == verified) {
-        outKlass = klass;
+        outNameVerified = true;
         return true;
     }
-    if (SilentTextEquals(klass + 0x10, "CGKJLKPMGDJ")) {
-        g_verifiedCGKJLKPMGDJKlass.store(klass, std::memory_order_relaxed);
-        outKlass = klass;
-        return true;
+
+    const uint64_t nowMs = SilentMonotonicMs();
+    const uint64_t lastKlass = g_lastProbedInfoKlass.load(std::memory_order_relaxed);
+    const uint64_t lastMs = g_lastProbedInfoKlassMs.load(std::memory_order_relaxed);
+    if (klass != lastKlass || (nowMs - lastMs) >= 1000ULL) {
+        g_lastProbedInfoKlass.store(klass, std::memory_order_relaxed);
+        g_lastProbedInfoKlassMs.store(nowMs, std::memory_order_relaxed);
+        if (SilentCheckTextEquals(klass + 0x10, "CGKJLKPMGDJ") == SilentClassCheckResult::Match) {
+            g_verifiedCGKJLKPMGDJKlass.store(klass, std::memory_order_relaxed);
+            outNameVerified = true;
+        }
     }
-    return false;
+    return true;
 }
 
 // ============================================================
@@ -1021,22 +1059,12 @@ static inline bool SilentVerifyAndCacheInfoClass(uint64_t aimingInfo, uint64_t &
 static inline bool SilentWriteAimingDir(uint64_t aimingInfo,
                                         const Vector3 &targetPos,
                                         const Vector3 &fromFallback,
-                                        bool classVerified = false) {
+                                        bool ownershipProven = false) {
     if (!isVaildPtr(aimingInfo) || IsZeroVec(targetPos)) return false;
     uint64_t klass = 0;
-    if (classVerified) {
-        if (!SilentVerifyAndCacheInfoClass(aimingInfo, klass)) return false;
-    } else {
-        klass = ReadAddr<uint64_t>(aimingInfo);
-        if (!isVaildPtr(klass)) return false;
-        const uint64_t verified = g_verifiedCGKJLKPMGDJKlass.load(std::memory_order_relaxed);
-        if (verified != 0 && klass == verified) {
-            classVerified = true;
-        } else if (SilentTextEquals(klass + 0x10, "CGKJLKPMGDJ")) {
-            g_verifiedCGKJLKPMGDJKlass.store(klass, std::memory_order_relaxed);
-            classVerified = true;
-        }
-    }
+    bool nameVerified = false;
+    if (!SilentInspectInfoClass(aimingInfo, klass, nameVerified)) return false;
+    const bool strictSkip = nameVerified;
 
     const SilentAimDirection::Point targetPt{targetPos.x, targetPos.y, targetPos.z};
     if (!SilentAimDirection::Finite(targetPt)) return false;
@@ -1046,8 +1074,8 @@ static inline bool SilentWriteAimingDir(uint64_t aimingInfo,
         !looksLikeWorldPos(startPos)) {
         return false;
     }
-    if (!classVerified && looksLikeWorldPos(fromFallback) &&
-        Vector3::Distance(startPos, fromFallback) > 35.0f) {
+    if (!strictSkip && looksLikeWorldPos(fromFallback) &&
+        Vector3::Distance(startPos, fromFallback) > (ownershipProven ? 80.0f : 35.0f)) {
         return false;
     }
 
@@ -1055,7 +1083,7 @@ static inline bool SilentWriteAimingDir(uint64_t aimingInfo,
     if (!SilentAimDirection::Finite({curDir.x, curDir.y, curDir.z})) {
         return false;
     }
-    if (!classVerified) {
+    if (!strictSkip) {
         const float curDirLenSq = curDir.x * curDir.x + curDir.y * curDir.y + curDir.z * curDir.z;
         if (!std::isfinite(curDirLenSq) || curDirLenSq < 0.70f || curDirLenSq > 1.30f) {
             return false;
@@ -1076,98 +1104,238 @@ static inline bool SilentWriteAimingDir(uint64_t aimingInfo,
 
 // ============================================================
 //  Direct Shared-Memory Nanosecond Watcher for CGKJLKPMGDJ
-//  Wait-free / lock-free against g_pageCacheLock once handler & info pages
-//  are pinned in DSMemory: intercepts the game thread's write to +0x4C/+0x40
-//  at L1 cache speed (~5ns) before MDPBNKPCGNG$$IONEHPNFAJD consumes +0x40!
+//  Handles 16KB page-boundary-spanning Boehm GC objects via 1-or-2-page
+//  pinned spans and synchronizes with DSMemory detach/flush via epoch guard.
 // ============================================================
-static inline bool SilentDirectRewritePinned(volatile uint8_t *directHandler,
+struct DSDirectSpan {
+    uint64_t va = 0;
+    uint64_t epoch = 0;
+    volatile uint8_t *ptr0 = nullptr;
+    volatile uint8_t *base1 = nullptr;
+    int slot0 = -1;
+    int slot1 = -1;
+    size_t splitOff = 0;
+    size_t len = 0;
+
+    bool valid() const {
+        return ptr0 != nullptr && slot0 >= 0 &&
+               (len <= splitOff || (base1 != nullptr && slot1 >= 0));
+    }
+
+    void unpin() {
+        if (slot0 >= 0) { ds_unpin_direct(slot0); slot0 = -1; }
+        if (slot1 >= 0) { ds_unpin_direct(slot1); slot1 = -1; }
+        ptr0 = nullptr;
+        base1 = nullptr;
+        va = 0;
+        epoch = 0;
+        splitOff = 0;
+        len = 0;
+    }
+
+    bool pin(uint64_t targetVA, size_t spanLen) {
+        unpin();
+        if (!isVaildPtr(targetVA) || spanLen == 0 || spanLen > 0x4000) return false;
+        const uint64_t pageMask = 0x3FFFULL;
+        const uint64_t pageSize = 0x4000ULL;
+        const uint64_t page0 = targetVA & ~pageMask;
+        const uint64_t off0  = targetVA & pageMask;
+        const size_t firstPart = (size_t)(pageSize - off0);
+
+        const uint64_t ep = ds_direct_epoch();
+        int s0 = -1, s1 = -1;
+        void *p0Base = ds_pin_direct(page0, 1, &s0);
+        if (!p0Base || s0 < 0) {
+            if (s0 >= 0) ds_unpin_direct(s0);
+            return false;
+        }
+        void *p1Base = nullptr;
+        if (spanLen > firstPart) {
+            p1Base = ds_pin_direct(page0 + pageSize, 1, &s1);
+            if (!p1Base || s1 < 0) {
+                ds_unpin_direct(s0);
+                if (s1 >= 0) ds_unpin_direct(s1);
+                return false;
+            }
+        }
+        if (ds_direct_epoch() != ep) {
+            ds_unpin_direct(s0);
+            if (s1 >= 0) ds_unpin_direct(s1);
+            return false;
+        }
+        va = targetVA;
+        epoch = ep;
+        ptr0 = (volatile uint8_t *)p0Base + off0;
+        base1 = (volatile uint8_t *)p1Base;
+        slot0 = s0;
+        slot1 = s1;
+        splitOff = firstPart;
+        len = spanLen;
+        return true;
+    }
+
+    template <typename T>
+    inline T read(size_t off) const {
+        if (off + sizeof(T) <= splitOff) {
+            return *(const volatile T *)(ptr0 + off);
+        }
+        if (off >= splitOff) {
+            return *(const volatile T *)(base1 + (off - splitOff));
+        }
+        uint8_t tmp[sizeof(T)]{};
+        for (size_t i = 0; i < sizeof(T); i++) {
+            const size_t idx = off + i;
+            tmp[i] = (idx < splitOff) ? ptr0[idx] : base1[idx - splitOff];
+        }
+        T out{};
+        std::memcpy(&out, tmp, sizeof(T));
+        return out;
+    }
+
+    template <typename T>
+    inline void write(size_t off, const T &val) const {
+        if (off + sizeof(T) <= splitOff) {
+            *(volatile T *)(ptr0 + off) = val;
+            return;
+        }
+        if (off >= splitOff) {
+            *(volatile T *)(base1 + (off - splitOff)) = val;
+            return;
+        }
+        uint8_t tmp[sizeof(T)];
+        std::memcpy(tmp, &val, sizeof(T));
+        for (size_t i = 0; i < sizeof(T); i++) {
+            const size_t idx = off + i;
+            if (idx < splitOff) ptr0[idx] = tmp[i];
+            else base1[idx - splitOff] = tmp[i];
+        }
+    }
+};
+
+struct DSDirectGuard {
+    DSDirectGuard() { ds_direct_enter(); }
+    ~DSDirectGuard() { ds_direct_leave(); }
+};
+
+// Returns true as long as the pinned structures still belong to (expectedWeapon,
+// expectedInfoVA, expectedInfoKlass). When InfoOrigin is temporarily {0,0,0}
+// (between shots / before first shot), returns true WITHOUT dropping pins.
+static inline bool SilentDirectRewritePinned(const DSDirectSpan &spanH,
                                              uint64_t expectedWeapon,
                                              uint64_t expectedInfoVA,
-                                             volatile uint8_t *directInfo,
+                                             const DSDirectSpan &spanI,
                                              uint64_t expectedInfoKlass,
                                              const SilentAimDirection::Point &targetPt) {
-    if (!directHandler || !directInfo || !expectedInfoKlass) return false;
+    if (!spanH.valid() || !spanI.valid() || !expectedInfoKlass) return false;
     // Verify handler still owns the same weapon (+0x10) and info (+0x28)
-    const uint64_t curWeapon = *(const volatile uint64_t *)(directHandler + SilentAimWeapon::HandlerWeapon);
-    const uint64_t curInfo   = *(const volatile uint64_t *)(directHandler + SilentAimWeapon::HandlerInfo);
+    const uint64_t curWeapon = spanH.read<uint64_t>(SilentAimWeapon::HandlerWeapon);
+    const uint64_t curInfo   = spanH.read<uint64_t>(SilentAimWeapon::HandlerInfo);
     if (curWeapon != expectedWeapon || curInfo != expectedInfoVA) return false;
 
-    // Verify info's Il2CppClass* header (+0x00) is still CGKJLKPMGDJ (not GC-recycled)
-    const uint64_t curKlass = *(const volatile uint64_t *)(directInfo);
+    // Verify info's Il2CppClass* header (+0x00) is unchanged (not GC-recycled)
+    const uint64_t curKlass = spanI.read<uint64_t>(0);
     if (curKlass != expectedInfoKlass) return false;
 
-    // Read InfoOrigin (+0x4C..+0x54) directly from shared physical RAM
-    const float ox = *(const volatile float *)(directInfo + SilentAimWeapon::InfoOrigin + 0);
-    const float oy = *(const volatile float *)(directInfo + SilentAimWeapon::InfoOrigin + 4);
-    const float oz = *(const volatile float *)(directInfo + SilentAimWeapon::InfoOrigin + 8);
-    if (!std::isfinite(ox) || !std::isfinite(oy) || !std::isfinite(oz)) return false;
-    if (fabsf(ox) < 0.001f && fabsf(oy) < 0.001f && fabsf(oz) < 0.001f) return false;
-    if (fabsf(ox) > 20000.0f || fabsf(oy) > 20000.0f || fabsf(oz) > 20000.0f) return false;
+    // Read InfoOrigin (+0x4C..+0x54) directly from shared physical RAM.
+    // Between shots it may still be {0,0,0}; keep the pin armed for the next write.
+    const float ox = spanI.read<float>(SilentAimWeapon::InfoOrigin + 0);
+    const float oy = spanI.read<float>(SilentAimWeapon::InfoOrigin + 4);
+    const float oz = spanI.read<float>(SilentAimWeapon::InfoOrigin + 8);
+    if (!std::isfinite(ox) || !std::isfinite(oy) || !std::isfinite(oz)) return true;
+    if (fabsf(ox) < 0.001f && fabsf(oy) < 0.001f && fabsf(oz) < 0.001f) return true;
+    if (fabsf(ox) > 20000.0f || fabsf(oy) > 20000.0f || fabsf(oz) > 20000.0f) return true;
 
-    // Verify InfoDirection (+0x40..+0x48) is finite (same check as SilentAimRemote.S lines 187-197)
-    const float dx = *(const volatile float *)(directInfo + SilentAimWeapon::InfoDirection + 0);
-    const float dy = *(const volatile float *)(directInfo + SilentAimWeapon::InfoDirection + 4);
-    const float dz = *(const volatile float *)(directInfo + SilentAimWeapon::InfoDirection + 8);
-    if (!std::isfinite(dx) || !std::isfinite(dy) || !std::isfinite(dz)) return false;
+    // Verify InfoDirection (+0x40..+0x48) is finite
+    const float dx = spanI.read<float>(SilentAimWeapon::InfoDirection + 0);
+    const float dy = spanI.read<float>(SilentAimWeapon::InfoDirection + 4);
+    const float dz = spanI.read<float>(SilentAimWeapon::InfoDirection + 8);
+    if (!std::isfinite(dx) || !std::isfinite(dy) || !std::isfinite(dz)) return true;
 
     SilentAimDirection::Point desired{};
-    if (!SilentAimDirection::Toward({ox, oy, oz}, targetPt, desired)) return false;
+    if (!SilentAimDirection::Toward({ox, oy, oz}, targetPt, desired)) return true;
 
-    // Re-verify class header right before store and write desired direction only when needed
-    // or immediately overwrite whenever the game's raycast writes a new crosshair direction.
-    if (*(const volatile uint64_t *)(directInfo) != expectedInfoKlass) return false;
+    // Re-verify class header right before store and write desired direction immediately
+    // whenever the game's raycast writes a new crosshair direction.
+    if (spanI.read<uint64_t>(0) != expectedInfoKlass) return false;
     if (dx != desired.x || dy != desired.y || dz != desired.z) {
-        *(volatile float *)(directInfo + SilentAimWeapon::InfoDirection + 0) = desired.x;
-        *(volatile float *)(directInfo + SilentAimWeapon::InfoDirection + 4) = desired.y;
-        *(volatile float *)(directInfo + SilentAimWeapon::InfoDirection + 8) = desired.z;
+        spanI.write<float>(SilentAimWeapon::InfoDirection + 0, desired.x);
+        spanI.write<float>(SilentAimWeapon::InfoDirection + 4, desired.y);
+        spanI.write<float>(SilentAimWeapon::InfoDirection + 8, desired.z);
     }
     return true;
 }
 
-static inline int SilentForcePrimary(uint64_t localPawn, const Vector3 &fromLoc, const Vector3 &targetPos) {
+static inline int SilentForcePrimary(uint64_t localPawn,
+                                     const Vector3 &fromLoc,
+                                     const Vector3 &targetPos,
+                                     bool verifyActiveWeapon = true) {
     if (!isVaildPtr(localPawn) || IsZeroVec(targetPos)) return 0;
     int wrote = 0;
 
     // 1. MINDOKERNEL primary path: resolve active weapon -> WeaponHandler (+0x80, MDPBNKPCGNG)
     //    -> HandlerInfo (+0x28, CGKJLKPMGDJ).
-    // Fast-path: verify cached (weapon, handler) first in 3 reads (same as SilentAimRemote.S lines 55-62)
-    // so the tight fire loop can rewrite HandlerInfo (+0x28) at maximum frequency!
+    // Verify active weapon against OnHand when switching weapons so switching from
+    // holstered gun A (still owned by localPawn) to gun B never leaves gun A cached.
+    uint64_t cLocal = 0, cWeapon = 0, cHandler = 0;
+    {
+        std::lock_guard<std::mutex> lk(g_silentWeaponMtx);
+        cLocal   = g_silentCachedLocal;
+        cWeapon  = g_silentCachedWeapon;
+        cHandler = g_silentCachedHandler;
+    }
+
     uint64_t weapon = 0, handler = 0, handlerInfo = 0;
-    if (g_silentCachedLocal == localPawn &&
-        isVaildPtr(g_silentCachedWeapon) &&
-        isVaildPtr(g_silentCachedHandler)) {
-        uint64_t hWeapon = ReadAddr<uint64_t>(g_silentCachedHandler + SilentAimWeapon::HandlerWeapon);
-        uint64_t wOwner  = (hWeapon == g_silentCachedWeapon)
-            ? ReadAddr<uint64_t>(g_silentCachedWeapon + SilentAimWeapon::WeaponOwner) : 0;
-        uint64_t wHandler = (wOwner == localPawn)
-            ? ReadAddr<uint64_t>(g_silentCachedWeapon + SilentAimWeapon::WeaponHandler) : 0;
-        if (wHandler == g_silentCachedHandler) {
-            weapon = g_silentCachedWeapon;
-            handler = g_silentCachedHandler;
-            uint64_t info = ReadAddr<uint64_t>(handler + SilentAimWeapon::HandlerInfo);
-            uint64_t infoKlass = 0;
-            if (isVaildPtr(info) && SilentVerifyAndCacheInfoClass(info, infoKlass)) {
-                handlerInfo = info;
+    if (cLocal == localPawn && isVaildPtr(cWeapon) && isVaildPtr(cHandler)) {
+        bool sameActiveWeapon = true;
+        if (verifyActiveWeapon) {
+            const uint64_t liveOnHand = SilentAimWeapon::OnHand(
+                localPawn,
+                [](uint64_t a, auto &v) { return SilentReadAny(a, v); },
+                [](uint64_t a) { return isVaildPtr(a); });
+            if (isVaildPtr(liveOnHand) && liveOnHand != cWeapon) {
+                sameActiveWeapon = false;
+            }
+        }
+        if (sameActiveWeapon) {
+            uint64_t hWeapon = ReadAddr<uint64_t>(cHandler + SilentAimWeapon::HandlerWeapon);
+            uint64_t wOwner  = (hWeapon == cWeapon)
+                ? ReadAddr<uint64_t>(cWeapon + SilentAimWeapon::WeaponOwner) : 0;
+            uint64_t wHandler = (wOwner == localPawn)
+                ? ReadAddr<uint64_t>(cWeapon + SilentAimWeapon::WeaponHandler) : 0;
+            if (wHandler == cHandler) {
+                weapon = cWeapon;
+                handler = cHandler;
+                uint64_t info = ReadAddr<uint64_t>(handler + SilentAimWeapon::HandlerInfo);
+                uint64_t infoKlass = 0;
+                if (isVaildPtr(info) && isVaildPtr((infoKlass = ReadAddr<uint64_t>(info)))) {
+                    handlerInfo = info;
+                }
             }
         }
     }
-    if (!isVaildPtr(handlerInfo)) {
+    if (!isVaildPtr(weapon) || !isVaildPtr(handler)) {
         handlerInfo = SilentAimWeapon::ResolveHandlerInfo(
             localPawn,
             [](uint64_t a, auto &v) { return SilentReadAny(a, v); },
             SilentTextEquals,
             [](uint64_t a) { return isVaildPtr(a); },
             &weapon, &handler);
-        if (isVaildPtr(weapon) && isVaildPtr(handler)) {
-            g_silentCachedLocal = localPawn;
-            g_silentCachedWeapon = weapon;
-            g_silentCachedHandler = handler;
-        }
+    }
+    if (isVaildPtr(weapon) && isVaildPtr(handler)) {
+        std::lock_guard<std::mutex> lk(g_silentWeaponMtx);
+        g_silentCachedLocal   = localPawn;
+        g_silentCachedWeapon  = weapon;
+        g_silentCachedHandler = handler;
+        g_silentCachedInfo    = isVaildPtr(handlerInfo) ? handlerInfo : 0;
+    } else {
+        std::lock_guard<std::mutex> lk(g_silentWeaponMtx);
+        g_silentCachedWeapon  = 0;
+        g_silentCachedHandler = 0;
+        g_silentCachedInfo    = 0;
     }
     if (isVaildPtr(handlerInfo)) {
-        if (SilentWriteAimingDir(handlerInfo, targetPos, fromLoc, /*classVerified=*/true)) {
-            g_lastAimingInfo = handlerInfo;
-            g_silentCachedInfo = handlerInfo;
+        g_lastAimingInfo = handlerInfo;
+        if (SilentWriteAimingDir(handlerInfo, targetPos, fromLoc, /*ownershipProven=*/true)) {
             wrote++;
         }
     }
@@ -1203,32 +1371,27 @@ static inline void AimSyncFireHit(uint64_t localPawn, const Vector3 &fromLoc, co
 static void SilentAimThread(uint64_t localPlayer) {
     uint64_t lastRefreshUS = 0;
     uint64_t lastResolveUS = 0;
+    bool forceResolveNow = true;
     Vector3 cachedFromNow{0, 0, 0};
 
     uint64_t pinnedHandlerVA = 0;
     uint64_t pinnedWeaponVA  = 0;
     uint64_t pinnedInfoVA    = 0;
     uint64_t pinnedInfoKlass = 0;
-    volatile uint8_t *directHandler = NULL;
-    volatile uint8_t *directInfo    = NULL;
-    int pinnedHandlerSlot = -1;
-    int pinnedInfoSlot    = -1;
+    DSDirectSpan spanH;
+    DSDirectSpan spanI;
 
-    auto unpinAll = [&]() {
-        if (pinnedHandlerSlot >= 0) {
-            ds_unpin_direct(pinnedHandlerSlot);
-            pinnedHandlerSlot = -1;
-        }
-        if (pinnedInfoSlot >= 0) {
-            ds_unpin_direct(pinnedInfoSlot);
-            pinnedInfoSlot = -1;
-        }
-        directHandler = NULL;
-        directInfo = NULL;
-        pinnedHandlerVA = 0;
-        pinnedWeaponVA = 0;
+    auto unpinInfo = [&]() {
+        spanI.unpin();
         pinnedInfoVA = 0;
         pinnedInfoKlass = 0;
+    };
+
+    auto unpinAll = [&]() {
+        spanH.unpin();
+        unpinInfo();
+        pinnedHandlerVA = 0;
+        pinnedWeaponVA = 0;
     };
 
     while (g_silentKeepRunning.load(std::memory_order_relaxed)) {
@@ -1249,21 +1412,23 @@ static void SilentAimThread(uint64_t localPlayer) {
         }
 
         if (hasTarget && isVaildPtr(lp) && s_lastLiveMatch != 0 && lp == s_locPawn) {
-            if (!AimThroughAnyCoverNow() && isVaildPtr(enemy) && !AimTargetVisibleStrictForSilent(lp, enemy)) {
-                unpinAll();
-                SilentAimClearTarget();
-                g_lastAimingInfo = 0;
-                std::this_thread::yield();
-                continue;
-            }
             static mach_timebase_info_data_t s_tb;
             static dispatch_once_t s_once;
             dispatch_once(&s_once, ^{ mach_timebase_info(&s_tb); });
             const uint64_t nowUS = (mach_absolute_time() * s_tb.numer / s_tb.denom) / 1000ULL;
 
-            // 1. Refresh enemy bone & local camera origin every 3.5ms (~285 Hz).
+            // 1. Refresh cover, enemy bone & local camera origin every 3.5ms (~285 Hz).
+            //    Kept out of the 15us spin path so SilentAimThread never blocks on
+            //    g_pageCacheLock while intercepting shots in shared memory.
             if (nowUS - lastRefreshUS >= 3500ULL || IsZeroVec(cachedFromNow)) {
                 lastRefreshUS = nowUS;
+                if (!AimThroughAnyCoverNow() && isVaildPtr(enemy) && !AimTargetVisibleStrictForSilent(lp, enemy)) {
+                    unpinAll();
+                    SilentAimClearTarget();
+                    g_lastAimingInfo = 0;
+                    std::this_thread::yield();
+                    continue;
+                }
                 if (isVaildPtr(enemy)) {
                     Vector3 live = ResolveSilentAimWorldPos(enemy, posMode);
                     if (!IsZeroVec(live) && looksLikeWorldPos(live)) {
@@ -1276,36 +1441,51 @@ static void SilentAimThread(uint64_t localPlayer) {
                 cachedFromNow = looksLikeWorldPos(f) ? f : fromLoc;
             }
 
-            // 2. Ensure (weapon, handler, handlerInfo) are resolved and pinned in shared memory.
-            //    When pinned, we also re-verify weapon ownership every 6ms so weapon switches
-            //    or reloads that replace CGKJLKPMGDJ are picked up immediately.
-            if (!directHandler || !directInfo || (nowUS - lastResolveUS >= 6000ULL)) {
+            // If DSMemory detached or flushed page slots, drop stale pin metadata right away.
+            const uint64_t curEpoch = ds_direct_epoch();
+            if ((spanH.valid() && spanH.epoch != curEpoch) ||
+                (spanI.valid() && spanI.epoch != curEpoch)) {
+                unpinAll();
+                forceResolveNow = true;
+            }
+
+            // 2. Ensure weapon handler (+0x80) and info (+0x28) are resolved and pinned.
+            //    Even if HandlerInfo is NULL before shot #1, keep Handler pinned so we
+            //    detect HandlerInfo allocation lock-free the instant firing starts.
+            if (forceResolveNow || !spanH.valid() || !spanI.valid() || (nowUS - lastResolveUS >= 6000ULL)) {
                 lastResolveUS = nowUS;
-                SilentForcePrimary(lp, cachedFromNow, targetPos);
-                const uint64_t curW = g_silentCachedWeapon;
-                const uint64_t curH = g_silentCachedHandler;
-                const uint64_t curI = g_silentCachedInfo;
-                uint64_t curK = 0;
-                if (isVaildPtr(curW) && isVaildPtr(curH) && isVaildPtr(curI) &&
-                    SilentVerifyAndCacheInfoClass(curI, curK)) {
-                    if (curH != pinnedHandlerVA || curI != pinnedInfoVA || !directHandler || !directInfo) {
+                forceResolveNow = false;
+                SilentForcePrimary(lp, cachedFromNow, targetPos, /*verifyActiveWeapon=*/true);
+
+                uint64_t curW = 0, curH = 0, curI = 0;
+                {
+                    std::lock_guard<std::mutex> lk(g_silentWeaponMtx);
+                    curW = g_silentCachedWeapon;
+                    curH = g_silentCachedHandler;
+                    curI = g_silentCachedInfo;
+                }
+
+                if (isVaildPtr(curW) && isVaildPtr(curH)) {
+                    if (curH != pinnedHandlerVA || curW != pinnedWeaponVA || !spanH.valid()) {
                         unpinAll();
-                        int hSlot = -1, iSlot = -1;
-                        void *hPtr = ds_pin_direct(curH, 0x40, &hSlot);
-                        void *iPtr = ds_pin_direct(curI, 0x60, &iSlot);
-                        if (hPtr && iPtr && hSlot >= 0 && iSlot >= 0) {
-                            directHandler = (volatile uint8_t *)hPtr;
-                            directInfo    = (volatile uint8_t *)iPtr;
-                            pinnedHandlerSlot = hSlot;
-                            pinnedInfoSlot    = iSlot;
-                            pinnedHandlerVA   = curH;
-                            pinnedWeaponVA    = curW;
-                            pinnedInfoVA      = curI;
-                            pinnedInfoKlass   = curK;
-                        } else {
-                            if (hSlot >= 0) ds_unpin_direct(hSlot);
-                            if (iSlot >= 0) ds_unpin_direct(iSlot);
+                        if (spanH.pin(curH, 0x40)) {
+                            pinnedHandlerVA = curH;
+                            pinnedWeaponVA  = curW;
                         }
+                    }
+                    if (spanH.valid() && isVaildPtr(curI)) {
+                        if (curI != pinnedInfoVA || !spanI.valid()) {
+                            unpinInfo();
+                            uint64_t curK = 0;
+                            bool unusedNameOk = false;
+                            if (SilentInspectInfoClass(curI, curK, unusedNameOk) &&
+                                spanI.pin(curI, 0x60)) {
+                                pinnedInfoVA    = curI;
+                                pinnedInfoKlass = curK;
+                            }
+                        }
+                    } else {
+                        unpinInfo();
                     }
                 } else {
                     unpinAll();
@@ -1315,26 +1495,43 @@ static void SilentAimThread(uint64_t localPlayer) {
             // 3. Direct lock-free shared-memory nanosecond watch burst!
             //    Zero g_pageCacheLock acquisitions: runs concurrently even while main thread
             //    is inside renderESPWithBuffers: or remapping pages.
-            if (directHandler && directInfo && !IsZeroVec(targetPos)) {
+            if (spanH.valid() && spanI.valid() && !IsZeroVec(targetPos)) {
                 const SilentAimDirection::Point targetPt{targetPos.x, targetPos.y, targetPos.z};
                 bool pinAlive = true;
-                for (int spin = 0; spin < 512; spin++) {
-                    if (!g_silentHasTarget || s_lastLiveMatch == 0 || lp != s_locPawn) {
-                        pinAlive = false;
-                        break;
+                bool epochBroken = false;
+                if (ds_direct_epoch() == spanH.epoch && ds_direct_epoch() == spanI.epoch) {
+                    DSDirectGuard guard;
+                    for (int spin = 0; spin < 512; spin++) {
+                        if (!g_silentHasTarget || s_lastLiveMatch == 0 || lp != s_locPawn) {
+                            pinAlive = false;
+                            break;
+                        }
+                        if (ds_direct_epoch() != spanH.epoch || ds_direct_epoch() != spanI.epoch) {
+                            epochBroken = true;
+                            break;
+                        }
+                        if (!SilentDirectRewritePinned(spanH, pinnedWeaponVA,
+                                                       pinnedInfoVA, spanI,
+                                                       pinnedInfoKlass, targetPt)) {
+                            pinAlive = false;
+                            break;
+                        }
+                        #if defined(__aarch64__) || defined(__arm64__)
+                        __asm__ volatile("yield" ::: "memory");
+                        #endif
                     }
-                    if (!SilentDirectRewritePinned(directHandler, pinnedWeaponVA,
-                                                   pinnedInfoVA, directInfo,
-                                                   pinnedInfoKlass, targetPt)) {
-                        pinAlive = false;
-                        break;
-                    }
-                    #if defined(__aarch64__) || defined(__arm64__)
-                    __asm__ volatile("yield" ::: "memory");
-                    #endif
+                } else {
+                    epochBroken = true;
+                }
+                if (epochBroken) {
+                    unpinAll();
+                    forceResolveNow = true;
+                    continue;
                 }
                 if (!pinAlive) {
                     unpinAll();
+                    forceResolveNow = true;
+                    continue;
                 }
                 // Brief 15-microsecond pause after 512 direct L1 checks so we keep CPU usage
                 // modest while never leaving a gap larger than the game's shot preparation.
@@ -1342,14 +1539,62 @@ static void SilentAimThread(uint64_t localPlayer) {
                 continue;
             }
 
-            // Fallback when handlerInfo (+0x28) has not been allocated by the first shot yet:
-            if (!IsZeroVec(targetPos)) {
-                SilentForcePrimary(lp, cachedFromNow, targetPos);
+            // 4. Handler is pinned, watching lock-free for bullet #1 to populate HandlerInfo (+0x28).
+            if (spanH.valid() && !spanI.valid() && !IsZeroVec(targetPos)) {
+                bool sawNewInfo = false;
+                bool handlerBroken = false;
+                if (ds_direct_epoch() == spanH.epoch) {
+                    DSDirectGuard guard;
+                    for (int spin = 0; spin < 256; spin++) {
+                        if (!g_silentHasTarget || s_lastLiveMatch == 0 || lp != s_locPawn) {
+                            break;
+                        }
+                        if (ds_direct_epoch() != spanH.epoch) {
+                            handlerBroken = true;
+                            break;
+                        }
+                        const uint64_t curWeapon = spanH.read<uint64_t>(SilentAimWeapon::HandlerWeapon);
+                        if (curWeapon != pinnedWeaponVA) {
+                            handlerBroken = true;
+                            break;
+                        }
+                        const uint64_t liveInfo = spanH.read<uint64_t>(SilentAimWeapon::HandlerInfo);
+                        if (isVaildPtr(liveInfo)) {
+                            std::lock_guard<std::mutex> lk(g_silentWeaponMtx);
+                            g_silentCachedInfo = liveInfo;
+                            sawNewInfo = true;
+                            break;
+                        }
+                        #if defined(__aarch64__) || defined(__arm64__)
+                        __asm__ volatile("yield" ::: "memory");
+                        #endif
+                    }
+                } else {
+                    handlerBroken = true;
+                }
+                if (handlerBroken) {
+                    unpinAll();
+                    forceResolveNow = true;
+                    continue;
+                }
+                if (sawNewInfo) {
+                    forceResolveNow = true;
+                    continue;
+                }
+                std::this_thread::sleep_for(std::chrono::microseconds(30));
+                continue;
             }
+
+            // Fallback when neither weapon handler nor HandlerInfo has resolved yet:
+            if (!IsZeroVec(targetPos)) {
+                SilentForcePrimary(lp, cachedFromNow, targetPos, /*verifyActiveWeapon=*/true);
+            }
+            forceResolveNow = true;
             std::this_thread::sleep_for(std::chrono::microseconds(150));
             continue;
         } else {
             unpinAll();
+            forceResolveNow = true;
             g_lastAimingInfo = 0;
             cachedFromNow = Vector3{0, 0, 0};
             std::this_thread::sleep_for(std::chrono::milliseconds(4));
@@ -1392,7 +1637,6 @@ static void SilentAimClearTarget(void) {
     g_silentLockedEnemy = 0;
     g_silentTargetPos = Vector3{0, 0, 0};
     g_silentFromLoc = Vector3{0, 0, 0};
-    g_silentCachedInfo = 0;
     g_silentLastLiveOrigin = Vector3{0, 0, 0};
     g_silentAimPosMode = 0;
 }
@@ -1402,6 +1646,13 @@ static void SilentAimStop(void) {
     if (g_silentThread.joinable()) {
         try { g_silentThread.join(); } catch (...) {}
     }
+    {
+        std::lock_guard<std::mutex> wlk(g_silentWeaponMtx);
+        g_silentCachedLocal = 0;
+        g_silentCachedWeapon = 0;
+        g_silentCachedHandler = 0;
+        g_silentCachedInfo = 0;
+    }
     std::lock_guard<std::mutex> lk(g_silentMtx);
     g_silentHasTarget = false;
     g_silentLockedEnemy = 0;
@@ -1409,11 +1660,9 @@ static void SilentAimStop(void) {
     g_silentTargetPos = Vector3{0, 0, 0};
     g_silentFromLoc = Vector3{0, 0, 0};
     g_lastAimingInfo = 0;
-    g_silentCachedInfo = 0;
-    g_silentCachedLocal = 0;
-    g_silentCachedWeapon = 0;
-    g_silentCachedHandler = 0;
     g_verifiedCGKJLKPMGDJKlass.store(0, std::memory_order_relaxed);
+    g_lastProbedInfoKlass.store(0, std::memory_order_relaxed);
+    g_lastProbedInfoKlassMs.store(0, std::memory_order_relaxed);
     g_silentLastLiveOrigin = Vector3{0, 0, 0};
     g_silentAimPosMode = 0;
 }
@@ -7068,8 +7317,16 @@ static void EspEmitStatusLine(void) {
                 return false;
             }
         }
-        // Wall-off: require live game clear LOS every frame (drop when they duck behind cover).
-        if (!allowThroughWall && !GameClearLosToEnemy(myPawnObject, pawn, bone)) return false;
+        // Wall-off: require live game clear LOS every frame for camera aimbot;
+        // pure Silent Aim uses Bom Keo cover validation instead of crosshair raycast LOS.
+        if (!allowThroughWall) {
+            const bool pureSilentNow = (useSilent && !isAimbot && !useAssist);
+            if (pureSilentNow) {
+                if (!AimTargetVisibleStrictForSilent(myPawnObject, pawn)) return false;
+            } else {
+                if (!GameClearLosToEnemy(myPawnObject, pawn, bone)) return false;
+            }
+        }
         // Wall-off: stay in front of camera (FOV activation), same matrix as pick.
         if (!allowThroughWall) {
             Vector3 w2s = WorldToScreenLayer(bone, matrixData, (float)matrixVpWidth, (float)matrixVpHeight,
