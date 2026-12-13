@@ -1705,7 +1705,7 @@ static BOOL sb_ios_render_frame(UIView *espView,
 
     // 3. Render paths into the persistent CGBitmapContext:
     //    - Geometry (boxes, snaplines, FOV, line-to-target): stroked white at 0.75pt
-    //    - Health bars (hpFillGreen/Orange/RedLayer, indices 9..11): filled+stroked green (0.0, 1.0, 0.0, 1.0)
+    //    - Health bars (hpFillGreen/Orange/RedLayer, indices 9..11): filled green (0.0, 1.0, 0.0, 1.0) — fill only so 0.75pt stroke never bloats far targets
     //    - Name plate (alertNumBGLayer): filled dark grey (0.16, 0.16, 0.16, 0.82)
     //    - Name & distance glyphs (nameTextLayer): filled white (1.0, 1.0, 1.0, 1.0)
     //    - Enemy counter digits (statusLayer): filled red (1.0, 0.0, 0.0, 1.0)
@@ -1731,13 +1731,12 @@ static BOOL sb_ios_render_frame(UIView *espView,
         }
 
         if (hpCount > 0) {
-            CGContextSetRGBStrokeColor(g_iosCtx, 0.0, 1.0, 0.0, 1.0);
             CGContextSetRGBFillColor(g_iosCtx, 0.0, 1.0, 0.0, 1.0);
             CGContextBeginPath(g_iosCtx);
             for (int k = 0; k < hpCount; k++) {
                 CGContextAddPath(g_iosCtx, hpPaths[k]);
             }
-            CGContextDrawPath(g_iosCtx, kCGPathFillStroke);
+            CGContextFillPath(g_iosCtx);
         }
 
         if (nameBgPath) {

@@ -6600,9 +6600,10 @@ static void EspEmitStatusLine(void) {
                         bool *hpDirtyFlag = &buffers->hpFillGreenDirty;
                         if (hpPerc <= 0.35f) { currentHpPath = buffers->hpFillRedPath; hpDirtyFlag = &buffers->hpFillRedDirty; }
                         else if (hpPerc <= 0.70f) { currentHpPath = buffers->hpFillOrangePath; hpDirtyFlag = &buffers->hpFillOrangeDirty; }
-                        float hpBarWidth = fmaxf(2.0f, fminf(4.0f, boxWidth * 0.10f));
+                        float hpBarWidth = fmaxf(0.9f, fminf(2.8f, boxWidth * 0.09f));
                         float hpBarHeight = boxHeight * hpPerc;
-                        float hpBarX = boxX - 2.5f - hpBarWidth;
+                        float hpGap = fmaxf(1.0f, fminf(2.5f, boxWidth * 0.08f));
+                        float hpBarX = boxX - hpGap - hpBarWidth;
                         float hpBarY = boxY + (boxHeight - hpBarHeight);
                         CGPathAddRect(currentHpPath, NULL, CGRectMake(hpBarX, hpBarY, hpBarWidth, hpBarHeight));
                         *hpDirtyFlag = YES;

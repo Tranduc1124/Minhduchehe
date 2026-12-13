@@ -414,8 +414,8 @@ static void ESPRenderPawnCore(
     // them: the bar itself, and the name plate, which has to sit on exactly the
     // line the bar's top edge is on so the two do not overlap. A literal written
     // twice is a value that gets changed once.
-    const CGFloat barW   = fmaxf(2.0f, fminf(4.0f, boxWidth * 0.10f)); // bề dày thanh máu dọc bên trái (cộng nét 0.75pt ~ 2.75..4.75pt)
-    const CGFloat barGap = 2.5f;       // khoảng cách từ mép trái box sang mép phải thanh máu
+    const CGFloat barW   = fmaxf(0.9f, fminf(2.8f, boxWidth * 0.09f)); // mảnh hơn khi địch ở xa
+    const CGFloat barGap = fmaxf(1.0f, fminf(2.5f, boxWidth * 0.08f)); // bám sát mép trái box theo tỷ lệ khoảng cách
     const CGFloat plateGap = 2.0f;     // khoảng cách từ đỉnh box lên đáy card tên
 
     // Chiều dài thanh máu ở đầy máu, và chiều cao cố định của card tên.
