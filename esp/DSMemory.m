@@ -1401,6 +1401,7 @@ static inline uint64_t ds_page_hit(int i, uint64_t wantVA) {
 }
 
 static uint64_t ds_page_local(uint64_t pageVA) {
+    if (pageVA < 0x100000000ULL || pageVA >= 0x0000008000000000ULL) return 0;
     ds_lock();
 
     // Cache hits are served before the degrade gate is even looked at, and that
@@ -1791,6 +1792,7 @@ bool ds_read_uncached(uint64_t va, void *buf, size_t len) {
     }
 
     const uint64_t pageVA = va & ~((uint64_t)PAGE_SIZE - 1);
+    if (pageVA < 0x100000000ULL || pageVA >= 0x0000008000000000ULL) return false;
     const size_t off = (size_t)(va - pageVA);
     if (off + len > (size_t)PAGE_SIZE) return false;
 

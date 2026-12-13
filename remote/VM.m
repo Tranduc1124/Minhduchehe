@@ -281,8 +281,16 @@ static struct VMObject vm_get_object_impl(uint64_t map, uint64_t address, uint64
         address < entry.links.start || address >= entry.links.end) {
         return result;
     }
-    (void)expectedStart;
-    (void)expectedEnd;
+    if (knownEntry && expectedEnd > expectedStart &&
+        (entry.links.start != expectedStart || entry.links.end != expectedEnd)) {
+        return result;
+    }
+    // Reject submap and atomic entries cleanly within the 0x48-byte zone bound:
+    // submap entries store a vm_map* / bits instead of a packed vm_object*, and
+    // passing a non-object to mach_vm_map panics in XNU.
+    if (entry.vme_ctx_is_sub_map || entry.is_sub_map || entry.vme_ctx_atomic) {
+        return result;
+    }
 
     struct VmPackingParams params = {0};
     params.vmpp_base  = VM_MIN_KERNEL_ADDRESS;
@@ -291,12 +299,13 @@ static struct VMObject vm_get_object_impl(uint64_t map, uint64_t address, uint64
     params.vmpp_base_relative = VM_PACKING_IS_BASE_RELATIVE(&params) ? 1 : 0;
 
     uint32_t vme_object = entry.vme_object_or_delta;
+    if (vme_object == 0) {
+        return result;
+    }
     uint64_t vmeObject = vm_unpack_pointer((uint64_t)vme_object, &params);
-    if (!is_kaddr_valid(vmeObject)) {
-        // Same event as the no-entry and no-object cases further down: a lookup
-        // for memory the game has already freed. Rate limited for the same
-        // reason -- ungated, this printed once per read for every pointer
-        // the stale object graph still pointed at.
+    if (!is_kaddr_valid(vmeObject) ||
+        (vmeObject & 0x3FULL) != 0 ||
+        vmeObject < (VM_MIN_KERNEL_ADDRESS + 0x10000000ULL)) {
         static uint32_t s_badObjLogged = 0;
         if (s_badObjLogged < 4) {
             s_badObjLogged++;
@@ -362,7 +371,8 @@ static struct VMShmem vm_create_shmem_with_object_locked(struct VMObject *object
     // (e.g. off=0x11cc000 into object size=0x4000).
     uint64_t pageObjectOffset = object->entryOffset & ~PAGE_MASK_K;
     uint64_t objectSize = kread64(object->address + off_vm_object_vo_un1_vou_size);
-    if (objectSize && pageObjectOffset >= objectSize) {
+    if (objectSize < PAGE_SIZE || pageObjectOffset >= objectSize ||
+        (objectSize - pageObjectOffset) < PAGE_SIZE) {
         static uint32_t s_pastSizeLogged = 0;
         if (s_pastSizeLogged < 4) {
             s_pastSizeLogged++;
@@ -393,7 +403,17 @@ static struct VMShmem vm_create_shmem_with_object_locked(struct VMObject *object
     }
 
     uint64_t shmemNamedEntry = task_get_ipc_port_kobject(task_self(), memoryObject);
+    if (!is_kaddr_valid(shmemNamedEntry)) {
+        mach_vm_deallocate(mach_task_self_, localAddr, PAGE_SIZE);
+        if (MACH_PORT_VALID(memoryObject)) mach_port_deallocate(mach_task_self_, memoryObject);
+        return shmem;
+    }
     uint64_t shmemVMCopyAddr = kread64(shmemNamedEntry + off_vm_named_entry_backing_copy);
+    if (!is_kaddr_valid(shmemVMCopyAddr)) {
+        mach_vm_deallocate(mach_task_self_, localAddr, PAGE_SIZE);
+        if (MACH_PORT_VALID(memoryObject)) mach_port_deallocate(mach_task_self_, memoryObject);
+        return shmem;
+    }
     // XNU declares the backing map entry as the FIRST MEMBER BY VALUE:
     //
     //     struct vm_map_copy {
@@ -630,7 +650,17 @@ static struct VMShmem vm_create_shmem_with_object_locked(struct VMObject *object
     params.vmpp_base_relative = VM_PACKING_IS_BASE_RELATIVE(&params) ? 1 : 0;
     uint64_t packedPointer = vm_pack_pointer(object->address, &params);
 
+    uint64_t liveSize = kread64(object->address + off_vm_object_vo_un1_vou_size);
     uint32_t refCount = kread32(object->address + off_vm_object_ref_count);
+    if (liveSize < PAGE_SIZE || pageObjectOffset >= liveSize ||
+        (liveSize - pageObjectOffset) < PAGE_SIZE ||
+        refCount == 0 || refCount > 0x00100000u) {
+        mach_vm_deallocate(mach_task_self_, localAddr, PAGE_SIZE);
+        if (MACH_PORT_VALID(memoryObject)) {
+            mach_port_deallocate(mach_task_self_, memoryObject);
+        }
+        return shmem;
+    }
     refCount++;
     kwrite32(object->address + off_vm_object_ref_count, refCount);
     BOOL bumpedRef = YES;
@@ -803,18 +833,23 @@ static struct VMShmem vm_create_shmem_with_object_locked(struct VMObject *object
             // the same guard the other write has is a behaviour change and was not
             // part of removing the logs; it is a separate decision.
         } else {
-            // This branch means the layout assumption did not hold on this device,
-            // so it is worth saying once. It fired per remap before, which is the
-            // worst possible ratio for a line that only ever reports the same
-            // single fact: if the offset cannot be found, it cannot be found on
-            // the next remap either, and the run is already degraded by it.
             static uint32_t s_skipLogged = 0;
             if (s_skipLogged < 4) {
                 s_skipLogged++;
                 NSLog(@"[DS] named_entry.offset not located (got 0x%x, writable "
-                      @"block is [0x00,0x%x)) — further ones suppressed",
+                      @"block is [0x00,0x%x)) — aborting remap",
                       (unsigned)offAt, (unsigned)VNE_BLOCK_BYTES);
             }
+            if (bumpedRef) {
+                uint32_t rc = kread32(object->address + off_vm_object_ref_count);
+                if (rc > 0) kwrite32(object->address + off_vm_object_ref_count, rc - 1);
+                bumpedRef = NO;
+            }
+            mach_vm_deallocate(mach_task_self_, localAddr, PAGE_SIZE);
+            if (MACH_PORT_VALID(memoryObject)) {
+                mach_port_deallocate(mach_task_self_, memoryObject);
+            }
+            return shmem;
         }
     }
 
@@ -822,8 +857,8 @@ static struct VMShmem vm_create_shmem_with_object_locked(struct VMObject *object
     // which releases it once we return.
 
     mach_vm_address_t mappedAddr = 0;
-    vm_prot_t curProt = VM_PROT_ALL | VM_PROT_IS_MASK;
-    vm_prot_t maxProt = VM_PROT_ALL | VM_PROT_IS_MASK;
+    vm_prot_t curProt = VM_PROT_READ | VM_PROT_WRITE | VM_PROT_IS_MASK;
+    vm_prot_t maxProt = VM_PROT_READ | VM_PROT_WRITE | VM_PROT_IS_MASK;
 
     // Named entry is one page → map offset must be 0.
     ret = mach_vm_map(mach_task_self_, &mappedAddr, PAGE_SIZE, 0,
