@@ -376,7 +376,8 @@ typedef NS_ENUM(NSInteger, ESPSection) {
                 @[ @"s", @"Health",       @"Health",    @YES ],
                 @[ @"s", @"Name",         @"Name",      @YES ],
                 @[ @"s", @"Distance",     @"Distance",  @YES ],
-                @[ @"s", @"Player Count", @"Count",     @YES ],
+                @[ @"s", @"Player Count", @"Count",            @YES ],
+                @[ @"l", @"ESP Distance", @"EspDistanceLimit", @(10.0f), @(500.0f), @(150.0f) ],
             ];
         case ESPSectionAim:
             // Everything here already exists in esp.mm. None of it is new
@@ -553,8 +554,10 @@ static float ESPRowClamp(float v, float lo, float hi) {
         cell.slider.minimumValue = min;
         cell.slider.maximumValue = max;
         BOOL isPct = [key isEqualToString:@"HeadshotRate"];
-        cell.slider.value = ESPPrefsFloat(key, [row[5] floatValue]);
-        cell.valueLabel.text = [NSString stringWithFormat:(isPct ? @"%.0f%%" : @"%.0f"), cell.slider.value];
+        BOOL isMeters = [key isEqualToString:@"EspDistanceLimit"] || [key isEqualToString:@"AimDistance"];
+        NSString *fmt = isPct ? @"%.0f%%" : (isMeters ? @"%.0fm" : @"%.0f");
+        cell.slider.value = ESPRowClamp(ESPPrefsFloat(key, [row[5] floatValue]), min, max);
+        cell.valueLabel.text = [NSString stringWithFormat:fmt, cell.slider.value];
 
         __weak MDSliderCell *weakCell = cell;
         cell.onLive = ^(UISlider *s) {
@@ -562,7 +565,7 @@ static float ESPRowClamp(float v, float lo, float hi) {
             // re-reads the pref every frame, so disk is irrelevant here and
             // writing it on every move is what made the old menu stutter.
             ESPPrefsSetFloatLive(key, (float)s.value);
-            weakCell.valueLabel.text = [NSString stringWithFormat:(isPct ? @"%.0f%%" : @"%.0f"), s.value];
+            weakCell.valueLabel.text = [NSString stringWithFormat:fmt, s.value];
         };
         cell.onCommit = ^(UISlider *s) {
             ESPPrefsSetFloat(key, (float)s.value);
