@@ -10,6 +10,7 @@
 #import "Exception.h"
 #import "../../kexploit/kexploit_opa334.h"
 #import "../../kexploit/kutils.h"
+#import "../../kexploit/krw.h"
 
 #import <Foundation/Foundation.h>
 #import <dlfcn.h>
@@ -126,7 +127,7 @@ void pac_invalidate_thread_keys(void)
 
 static bool pac_lookup_thread_keys(uint64_t remoteThreadAddr, uint64_t *outKeyA, uint64_t *outKeyB)
 {
-    if (!remoteThreadAddr || !outKeyA || !outKeyB) return false;
+    if (!is_kaddr_valid(remoteThreadAddr) || !outKeyA || !outKeyB) return false;
     pthread_mutex_lock(&g_pacCacheLock);
     for (int i = 0; i < PAC_KEY_CACHE_CAP; i++) {
         if (g_pacKeyCache[i].valid && g_pacKeyCache[i].threadAddr == remoteThreadAddr) {
@@ -237,7 +238,7 @@ uint64_t remote_pac(uint64_t remoteThreadAddr, uint64_t address, uint64_t modifi
     }
 
     uint64_t pacThreadAddr = task_get_ipc_port_kobject(task_self(), pacThread);
-    if (!pacThreadAddr) {
+    if (!is_kaddr_valid(pacThreadAddr)) {
         printf("[%s:%d] task_get_ipc_port_kobject failed\n", __FUNCTION__, __LINE__);
         pac_cleanup(pacThread, exceptionPort, stack);
         return 0;
