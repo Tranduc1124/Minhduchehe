@@ -17,10 +17,10 @@ template <typename Reader, typename Validator>
 uint64_t OnHand(uint64_t local, Reader read, Validator valid) {
     uint64_t manager = 0, owner = 0, weapon = 0;
     uint8_t combined = 0;
-    const uint64_t holderOff = kWeaponHolder ? (uint64_t)kWeaponHolder : 0x740ULL;
+    const uint64_t holderOff = kWeaponHolder ? (uint64_t)kWeaponHolder : 0x7C0ULL;
     if (!valid(local) || !read(local + holderOff, manager) || !valid(manager) ||
         !read(manager + 0x30, owner) || owner != local ||
-        !read(manager + 0x148, combined) || combined > 1 ||
+        !read(manager + 0x160, combined) || combined > 1 ||
         !read(manager + (combined ? 0xA8 : 0xA0), weapon) || !valid(weapon) ||
         !read(weapon + WeaponOwner, owner) || owner != local) return 0;
     return weapon;

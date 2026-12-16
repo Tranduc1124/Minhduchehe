@@ -1043,7 +1043,7 @@ static inline bool SilentInspectInfoClass(uint64_t aimingInfo,
     if (klass != lastKlass || (nowMs - lastMs) >= 1000ULL) {
         g_lastProbedInfoKlass.store(klass, std::memory_order_relaxed);
         g_lastProbedInfoKlassMs.store(nowMs, std::memory_order_relaxed);
-        if (SilentCheckTextEquals(klass + 0x10, "CGKJLKPMGDJ") == SilentClassCheckResult::Match) {
+        if (SilentCheckTextEquals(klass + 0x10, "JNHPMNJDKEN") == SilentClassCheckResult::Match) {
             g_verifiedCGKJLKPMGDJKlass.store(klass, std::memory_order_relaxed);
             outNameVerified = true;
         }
@@ -5994,11 +5994,11 @@ static void EspEmitStatusLine(void) {
         const bool treatAsVehicle = enemyMounted || haveMountPos;
         (void)bodyCollapsed;
 
-        // 2) Mizze AvatarVisibility::IsVisible (UmaAvatarSimple + 0x101 == 1):
+        // 2) Mizze AvatarVisibility::IsVisible (UmaAvatarSimple + 0x109 == 1):
         //    Verifies the player's 3D character avatar actually exists and is active
         //    in the scene (eliminating unspawned pool dummies, dead corpses, and
         //    spectator clones). Knocked and vehicle-mounted players are also allowed.
-        const uint64_t avatarMgrOff = (uint64_t)(kPlayerAttributes ? kPlayerAttributes : 0x768) + 0x8ULL;
+        const uint64_t avatarMgrOff = (uint64_t)(kPlayerAttributes ? kPlayerAttributes : 0x7E8) + 0x8ULL;
         const bool avatarVis = AvatarVisibility::IsVisible(
             PawnObject,
             [](uint64_t a, void *p, size_t n) { return _read((long)a, p, (int)n); },

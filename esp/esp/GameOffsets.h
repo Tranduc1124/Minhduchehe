@@ -486,20 +486,20 @@ uintptr_t GameTargetModuleBase(void);
 // So we feed the game the input it samples instead of forging the evidence.
 // Verified against UserControlHandler / UserControlAxisData in dump.cs.
 // ---------------------------------------------------------------------------
-#define kUCHandlerAxisData            0x68   // UserControlAxisData[] m_AxisData
-#define kUCHandlerCurrentTouchData    0x80   // UserControlTouchData
-#define kUCHandlerLastRawDataCache    0x70   // float[] m_LastRawDataCache
-#define kUCHandlerIsUserControlChange 0x78   // bool m_IsUserControlChanged
+#define kUCHandlerAxisData            0x70   // UserControlAxisData[] m_AxisData (1.135.1)
+#define kUCHandlerCurrentTouchData    0x88   // UserControlTouchData (1.135.1)
+#define kUCHandlerLastRawDataCache    0x78   // float[] m_LastRawDataCache (1.135.1)
+#define kUCHandlerIsUserControlChange 0x80   // bool m_IsUserControlChanged (1.135.1)
 
 // UserControlAxisData (class instance)
 #define kAxisDirection                0x10   // Vector3
 #define kAxisDeltaPos                 0x1C   // Vector3
 #define kAxisLastDirection            0x28   // Vector3
-#define kAxisCurrentDeltaValue        0x54   // Vector3
-#define kAxisStartScreenPos           0x60   // Vector3
-#define kAxisCurrentScreenPos         0x6C   // Vector3  <-- what the game samples
-#define kAxisActuallyMovedDistance    0x88   // float
-#define kAxisType                     0x98   // EAxisDataType (int): Right == 1
+#define kAxisCurrentDeltaValue        0x5C   // Vector3 (1.135.1)
+#define kAxisStartScreenPos           0x68   // Vector3 (1.135.1)
+#define kAxisCurrentScreenPos         0x74   // Vector3  <-- what the game samples (1.135.1)
+#define kAxisActuallyMovedDistance    0x90   // float (1.135.1)
+#define kAxisType                     0xA0   // EAxisDataType (int): Right == 1 (1.135.1)
 
 // UserControlTouchData (class instance)
 #define kTouchCurrentScreenPos        0x30   // Vector3
@@ -507,6 +507,6 @@ uintptr_t GameTargetModuleBase(void);
 #define kTouchCachedScreenPos         0x40   // Vector3
 
 // GameVarDef statics used by the evidence pipeline
-#define kGvdAimSampleEnabled          0x458D // bool  EnableAimInputSample
-#define kGvdAimSampleCount            0x4590 // int   AimInputSampleCount
-#define kGvdAimSampleIntervalTick     0x4594 // int   AimInputSampleIntervalTick
+#define kGvdAimSampleEnabled          0x48B5 // bool  EnableAimInputSample (1.135.1)
+#define kGvdAimSampleCount            0x48B8 // int   AimInputSampleCount (1.135.1)
+#define kGvdAimSampleIntervalTick     0x48BC // int   AimInputSampleIntervalTick (1.135.1)
