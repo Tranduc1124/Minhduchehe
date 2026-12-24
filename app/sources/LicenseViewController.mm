@@ -1,5 +1,7 @@
 #import "LicenseViewController.h"
 #import "MDLicenseManager.h"
+#import "MDBrand.h"
+#import "MDShield.h"
 #import "MDTheme.h"
 #import "MDUI.h"
 
@@ -61,7 +63,7 @@
     [iconWrap addSubview:iconImg];
 
     UILabel *titleLbl = [[UILabel alloc] init];
-    titleLbl.text = @"Kích hoạt MINDO X VANHDZ";
+    titleLbl.text = MDBrandActivationTitle();
     titleLbl.font = MDThemeFont(24.0f, UIFontWeightBold);
     titleLbl.textColor = MDThemeText();
     titleLbl.textAlignment = NSTextAlignmentCenter;
@@ -157,7 +159,7 @@
     [keyCard addSubview:fieldBox];
 
     _keyField = [[UITextField alloc] init];
-    _keyField.placeholder = @"MINDO-XXXX-XXXX-XXXX";
+    _keyField.placeholder = MDBrandKeyPlaceholder();
     _keyField.font = MDUIMonoFont(15.0f, UIFontWeightMedium);
     _keyField.textColor = MDThemeText();
     _keyField.autocapitalizationType = UITextAutocapitalizationTypeAllCharacters;
@@ -194,13 +196,16 @@
     _spinner.translatesAutoresizingMaskIntoConstraints = NO;
     [_activateBtn addSubview:_spinner];
 
-    UIButton *contactBtn = [UIButton buttonWithType:UIButtonTypeSystem];
-    [contactBtn setTitle:@"Liên hệ Admin / Mua Key (@BoLaMinhDuc)" forState:UIControlStateNormal];
-    contactBtn.titleLabel.font = MDThemeFont(14.0f, UIFontWeightMedium);
-    [contactBtn setTitleColor:MDThemeBlue() forState:UIControlStateNormal];
-    [contactBtn addTarget:self action:@selector(contactTapped) forControlEvents:UIControlEventTouchUpInside];
-    contactBtn.translatesAutoresizingMaskIntoConstraints = NO;
-    [content addSubview:contactBtn];
+    UIButton *contactBtn = nil;
+    if (MDBrandShowContact()) {
+        contactBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+        [contactBtn setTitle:MDBrandContactTitle() forState:UIControlStateNormal];
+        contactBtn.titleLabel.font = MDThemeFont(14.0f, UIFontWeightMedium);
+        [contactBtn setTitleColor:MDThemeBlue() forState:UIControlStateNormal];
+        [contactBtn addTarget:self action:@selector(contactTapped) forControlEvents:UIControlEventTouchUpInside];
+        contactBtn.translatesAutoresizingMaskIntoConstraints = NO;
+        [content addSubview:contactBtn];
+    }
 
     [NSLayoutConstraint activateConstraints:@[
         [iconWrap.topAnchor constraintEqualToAnchor:content.topAnchor constant:36.0f],
@@ -279,11 +284,19 @@
 
         [_spinner.trailingAnchor constraintEqualToAnchor:_activateBtn.trailingAnchor constant:-16.0f],
         [_spinner.centerYAnchor constraintEqualToAnchor:_activateBtn.centerYAnchor],
-
-        [contactBtn.topAnchor constraintEqualToAnchor:keyCard.bottomAnchor constant:18.0f],
-        [contactBtn.centerXAnchor constraintEqualToAnchor:content.centerXAnchor],
-        [contactBtn.bottomAnchor constraintEqualToAnchor:content.bottomAnchor constant:-32.0f],
     ]];
+
+    if (contactBtn) {
+        [NSLayoutConstraint activateConstraints:@[
+            [contactBtn.topAnchor constraintEqualToAnchor:keyCard.bottomAnchor constant:18.0f],
+            [contactBtn.centerXAnchor constraintEqualToAnchor:content.centerXAnchor],
+            [contactBtn.bottomAnchor constraintEqualToAnchor:content.bottomAnchor constant:-32.0f],
+        ]];
+    } else {
+        [NSLayoutConstraint activateConstraints:@[
+            [keyCard.bottomAnchor constraintEqualToAnchor:content.bottomAnchor constant:-32.0f],
+        ]];
+    }
 
     UITapGestureRecognizer *tap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(dismissKeyboard)];
     tap.cancelsTouchesInView = NO;
@@ -395,13 +408,15 @@
 }
 
 - (void)contactTapped {
-    NSString *handle = @"BoLaMinhDuc";
-    NSURL *appURL = [NSURL URLWithString:[NSString stringWithFormat:@"tg://resolve?domain=%@", handle]];
+    if (!MDBrandShowContact()) return;
+    NSString *handle = MDBrandContactHandle();
+    if (handle.length == 0) return;
+    NSURL *appURL = [NSURL URLWithString:[NSString stringWithFormat:@"%@%@", MD_OBF_STR("tg://resolve?domain="), handle]];
     if (appURL && [[UIApplication sharedApplication] canOpenURL:appURL]) {
         [[UIApplication sharedApplication] openURL:appURL options:@{} completionHandler:nil];
         return;
     }
-    NSURL *webURL = [NSURL URLWithString:[NSString stringWithFormat:@"https://t.me/%@", handle]];
+    NSURL *webURL = [NSURL URLWithString:[NSString stringWithFormat:@"%@%@", MD_OBF_STR("https://t.me/"), handle]];
     if (!webURL) return;
     if (@available(iOS 15.0, *)) {
         [self presentViewController:[[SFSafariViewController alloc] initWithURL:webURL] animated:YES completion:nil];

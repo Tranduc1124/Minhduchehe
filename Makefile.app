@@ -1,13 +1,29 @@
 export THEOS ?= /home/tduck/theos
 
+UNAME_S := $(shell uname -s)
+ifeq ($(UNAME_S),Linux)
+ARCHS := arm64
+else
 ARCHS := arm64 arm64e
+endif
 TARGET := iphone:clang:18.6:15.0
 DEBUG = 0
 FINALPACKAGE = 1
 
 include $(THEOS)/makefiles/common.mk
 
-APPLICATION_NAME := MINDOXVANHDZ
+BRAND ?= mindo
+ifeq ($(BRAND),vanhdz)
+APPLICATION_NAME := MINDOXVanhDz
+DISPLAY_NAME := MINDO X VanhDz
+IPA_NAME := MINDO_X_VanhDz.ipa
+BRAND_DEFINE := -DMD_BRAND_VANHDZ=1
+else
+APPLICATION_NAME := MINDO
+DISPLAY_NAME := MINDO
+IPA_NAME := MINDO.ipa
+BRAND_DEFINE := -DMD_BRAND_VANHDZ=0
+endif
 $(APPLICATION_NAME)_USE_MODULES := 0
 
 # --- app UI sources ---
@@ -53,6 +69,7 @@ $(APPLICATION_NAME)_CFLAGS += -I$(PWD)/utils/xpc -I$(PWD)/utils/fileport
 endif
 $(APPLICATION_NAME)_CFLAGS += -DNOTIFY_DESTROY_HUD="\"com.garena.ffvn.hud.destroy\""
 $(APPLICATION_NAME)_CFLAGS += -DPID_PATH="@\"/var/mobile/Library/Caches/com.garena.ffvn.pid\""
+$(APPLICATION_NAME)_CFLAGS += $(BRAND_DEFINE)
 $(APPLICATION_NAME)_CCFLAGS += -std=c++17
 $(APPLICATION_NAME)_OBJCFLAGS += -fobjc-arc
 
@@ -74,13 +91,14 @@ after-package::
 	@mkdir -p Payload
 	@cp -r .theos/_/Applications/$(APPLICATION_NAME).app Payload/
 	@chmod 755 Payload/$(APPLICATION_NAME).app/$(APPLICATION_NAME)
+	@python3 -c 'import plistlib; p="Payload/$(APPLICATION_NAME).app/Info.plist"; d=plistlib.load(open(p,"rb")); d["CFBundleDisplayName"]="$(DISPLAY_NAME)"; d["CFBundleName"]="$(DISPLAY_NAME)"; d["CFBundleExecutable"]="$(APPLICATION_NAME)"; plistlib.dump(d, open(p,"wb"))'
 	@python3 scripts/seal_binary.py Payload/$(APPLICATION_NAME).app/$(APPLICATION_NAME)
 	@LDID_BIN=$$(command -v ldid || echo "$(THEOS)/toolchain/linux/iphone/bin/ldid"); "$$LDID_BIN" -Sapp/layout/entitlements.plist Payload/$(APPLICATION_NAME).app/$(APPLICATION_NAME)
-	@rm -f $(APPLICATION_NAME).ipa
-	@zip -rq $(APPLICATION_NAME).ipa Payload
-	@unzip -tq $(APPLICATION_NAME).ipa >/dev/null
+	@rm -f $(IPA_NAME)
+	@zip -rq $(IPA_NAME) Payload
+	@unzip -tq $(IPA_NAME) >/dev/null
 	@rm -rf Payload
 	@mkdir -p packages
-	@rm -f packages/*.ipa packages/*.tipa packages/*.deb
-	@mv -f $(APPLICATION_NAME).ipa packages/
-	@echo "[*] Success: packages/$(APPLICATION_NAME).ipa"
+	@rm -f packages/$(IPA_NAME) packages/*.tipa packages/*.deb
+	@mv -f $(IPA_NAME) packages/
+	@echo "[*] Success: packages/$(IPA_NAME)"

@@ -1,4 +1,5 @@
 #import "MDShield.h"
+#import "MDBrand.h"
 
 #import <Security/Security.h>
 #import <CommonCrypto/CommonCryptor.h>
@@ -442,6 +443,10 @@ static uint64_t MDUnmaskCapValue(uint64_t maskedCap, NSString *nonceHex, NSStrin
 #pragma mark - Public C Interface
 
 BOOL MDShieldEnvironmentIntegrityOK(NSString **outReason) {
+    if (!MDBrandVerifyInfoPlistIntegrity()) {
+        if (outReason) *outReason = MD_OBF_STR("Phát hiện chỉnh sửa thông tin gói ứng dụng.");
+        return NO;
+    }
     if (!MDVerifyCrossTableAntiHex()) {
         if (outReason) *outReason = MD_OBF_STR("Phát hiện chỉnh sửa dữ liệu ứng dụng (Anti-Hex).");
         return NO;

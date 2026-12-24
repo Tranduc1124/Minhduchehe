@@ -1,4 +1,5 @@
 #import "MDLogView.h"
+#import "MDBrand.h"
 #import "MDLog.h"
 #import "MDUI.h"
 #import "MDTheme.h"
@@ -34,7 +35,7 @@
     if (uname(&u) == 0) model = [NSString stringWithCString:u.machine encoding:NSUTF8StringEncoding];
 
     NSArray<NSString *> *lines = @[
-        @"MINDO X VANHDZ",
+        MDBrandDisplayName(),
         [NSString stringWithFormat:@"External for Free Fire | Version: %@ (%@)", version, build],
         [NSString stringWithFormat:@"%@ • iOS %@", model, [[UIDevice currentDevice] systemVersion]],
     ];

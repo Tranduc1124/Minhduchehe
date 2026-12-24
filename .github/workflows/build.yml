@@ -1,4 +1,4 @@
-name: Build MINDO X VANHDZ
+name: Build MINDO & MINDO X VanhDz
 
 on:
   push:
@@ -35,37 +35,38 @@ jobs:
       - name: Install ldid
         run: brew install ldid
 
-      - name: Build
+      - name: Build Both Brands (MINDO & MINDO X VanhDz)
         run: |
           cd "$GITHUB_WORKSPACE"
-          make -f Makefile.app clean || true
-          make -f Makefile.app package FINALPACKAGE=1 2>&1 | tail -80
+          rm -rf packages
+          make -f Makefile.app BRAND=mindo clean || true
+          make -f Makefile.app BRAND=mindo package FINALPACKAGE=1 2>&1 | tail -60
+          make -f Makefile.app BRAND=vanhdz clean || true
+          make -f Makefile.app BRAND=vanhdz package FINALPACKAGE=1 2>&1 | tail -60
           echo "=== packages ==="
           ls -la packages/ || true
-          echo "=== find ipa ==="
-          find . -name "*.ipa" -o -name "*.tipa" 2>/dev/null | head -10
 
-      - name: Upload IPA (direct .ipa file, no zip)
+      - name: Upload MINDO.ipa
         if: success()
         uses: actions/upload-artifact@v4
         with:
-          name: MINDOXVANHDZ.ipa
-          path: |
-            packages/*.ipa
-            packages/*.tipa
-          if-no-files-found: warn
+          name: MINDO.ipa
+          path: packages/MINDO.ipa
+          if-no-files-found: error
 
-      - name: Attach to latest release (direct .ipa download)
+      - name: Upload MINDO_X_VanhDz.ipa
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: MINDO_X_VanhDz.ipa
+          path: packages/MINDO_X_VanhDz.ipa
+          if-no-files-found: error
+
+      - name: Attach both IPAs to latest release
         if: success()
         run: |
           TAG="latest-build"
-          # Theos may name the package .ipa or .tipa depending on config
-          IPA_FILE=$(find . -maxdepth 2 \( -name "*.ipa" -o -name "*.tipa" \) | head -1)
-          if [ -z "$IPA_FILE" ]; then
-            echo "No IPA/TIPA produced"; ls -la packages/ || true; exit 1
-          fi
-          echo "Attaching $IPA_FILE"
-          gh release upload "$TAG" "$IPA_FILE" --clobber --repo "$GITHUB_REPOSITORY" 2>/dev/null || \
-          gh release create "$TAG" "$IPA_FILE" --title "MINDO X VANHDZ latest build" --notes "Auto build $(date -u +%Y-%m-%d_%H:%M) UTC — commit ${GITHUB_SHA::7}" --repo "$GITHUB_REPOSITORY"
+          gh release upload "$TAG" packages/MINDO.ipa packages/MINDO_X_VanhDz.ipa --clobber --repo "$GITHUB_REPOSITORY" 2>/dev/null || \
+          gh release create "$TAG" packages/MINDO.ipa packages/MINDO_X_VanhDz.ipa --title "MINDO & MINDO X VanhDz latest build" --notes "Auto build $(date -u +%Y-%m-%d_%H:%M) UTC — commit ${GITHUB_SHA::7}" --repo "$GITHUB_REPOSITORY"
         env:
           GH_TOKEN: ${{ github.token }}

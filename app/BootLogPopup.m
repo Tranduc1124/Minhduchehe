@@ -3,6 +3,7 @@
 //  Dark card, green monospace text, drag-to-dismiss not needed (auto).
 //
 #import "BootLogPopup.h"
+#import "sources/MDBrand.h"
 
 @implementation BootLogPopup {
     UITextView *_tv;
@@ -47,7 +48,7 @@
         self.backgroundColor = [UIColor colorWithRed:0.02 green:0.03 blue:0.02 alpha:0.97];
 
         UILabel *title = [[UILabel alloc] initWithFrame:CGRectMake(14, 10, 200, 18)];
-        title.text = @"MINDO X VANHDZ";
+        title.text = MDBrandDisplayName();
         title.font = [UIFont monospacedSystemFontOfSize:12 weight:UIFontWeightBold];
         title.textColor = [UIColor whiteColor];
         [self addSubview:title];

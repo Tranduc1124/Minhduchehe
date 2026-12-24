@@ -5,6 +5,7 @@
 #import "../DSMemory.h"
 #import "../../app/KernelBoot.h" // kernelBootLog (diag output to Home log card)
 #import "../../app/sources/MDShield.h"
+#import "../../app/sources/MDBrand.h"
 #import "../../remote/SpringBoardOverlay.h" // SBRemotePushESPFrame (extern "C")
 
 #import "GameLogic.h" 
@@ -3801,13 +3802,13 @@ void ESPSyncFromPrefs(void) {
 
    s_setNameEnabledGlobal = ESPPrefsBool(@"SetName", NO);
 
-    NSString *customDefault = @"MINDO X VANHDZ";
+    NSString *customDefault = MDBrandDisplayName();
     NSString *newName = AppSettingsObjectForKey(@"CustomName");
-    // Migrate old default names to new brand.
+    // Migrate old default names to active brand.
     if (![newName isKindOfClass:[NSString class]] || ((NSString *)newName).length == 0 ||
-        [newName containsString:@"thanhhoa"] || [newName containsString:@"Thanhhoa"] ||
-        [newName containsString:@"Ng_thanhhoa"] || [newName containsString:@"ng_thanhhoa"] ||
-        [newName isEqualToString:@"@Bolaminhduc"]) {
+        [newName containsString:MD_OBF_STR("thanhhoa")] || [newName containsString:MD_OBF_STR("Thanhhoa")] ||
+        [newName isEqualToString:MD_OBF_STR("@Bolaminhduc")] ||
+        [newName isEqualToString:MD_OBF_STR("MINDO X VANHDZ")]) {
         newName = customDefault;
         AppSettingsSetObject(@"CustomName", customDefault);
     }

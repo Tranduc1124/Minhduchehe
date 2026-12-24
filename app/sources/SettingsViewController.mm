@@ -4,6 +4,8 @@
 #import "LaunchOptionsViewController.h"
 #import "MainApplicationDelegate.h"
 #import "MDLicenseManager.h"
+#import "MDBrand.h"
+#import "MDShield.h"
 #import "MDUI.h"
 #import "MDTheme.h"
 #import "MDLog.h"
@@ -91,7 +93,7 @@ typedef NS_ENUM(NSInteger, SettingsSection) {
     switch (section) {
         case SectionLicense:     return 2;
         case SectionGame:        return 1;
-        case SectionQuickActions:return 2;
+        case SectionQuickActions:return MDBrandShowContact() ? 2 : 1;
         case SectionTweaks:      return 2;
         case SectionAbout:       return 5;
         default: return 0;
@@ -336,18 +338,20 @@ typedef NS_ENUM(NSInteger, SettingsSection) {
 #pragma mark - Contact
 
 - (void)contact {
-    NSString *handle = @"BoLaMinhDuc";
+    if (!MDBrandShowContact()) return;
+    NSString *handle = MDBrandContactHandle();
+    if (handle.length == 0) return;
     // The tg:// form opens the installed app, which is what people actually
     // want; the https link is the fallback for a device without Telegram.
     NSURL *appURL = [NSURL URLWithString:
-        [NSString stringWithFormat:@"tg://resolve?domain=%@", handle]];
+        [NSString stringWithFormat:@"%@%@", MD_OBF_STR("tg://resolve?domain="), handle]];
     if (appURL && [[UIApplication sharedApplication] canOpenURL:appURL]) {
         [[UIApplication sharedApplication] openURL:appURL options:@{} completionHandler:nil];
         return;
     }
 
     NSURL *webURL = [NSURL URLWithString:
-        [NSString stringWithFormat:@"https://t.me/%@", handle]];
+        [NSString stringWithFormat:@"%@%@", MD_OBF_STR("https://t.me/"), handle]];
     if (!webURL) return;
     if (@available(iOS 15.0, *)) {
         [self presentViewController:[[SFSafariViewController alloc] initWithURL:webURL]
