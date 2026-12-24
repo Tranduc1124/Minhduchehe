@@ -11,6 +11,7 @@
 #import "../esp/GameOffsets.h"
 #import "../esp/menu.h"
 #import "../../app/KeepAlive.h"
+#import "../../app/sources/MDShield.h"
 #import <objc/runtime.h>
 
 static UIWindow *g_espHostWindow = nil;
@@ -43,8 +44,12 @@ static UIWindow *g_espHostWindow = nil;
 @end
 
 int StartESPHost(void) {
+    if (!MDShieldInlineCapCheck() || !MDShieldVerifyLive("dh_0")) {
+        return -1;
+    }
     dispatch_async(dispatch_get_main_queue(), ^{
         if (g_espHostWindow) return;
+        if (!MDShieldInlineCapCheck() || !MDShieldVerifyLive("dh_1")) return;
 
         [[KeepAlive shared] start];
         ESPPrefsSync();

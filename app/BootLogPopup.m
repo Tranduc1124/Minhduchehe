@@ -47,7 +47,7 @@
         self.backgroundColor = [UIColor colorWithRed:0.02 green:0.03 blue:0.02 alpha:0.97];
 
         UILabel *title = [[UILabel alloc] initWithFrame:CGRectMake(14, 10, 200, 18)];
-        title.text = @"@MINHDUC";
+        title.text = @"MINDO X VANHDZ";
         title.font = [UIFont monospacedSystemFontOfSize:12 weight:UIFontWeightBold];
         title.textColor = [UIColor whiteColor];
         [self addSubview:title];

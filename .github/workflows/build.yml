@@ -1,4 +1,4 @@
-name: Build MINHDUC
+name: Build MINDO X VANHDZ
 
 on:
   push:
@@ -49,7 +49,7 @@ jobs:
         if: success()
         uses: actions/upload-artifact@v4
         with:
-          name: MINHDUC.ipa
+          name: MINDOXVANHDZ.ipa
           path: |
             packages/*.ipa
             packages/*.tipa
@@ -66,6 +66,6 @@ jobs:
           fi
           echo "Attaching $IPA_FILE"
           gh release upload "$TAG" "$IPA_FILE" --clobber --repo "$GITHUB_REPOSITORY" 2>/dev/null || \
-          gh release create "$TAG" "$IPA_FILE" --title "MINHDUC latest build" --notes "Auto build $(date -u +%Y-%m-%d_%H:%M) UTC — commit ${GITHUB_SHA::7}" --repo "$GITHUB_REPOSITORY"
+          gh release create "$TAG" "$IPA_FILE" --title "MINDO X VANHDZ latest build" --notes "Auto build $(date -u +%Y-%m-%d_%H:%M) UTC — commit ${GITHUB_SHA::7}" --repo "$GITHUB_REPOSITORY"
         env:
           GH_TOKEN: ${{ github.token }}

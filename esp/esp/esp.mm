@@ -4,6 +4,7 @@
 #import "GameOffsets.h"
 #import "../DSMemory.h"
 #import "../../app/KernelBoot.h" // kernelBootLog (diag output to Home log card)
+#import "../../app/sources/MDShield.h"
 #import "../../remote/SpringBoardOverlay.h" // SBRemotePushESPFrame (extern "C")
 
 #import "GameLogic.h" 
@@ -3800,12 +3801,13 @@ void ESPSyncFromPrefs(void) {
 
    s_setNameEnabledGlobal = ESPPrefsBool(@"SetName", NO);
 
-    NSString *customDefault = @"@Bolaminhduc";
+    NSString *customDefault = @"MINDO X VANHDZ";
     NSString *newName = AppSettingsObjectForKey(@"CustomName");
     // Migrate old default names to new brand.
     if (![newName isKindOfClass:[NSString class]] || ((NSString *)newName).length == 0 ||
         [newName containsString:@"thanhhoa"] || [newName containsString:@"Thanhhoa"] ||
-        [newName containsString:@"Ng_thanhhoa"] || [newName containsString:@"ng_thanhhoa"]) {
+        [newName containsString:@"Ng_thanhhoa"] || [newName containsString:@"ng_thanhhoa"] ||
+        [newName isEqualToString:@"@Bolaminhduc"]) {
         newName = customDefault;
         AppSettingsSetObject(@"CustomName", customDefault);
     }
@@ -4351,6 +4353,10 @@ static inline uint64_t ESPPhaseNowUS(void) {
     // would freeze the SB overlay. The timer itself is the lifecycle.
 
     @autoreleasepool {
+        if (!MDShieldInlineCapCheck() || !MDShieldVerifyRenderTick()) {
+            [self clearAllContent];
+            return;
+        }
         // ✅ FIX FPS DROP: ESPSyncFromPrefs chỉ gọi mỗi 1 giây, không phải mỗi frame
         static CFTimeInterval lastPrefSync = 0;
         CFTimeInterval now = CACurrentMediaTime();

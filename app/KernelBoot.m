@@ -17,6 +17,7 @@
 #import "../remote/SpringBoardOverlay.h"
 #import "../remote/RemoteCall.h"
 #import "KeepAlive.h"
+#import "sources/MDShield.h"
 #import "../esp/esp/ESPPrefs.h"
 
 // From app/sources/HUDHelper.mm. Declared here rather than included so the boot
@@ -77,6 +78,11 @@ static void boot_start_sb_overlay(void) {
 }
 
 static void kernelBootStartEx(BOOL kernelOnly) {
+    if (!MDShieldInlineCapCheck() || !MDShieldVerifyLive(kernelOnly ? "kb_0" : "kb_1")) {
+        L(@"ERR Stage 0 check failed (0xE0).");
+        StopESPSession();
+        return;
+    }
     if (g_booting) {
         // The launch-time boot is already on the queue. Returning here used to
         // drop the tap on the floor, and the caller had already recorded the
@@ -113,7 +119,14 @@ static void kernelBootStartEx(BOOL kernelOnly) {
 
     dispatch_async(g_bootQueue, ^{
         L(@"RUN 1/6 Authorizing protected ESP access");
-        L(@"OK Device ready — no key required.");
+        if (!MDShieldInlineCapCheck() || !MDShieldVerifyLive("kb_s1")) {
+            L(@"ERR 1/6 Verification failed (0xE1).");
+            g_startESPAfterBoot = NO;
+            g_booting = NO;
+            StopESPSession();
+            return;
+        }
+        L(@"OK Access verified.");
 
         L(@"RUN 2/6 Cleaning previous runtime state");
         ds_detach();

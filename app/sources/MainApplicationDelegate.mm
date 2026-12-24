@@ -3,6 +3,9 @@
 #import "GameViewController.h"
 #import "LogViewController.h"
 #import "SettingsViewController.h"
+#import "LicenseViewController.h"
+#import "MDLicenseManager.h"
+#import "MDDeviceUUID.h"
 #import "MDTheme.h"
 #import "MDUI.h"
 #import "MDLog.h"
@@ -34,6 +37,7 @@ static void MDResetAccentPrefs(void) {
 
 @implementation MainApplicationDelegate {
     UITabBarController *_tabController;
+    BOOL _didRunAutoBoot;
 }
 
 - (void)themeDidChange {
@@ -115,17 +119,78 @@ static void MDResetAccentPrefs(void) {
                                                  name:MDThemeDidChangeNotification
                                                object:nil];
 
-    _tabController = [self buildMainTabController];
-    MDThemeApplyToTabBar(_tabController.tabBar);
-    self.window.rootViewController = _tabController;
+    BOOL hasSavedKey = (MDLoadPersistedLicenseKey().length > 0);
+    [self showLicenseScreenWithReason:nil autoVerify:hasSavedKey];
     [self.window makeKeyAndVisible];
 
-    if (ESPPrefsBool(@"AutoBootOnLaunch", NO)) {
+    return YES;
+}
+
+- (void)showMainTabsAnimated:(BOOL)animated {
+    if (![[MDLicenseManager shared] isAuthorized]) return;
+
+    if (!_tabController) {
+        _tabController = [self buildMainTabController];
+    }
+    MDThemeApplyToTabBar(_tabController.tabBar);
+
+    void (^swap)(void) = ^{
+        self.window.rootViewController = self->_tabController;
+    };
+    if (animated && self.window.rootViewController != self->_tabController) {
+        [UIView transitionWithView:self.window
+                          duration:0.25
+                           options:UIViewAnimationOptionTransitionCrossDissolve
+                        animations:swap
+                        completion:nil];
+    } else {
+        swap();
+    }
+
+    __weak __typeof(self) weakSelf = self;
+    [[MDLicenseManager shared] startPeriodicCheckWithRevokedHandler:^(NSString *reason) {
+        __strong __typeof(weakSelf) self = weakSelf;
+        if (!self) return;
+        StopESPSession();
+        [MDLog appendLine:[NSString stringWithFormat:@"ERR License revoked: %@", reason]];
+        [self showLicenseScreenWithReason:reason autoVerify:NO];
+    }];
+
+    if (!_didRunAutoBoot && ESPPrefsBool(@"AutoBootOnLaunch", NO)) {
+        _didRunAutoBoot = YES;
         [MDLog appendLine:@"RUN Preparing the exploit at launch."];
         kernelBootStartKernelOnly();
     }
+}
 
-    return YES;
+- (void)showLicenseScreenWithReason:(NSString *)reason autoVerify:(BOOL)autoVerify {
+    [[MDLicenseManager shared] stopPeriodicCheck];
+
+    LicenseViewController *licVC = [[LicenseViewController alloc] init];
+    licVC.autoCheckingSavedKey = autoVerify;
+    if (reason.length > 0) {
+        licVC.initialStatusMessage = reason;
+        licVC.initialStatusIsError = YES;
+    }
+
+    __weak __typeof(self) weakSelf = self;
+    licVC.onAuthorized = ^{
+        __strong __typeof(weakSelf) self = weakSelf;
+        if (!self) return;
+        [self showMainTabsAnimated:YES];
+    };
+
+    if (self.window.rootViewController && self.window.rootViewController != licVC) {
+        [UIView transitionWithView:self.window
+                          duration:0.25
+                           options:UIViewAnimationOptionTransitionCrossDissolve
+                        animations:^{
+            self.window.rootViewController = licVC;
+        }
+                        completion:nil];
+    } else {
+        self.window.rootViewController = licVC;
+    }
 }
 
 - (BOOL)application:(UIApplication *)app openURL:(NSURL *)url options:(NSDictionary<UIApplicationOpenURLOptionsKey,id> *)options {
@@ -142,6 +207,17 @@ static void MDResetAccentPrefs(void) {
         ESPPrefsSync();
         MDThemeLoadFromPrefs();
         if (self->_tabController) MDThemeApplyToTabBar(self->_tabController.tabBar);
+        if ([[MDLicenseManager shared] isAuthorized]) {
+            NSString *saved = [MDLicenseManager shared].currentKey;
+            if (saved.length > 0) {
+                [[MDLicenseManager shared] verifySavedKeyWithCompletion:^(BOOL ok, NSString *code, NSString *message) {
+                    if (!ok && ![code isEqualToString:@"NETWORK_ERROR"]) {
+                        StopESPSession();
+                        [self showLicenseScreenWithReason:message autoVerify:NO];
+                    }
+                }];
+            }
+        }
     });
 }
 

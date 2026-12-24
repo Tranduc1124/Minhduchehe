@@ -2,6 +2,8 @@
 #import "GamePickerViewController.h"
 #import "ESPAimViewController.h"
 #import "LaunchOptionsViewController.h"
+#import "MainApplicationDelegate.h"
+#import "MDLicenseManager.h"
 #import "MDUI.h"
 #import "MDTheme.h"
 #import "MDLog.h"
@@ -28,7 +30,8 @@ static BOOL MDCurrentDeviceIsSupported(void) {
 }
 
 typedef NS_ENUM(NSInteger, SettingsSection) {
-    SectionGame = 0,
+    SectionLicense = 0,
+    SectionGame,
     SectionQuickActions,
     SectionTweaks,
     SectionAbout,
@@ -86,6 +89,7 @@ typedef NS_ENUM(NSInteger, SettingsSection) {
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
     switch (section) {
+        case SectionLicense:     return 2;
         case SectionGame:        return 1;
         case SectionQuickActions:return 2;
         case SectionTweaks:      return 2;
@@ -96,6 +100,7 @@ typedef NS_ENUM(NSInteger, SettingsSection) {
 
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
     switch (section) {
+        case SectionLicense:     return @"LICENSE & DEVICE";
         case SectionGame:        return @"GAME";
         case SectionQuickActions:return @"QUICK ACTIONS";
         case SectionTweaks:      return @"TWEAKS";
@@ -111,6 +116,30 @@ typedef NS_ENUM(NSInteger, SettingsSection) {
     NSInteger row = indexPath.row;
 
     switch (indexPath.section) {
+        case SectionLicense: {
+            MDLicenseManager *lic = [MDLicenseManager shared];
+            if (row == 0) {
+                [cell applyIconNamed:@"key.fill" color:MDThemeAccent()];
+                [cell applyTitle:@"License Key"
+                         subtitle:[NSString stringWithFormat:@"%@ · Chạm để đổi Key", [lic remainingDisplayString]]
+                            value:[lic maskedCurrentKey]
+                     showsChevron:YES
+                         tappable:YES];
+            } else {
+                NSString *uuid = lic.deviceUUID ?: @"";
+                NSString *shortUuid = (uuid.length > 14)
+                    ? [NSString stringWithFormat:@"%@...%@", [uuid substringToIndex:8], [uuid substringFromIndex:uuid.length - 4]]
+                    : uuid;
+                [cell applyIconNamed:@"cpu" color:MDThemePurple()];
+                [cell applyTitle:@"Device UUID"
+                         subtitle:@"Gắn chặt theo máy · Chạm để copy"
+                            value:shortUuid
+                     showsChevron:NO
+                         tappable:YES];
+            }
+            break;
+        }
+
         case SectionGame:
             [cell applyIconNamed:@"gamecontroller.fill" color:MDThemeAccent()];
             [cell applyTitle:@"Select Game"
@@ -205,6 +234,19 @@ typedef NS_ENUM(NSInteger, SettingsSection) {
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
     switch (indexPath.section) {
+        case SectionLicense:
+            if (indexPath.row == 0) {
+                [self confirmSwitchKey];
+            } else {
+                NSString *uuid = [MDLicenseManager shared].deviceUUID ?: @"";
+                [UIPasteboard generalPasteboard].string = uuid;
+                UIAlertController *a = [UIAlertController alertControllerWithTitle:@"Đã copy UUID"
+                                                                           message:uuid
+                                                                    preferredStyle:UIAlertControllerStyleAlert];
+                [a addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
+                [self presentViewController:a animated:YES completion:nil];
+            }
+            break;
         case SectionGame:
             [self push:[[GamePickerViewController alloc] init]];
             break;
@@ -229,6 +271,25 @@ typedef NS_ENUM(NSInteger, SettingsSection) {
 
 - (void)push:(UIViewController *)vc {
     [self.navigationController pushViewController:vc animated:YES];
+}
+
+- (void)confirmSwitchKey {
+    UIAlertController *alert =
+        [UIAlertController alertControllerWithTitle:@"Đổi License Key?"
+                                            message:@"Thoát về màn hình nhập Key mới (UUID thiết bị vẫn giữ nguyên)."
+                                     preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Huỷ" style:UIAlertActionStyleCancel handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Đổi Key"
+                                              style:UIAlertActionStyleDestructive
+                                            handler:^(__unused UIAlertAction *action) {
+        StopESPSession();
+        [[MDLicenseManager shared] clearAuthorizationAndKeepSavedKey:NO];
+        id<UIApplicationDelegate> del = [UIApplication sharedApplication].delegate;
+        if ([del respondsToSelector:@selector(showLicenseScreenWithReason:autoVerify:)]) {
+            [(MainApplicationDelegate *)del showLicenseScreenWithReason:nil autoVerify:NO];
+        }
+    }]];
+    [self presentViewController:alert animated:YES completion:nil];
 }
 
 #pragma mark - Stop ESP

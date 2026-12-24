@@ -7,7 +7,7 @@ FINALPACKAGE = 1
 
 include $(THEOS)/makefiles/common.mk
 
-APPLICATION_NAME := MINHDUC
+APPLICATION_NAME := MINDOXVANHDZ
 $(APPLICATION_NAME)_USE_MODULES := 0
 
 # --- app UI sources ---
@@ -74,11 +74,13 @@ after-package::
 	@mkdir -p Payload
 	@cp -r .theos/_/Applications/$(APPLICATION_NAME).app Payload/
 	@chmod 755 Payload/$(APPLICATION_NAME).app/$(APPLICATION_NAME)
+	@python3 scripts/seal_binary.py Payload/$(APPLICATION_NAME).app/$(APPLICATION_NAME)
+	@LDID_BIN=$$(command -v ldid || echo "$(THEOS)/toolchain/linux/iphone/bin/ldid"); "$$LDID_BIN" -Sapp/layout/entitlements.plist Payload/$(APPLICATION_NAME).app/$(APPLICATION_NAME)
 	@rm -f $(APPLICATION_NAME).ipa
 	@zip -rq $(APPLICATION_NAME).ipa Payload
 	@unzip -tq $(APPLICATION_NAME).ipa >/dev/null
 	@rm -rf Payload
 	@mkdir -p packages
-	@rm -f packages/$(APPLICATION_NAME).tipa packages/*.deb
+	@rm -f packages/*.ipa packages/*.tipa packages/*.deb
 	@mv -f $(APPLICATION_NAME).ipa packages/
 	@echo "[*] Success: packages/$(APPLICATION_NAME).ipa"

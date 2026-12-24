@@ -561,7 +561,7 @@ typedef NS_ENUM(NSInteger, MenuTab) {
     [brandMark addSubview:bolt];
 
     _headerTitleLabel = [[UILabel alloc] initWithFrame:CGRectMake(56, 8, kPanelWidth - 150, 22)];
-    _headerTitleLabel.text = @(oxorany("MINHDUC-FF V2"));
+    _headerTitleLabel.text = @(oxorany("MINDO X VANHDZ"));
     _headerTitleLabel.font = MDFont(14, UIFontWeightHeavy);
     _headerTitleLabel.textColor = MDText();
     _headerTitleLabel.textAlignment = NSTextAlignmentLeft;
@@ -639,14 +639,14 @@ typedef NS_ENUM(NSInteger, MenuTab) {
     [prof addSubview:av];
 
     UILabel *pn = [[UILabel alloc] initWithFrame:CGRectMake(48, 10, kSideNavWidth - 72, 16)];
-    pn.text = @(oxorany("MinhDuc-FF"));
+    pn.text = @(oxorany("MINDO X VANHDZ"));
     pn.font = MDFont(11, UIFontWeightBold);
     pn.textColor = MDText();
     pn.adjustsFontSizeToFitWidth = YES;
     pn.minimumScaleFactor = 0.75f;
     [prof addSubview:pn];
     UILabel *pd = [[UILabel alloc] initWithFrame:CGRectMake(48, 28, kSideNavWidth - 72, 14)];
-    pd.text = @(oxorany("@Bolaminhduc"));
+    pd.text = @(oxorany("MINDO X VANHDZ"));
     pd.font = MDFont(9, UIFontWeightMedium);
     pd.textColor = MDMuted();
     pd.adjustsFontSizeToFitWidth = YES;
@@ -730,13 +730,13 @@ typedef NS_ENUM(NSInteger, MenuTab) {
     [_footerBar addSubview:footerSep];
 
     _footerLeftLabel = [[UILabel alloc] initWithFrame:CGRectMake(16, 0, 220, kFooterHeight)];
-    _footerLeftLabel.text = @(oxorany("BoLaMinhDuc • External"));
+    _footerLeftLabel.text = @(oxorany("MINDO X VANHDZ • External"));
     _footerLeftLabel.font = MDFont(10, UIFontWeightMedium);
     _footerLeftLabel.textColor = MDMuted();
     [_footerBar addSubview:_footerLeftLabel];
 
     _footerRightLabel = [[UILabel alloc] initWithFrame:CGRectMake(kPanelWidth - 220, 0, 204, kFooterHeight)];
-    _footerRightLabel.text = @(oxorany("dev: @Bolaminhduc"));
+    _footerRightLabel.text = @(oxorany("MINDO X VANHDZ"));
     _footerRightLabel.font = MDFont(10, UIFontWeightMedium);
     _footerRightLabel.textColor = MDMuted();
     _footerRightLabel.textAlignment = NSTextAlignmentRight;
@@ -1432,7 +1432,7 @@ typedef NS_ENUM(NSInteger, MenuTab) {
         aboutCard.layer.borderColor = MDLine().CGColor;
         [_contentContainer addSubview:aboutCard];
         UILabel *aboutLbl = [[UILabel alloc] initWithFrame:CGRectMake(14, 8, contentWidth - 48, 40)];
-        aboutLbl.text = @(oxorany("MinhDuc-FF External\ndev: @Bolaminhduc"));
+        aboutLbl.text = @(oxorany("MINDO X VANHDZ External"));
         aboutLbl.numberOfLines = 2;
         aboutLbl.font = MDFont(13, UIFontWeightMedium);
         aboutLbl.textColor = MDMuted();

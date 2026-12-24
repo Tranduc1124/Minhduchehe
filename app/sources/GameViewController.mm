@@ -1,5 +1,8 @@
 #import "GameViewController.h"
 #import "BootLogViewController.h"
+#import "MainApplicationDelegate.h"
+#import "MDLicenseManager.h"
+#import "MDShield.h"
 #import "MDLog.h"
 #import "KernelBoot.h"
 #import "MDUI.h"
@@ -274,6 +277,14 @@
         [self stopSession];
         return;
     }
+    if (!MDShieldInlineCapCheck() || !MDShieldVerifyLive("gvc_0") || ![[MDLicenseManager shared] isAuthorized]) {
+        [MDLog appendLine:@"ERR Session gate denied (0xE2)."];
+        id<UIApplicationDelegate> del = [UIApplication sharedApplication].delegate;
+        if ([del respondsToSelector:@selector(showLicenseScreenWithReason:autoVerify:)]) {
+            [(MainApplicationDelegate *)del showLicenseScreenWithReason:@"Vui lòng nhập Key hợp lệ để sử dụng." autoVerify:NO];
+        }
+        return;
+    }
     [self presentBootLogAndStart];
 }
 
@@ -326,6 +337,12 @@ static NSString *const kMDGameSessionKey = @"App_LocalHUDState";
 }
 
 - (void)startHUDForRequest:(NSInteger)requestSerial {
+    if (!MDShieldInlineCapCheck() || !MDShieldVerifyLive("gvc_1") || ![[MDLicenseManager shared] isAuthorized]) {
+        _pendingHUDEnableUntil = 0;
+        [MDLog appendLine:@"ERR Session gate denied (0xE3)."];
+        [self stopSession];
+        return;
+    }
     // How long the row stays on "Starting…". A full boot is the exploit, which
     // either works in a second or does not work at all. Starting from
     // kernel-ready is only the SpringBoard overlay, and boot_start_sb_overlay

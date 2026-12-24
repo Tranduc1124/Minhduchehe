@@ -34,7 +34,7 @@
     if (uname(&u) == 0) model = [NSString stringWithCString:u.machine encoding:NSUTF8StringEncoding];
 
     NSArray<NSString *> *lines = @[
-        @"@MINHDUC",
+        @"MINDO X VANHDZ",
         [NSString stringWithFormat:@"External for Free Fire | Version: %@ (%@)", version, build],
         [NSString stringWithFormat:@"%@ • iOS %@", model, [[UIDevice currentDevice] systemVersion]],
     ];
