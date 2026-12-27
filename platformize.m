@@ -16,14 +16,13 @@
 #import "kexploit/kutils.h"
 #import "kexploit/offsets.h"
 #import "kexploit/xpaci.h"
-#import "kexploit/terminus_bridge.h"
 
 extern uint64_t VM_MIN_KERNEL_ADDRESS;
 extern uint64_t pac_mask;
 
-#define S(x) (terminus_is_active() ? terminus_canonicalize_ptr((uint64_t)(x)) : \
-    ({ uint64_t _v = xpaci((uint64_t)(x)); ((_v >> 32) > 0xFFFF ? (_v | pac_mask) : _v); }))
-#define K(x) (is_kaddr_valid((uint64_t)(x)))
+#define S(x) ({ uint64_t _v = xpaci((uint64_t)(x)); \
+    ((_v >> 32) > 0xFFFF ? (_v | pac_mask) : _v); })
+#define K(x) ((x) > VM_MIN_KERNEL_ADDRESS)
 
 // Same derived offsets as sandbox_escape.m
 #define OFF_PROC_PROC_RO       0x18

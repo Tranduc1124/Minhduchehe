@@ -11,8 +11,6 @@
 #import <objc/runtime.h>
 #import <unistd.h>
 #import "../kexploit/kexploit_opa334.h"
-#import "../kexploit/terminus_bridge.h"
-#import "../kexploit/offsets.h"
 #import "../kexploit/kutils.h"
 #import "../sandbox_escape.h"
 #import "../esp/DSMemory.h"
@@ -134,30 +132,15 @@ static void kernelBootStartEx(BOOL kernelOnly) {
         ds_detach();
         L(@"DONE Cleanup complete.");
 
-        L(@"RUN 3/6 Initializing kernel r/w primitives.");
-        int kret = -1;
-        if (SYSTEM_VERSION_GREATER_THAN_OR_EQUAL_TO(@"27.0")) {
-            L(@"KRW Starting Terminus backend (iOS 27)...");
-            offsets_init();
-            kret = terminus_kexploit_init(^(NSString *line) {
-                L(@"KRW %@", line);
-            });
-            if (kret == 0) {
-                g_kexploit_ready = true;
-                L(@"[verify] backend=Terminus profile=%@", terminus_profile_summary() ?: @"unknown");
-                L(@"[verify] slide=0x%llx kbase=0x%llx allproc=0x%llx",
-                  terminus_kernel_slide(), terminus_kernel_base(), terminus_allproc_addr());
-            }
-        } else {
-            L(@"KRW Racing TCP socket zone allocator...");
-            kret = kexploit_opa334();
-            extern uint64_t g_dbg_rwSocketPcb;
-            extern uint64_t g_dbg_socket;
-            extern uint64_t g_dbg_thread;
-            L(@"[verify] rwSocketPcb=0x%llx", g_dbg_rwSocketPcb);
-            L(@"[verify] socket=0x%llx", g_dbg_socket);
-            L(@"[verify] thread=0x%llx", g_dbg_thread);
-        }
+        L(@"RUN 3/6 Racing kernel allocator for r/w primitives.");
+        L(@"KRW Racing TCP socket zone allocator...");
+        int kret = kexploit_opa334();
+        extern uint64_t g_dbg_rwSocketPcb;
+        extern uint64_t g_dbg_socket;
+        extern uint64_t g_dbg_thread;
+        L(@"[verify] rwSocketPcb=0x%llx", g_dbg_rwSocketPcb);
+        L(@"[verify] socket=0x%llx", g_dbg_socket);
+        L(@"[verify] thread=0x%llx", g_dbg_thread);
         if (kret != 0) {
             L(@"ERR Kernel exploit failed (%d)", kret);
             L(@"DONE Boot aborted at stage 3/6.");

@@ -17,7 +17,6 @@
 #include "kexploit/krw.h"
 #include "kexploit/kutils.h"
 #include "kexploit/offsets.h"
-#include "kexploit/terminus_bridge.h"
 
 extern void early_kread(uint64_t where, void *read_buf, size_t size);
 
@@ -57,9 +56,9 @@ static uint64_t __attribute((naked)) __xpaci_sbx(uint64_t a) {
 extern uint64_t VM_MIN_KERNEL_ADDRESS;
 extern uint64_t pac_mask;
 
-#define S(x) (terminus_is_active() ? terminus_canonicalize_ptr((uint64_t)(x)) : \
-    ({ uint64_t _v = __xpaci_sbx(x); ((_v >> 32) > 0xFFFF ? (_v | pac_mask) : _v); }))
-#define K(x) (is_kaddr_valid((uint64_t)(x)))
+#define S(x) ({ uint64_t _v = __xpaci_sbx(x); \
+    ((_v >> 32) > 0xFFFF ? (_v | pac_mask) : _v); })
+#define K(x) ((x) > VM_MIN_KERNEL_ADDRESS)
 
 #pragma mark - Extension patching
 

@@ -37,7 +37,6 @@ jobs:
 
       - name: Build Both Brands (MINDO & MINDO X VanhDz)
         run: |
-          set -o pipefail
           cd "$GITHUB_WORKSPACE"
           rm -rf packages
           make -f Makefile.app BRAND=mindo clean || true
