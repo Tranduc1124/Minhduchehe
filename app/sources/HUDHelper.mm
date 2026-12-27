@@ -16,6 +16,10 @@
 #import "SpringBoardOverlay.h"
 #import "../esp/DSMemory.h"
 #import "../esp/menu.h"
+#import "../../kexploit/kexploit_opa334.h"
+#import "../../kexploit/kutils.h"
+#import "../../sandbox_escape.h"
+#import "../../platformize.h"
 
 extern "C" char **environ;
 
@@ -37,23 +41,34 @@ BOOL IsHUDEnabled(void)
 
 void SetHUDEnabled(BOOL isEnabled)
 {
-    notify_post(NOTIFY_DESTROY_HUD);
-
-    // Jailed: just spawn without persona flags (sandbox already escaped).
-    static char *executablePath = NULL;
-    uint32_t executablePathSize = 0;
-    _NSGetExecutablePath(NULL, &executablePathSize);
-    executablePath = (char *)calloc(1, executablePathSize);
-    _NSGetExecutablePath(executablePath, &executablePathSize);
-
     if (isEnabled)
     {
-        pid_t task_pid;
+        if (!g_kexploit_ready) return;
+        if (IsHUDEnabled()) return;
+
+        static char *executablePath = NULL;
+        if (!executablePath) {
+            uint32_t executablePathSize = 0;
+            _NSGetExecutablePath(NULL, &executablePathSize);
+            if (executablePathSize == 0) return;
+            executablePath = (char *)calloc(1, executablePathSize);
+            if (!executablePath) return;
+            _NSGetExecutablePath(executablePath, &executablePathSize);
+        }
+
+        pid_t task_pid = 0;
         const char *args[] = { executablePath, "-hud", NULL };
-        posix_spawn(&task_pid, executablePath, NULL, NULL, (char **)args, environ);
+        if (posix_spawn(&task_pid, executablePath, NULL, NULL, (char **)args, environ) == 0 && task_pid > 0) {
+            uint64_t hud_proc = proc_find(task_pid);
+            if (hud_proc && hud_proc != (uint64_t)-1) {
+                platformize_self(hud_proc);
+                sandbox_escape(hud_proc);
+            }
+        }
     }
     else
     {
+        notify_post(NOTIFY_DESTROY_HUD);
         NSString *pidString = [NSString stringWithContentsOfFile:ROOT_PATH_NS(PID_PATH)
                                                         encoding:NSUTF8StringEncoding
                                                            error:nil];
@@ -61,7 +76,7 @@ void SetHUDEnabled(BOOL isEnabled)
         if (pidString)
         {
             pid_t pid = (pid_t)[pidString intValue];
-            kill(pid, SIGKILL);
+            if (pid > 0) kill(pid, SIGKILL);
             unlink([ROOT_PATH_NS(PID_PATH) UTF8String]);
         }
     }

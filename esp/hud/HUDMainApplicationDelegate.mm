@@ -186,18 +186,10 @@ BOOL HUDFloatButtonHandleTouch(CGPoint screenPoint, UITouchPhase phase, NSIntege
     ESPSyncFromPrefs();
 
     HUDLandscapeContainerViewController *container = [[HUDLandscapeContainerViewController alloc] init];
-
-    // Cấu hình ESP View vẽ khung
-    ESP_View *espView = [[ESP_View alloc] initWithFrame:CGRectZero];
-    espView.translatesAutoresizingMaskIntoConstraints = NO;
-    espView.backgroundColor = [UIColor clearColor];
-    espView.userInteractionEnabled = NO; // ESP không nhận touch để tránh chặn game
-    [espView hideViewFromCapture:NO];
-
     UIView *containerView = container.view;
-    [containerView addSubview:espView];
 
-    // Cấu hình Menu View
+    // -hud process hosts the touch-enabled floating MenuView only; ESP_View runs
+    // exclusively inside the parent app's StartESPHost() to avoid duplicate 60Hz timers.
     MenuView *menuView = [[MenuView alloc] initWithFrame:CGRectZero];
     menuView.translatesAutoresizingMaskIntoConstraints = NO;
     menuView.userInteractionEnabled = YES; // Kích hoạt tương tác chuẩn
@@ -211,12 +203,8 @@ BOOL HUDFloatButtonHandleTouch(CGPoint screenPoint, UITouchPhase phase, NSIntege
     _menuView = menuView;
     _sharedHUDDelegate = self;
 
-    // Auto Layout căn đều toàn màn hình cho cả ESP và Menu
+    // Auto Layout căn đều toàn màn hình cho Menu
     [NSLayoutConstraint activateConstraints:@[
-        [espView.leadingAnchor constraintEqualToAnchor:containerView.leadingAnchor],
-        [espView.trailingAnchor constraintEqualToAnchor:containerView.trailingAnchor],
-        [espView.topAnchor constraintEqualToAnchor:containerView.topAnchor],
-        [espView.bottomAnchor constraintEqualToAnchor:containerView.bottomAnchor],
         [menuView.leadingAnchor constraintEqualToAnchor:containerView.leadingAnchor],
         [menuView.trailingAnchor constraintEqualToAnchor:containerView.trailingAnchor],
         [menuView.topAnchor constraintEqualToAnchor:containerView.topAnchor],
@@ -281,7 +269,6 @@ BOOL HUDFloatButtonHandleTouch(CGPoint screenPoint, UITouchPhase phase, NSIntege
     [containerView setNeedsLayout];
     [containerView layoutIfNeeded];
 
-    espView.frame = containerView.bounds;
     menuView.frame = containerView.bounds;
 
     // Đăng ký Context ID đè hệ thống (SBSAccessibility)
@@ -324,80 +311,10 @@ BOOL HUDFloatButtonHandleTouch(CGPoint screenPoint, UITouchPhase phase, NSIntege
     GameOffsetsReload();
     _gameMissingStreak = 0;
 
-    // ---- RUN KERNEL EXPLOIT (Fl0rk-style: HUD child process owns exploit) ----
-    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-        // Park guard: if a previous HUD already exploited THIS boot session,
-        // re-running the race double-corrupts the socket zone → panic.
-        NSString *parkPath = [NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES).firstObject
-                              stringByAppendingPathComponent:@".minhduc_hud_parked"];
-        BOOL parked = [[NSFileManager defaultManager] fileExistsAtPath:parkPath];
-
-        if (!parked) {
-            // Retried, because one attempt was the difference between working for
-            // the rest of the session and not working at all.
-            //
-            // kexploit_opa334 is a race on the socket zone allocator. It fails on
-            // timing, and it failed often enough that the reported symptom was
-            // "I have to start the hack while I am already in a match" — which is
-            // also when the process is doing enough work for the race to land. The
-            // old code ran it once and, on failure, returned from this block: no
-            // platformize, no sandbox escape, g_kexploit_ready stays false, and
-            // ds_attach() bails on that flag forever. Nothing in the process ever
-            // tried again, so the only recovery was killing the app and pressing
-            // Activate a second time — which is exactly the manual retry this loop
-            // now does by itself.
-            //
-            // Bounded, and the delays grow, because the park guard above is right
-            // that hammering the allocator is not free. Three attempts over about
-            // 19 seconds, then it stays dead and says so.
-            static const int kAttempts = 3;
-            static const NSTimeInterval kBackoff[3] = { 2.0, 5.0, 12.0 };
-            BOOL exploited = NO;
-            for (int attempt = 0; attempt < kAttempts; attempt++) {
-                if (attempt > 0) {
-                    NSLog(@"[HUD] kexploit attempt %d failed — retrying in %.0fs",
-                          attempt, kBackoff[attempt - 1]);
-                    [NSThread sleepForTimeInterval:kBackoff[attempt - 1]];
-                }
-                NSLog(@"[HUD] Running kexploit (attempt %d, first time this boot)...", attempt + 1);
-                int kret = kexploit_opa334();
-                if (kret == 0) {
-                    exploited = YES;
-                    break;
-                }
-                NSLog(@"[HUD] kexploit failed: %d", kret);
-            }
-            if (!exploited) {
-                NSLog(@"[HUD] kexploit failed %d times — kernel r/w unavailable, "
-                      @"ESP will stay off. Stop the hack and start it again.",
-                      kAttempts);
-                return;
-            }
-            [@"1" writeToFile:parkPath atomically:YES
-                     encoding:NSUTF8StringEncoding error:nil];
-            NSLog(@"[HUD] exploit OK — parked for this boot.");
-        } else {
-            NSLog(@"[HUD] Parked state — exploit already ran this boot.");
-        }
-
-        // NOJB: platformize FIRST (before sandbox_escape rotates cred) so
-        // AMFI treats this process as a system app → GSInitialize +
-        // BKSDisplayServicesStart + system UI work. The window then renders
-        // above every app.
-        uint64_t self_proc = proc_self();
-        int pret = platformize_self(self_proc);
-        NSLog(@"[HUD] platformize_self=%d", pret);
-
-        int sret = sandbox_escape(self_proc);
-        NSLog(@"[HUD] sandbox_escape=%d", sret);
-
-        extern bool g_kexploit_ready;
-        NSLog(@"[HUD] g_kexploit_ready=%d (parked=%d)", g_kexploit_ready, parked);
-
-        dispatch_async(dispatch_get_main_queue(), ^{
-            NSLog(@"[HUD] Kernel r/w + platformized + sandbox OK — overlay over every app");
-        });
-    });
+    // Kernel r/w is acquired solely by KernelBoot.m in the parent app (never run
+    // kexploit_opa334 concurrently in -hud, which risks socket-zone corruption);
+    // the parent elevates this child proc right after posix_spawn.
+    NSLog(@"[HUD] Menu overlay ready (parent owns kernel session).");
 
     _gameCheckTimer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
     if (_gameCheckTimer) {

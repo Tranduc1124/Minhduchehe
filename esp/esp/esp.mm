@@ -551,15 +551,17 @@ static inline Vector3 ResolveStropWorldPos(uint64_t strop) {
 
 // Strict primary offset first; loose alts only if primary empty.
 // Wide multi-offset scans often kept a STALE vehicle/strop ptr after dismount → ESP stick.
+// Strict offset lookup: only fall back to legacy hardcoded offsets when the
+// dynamic GameOffsets slot is zero (never read stale v1.132 fields on newer builds).
 static inline uint64_t ReadVehicleIAmIn(uint64_t pawn) {
     if (!isVaildPtr(pawn)) return 0;
-    uint64_t primary = kVehicleIAmIn ? kVehicleIAmIn : 0x8A8;
-    uint64_t v = ReadAddr<uint64_t>(pawn + primary);
-    if (isVaildPtr(v) && v != pawn) return v;
-    // One version alt only (FF vs Max mid-field shift).
-    uint64_t alt = (primary == 0x8A8) ? 0x8B0 : 0x8A8;
-    if (alt != primary) {
-        v = ReadAddr<uint64_t>(pawn + alt);
+    if (kVehicleIAmIn) {
+        uint64_t v = ReadAddr<uint64_t>(pawn + kVehicleIAmIn);
+        return (isVaildPtr(v) && v != pawn) ? v : 0;
+    }
+    const uint64_t fallbacks[2] = { 0x8A8, 0x8B0 };
+    for (uint64_t off : fallbacks) {
+        uint64_t v = ReadAddr<uint64_t>(pawn + off);
         if (isVaildPtr(v) && v != pawn) return v;
     }
     return 0;
@@ -567,12 +569,13 @@ static inline uint64_t ReadVehicleIAmIn(uint64_t pawn) {
 
 static inline uint64_t ReadStropIAmOn(uint64_t pawn) {
     if (!isVaildPtr(pawn)) return 0;
-    uint64_t primary = kLevelStropIAmOn ? kLevelStropIAmOn : 0x8C0;
-    uint64_t s = ReadAddr<uint64_t>(pawn + primary);
-    if (isVaildPtr(s) && s != pawn) return s;
-    uint64_t alt = (primary == 0x8C0) ? 0x8C8 : 0x8C0;
-    if (alt != primary) {
-        s = ReadAddr<uint64_t>(pawn + alt);
+    if (kLevelStropIAmOn) {
+        uint64_t s = ReadAddr<uint64_t>(pawn + kLevelStropIAmOn);
+        return (isVaildPtr(s) && s != pawn) ? s : 0;
+    }
+    const uint64_t fallbacks[2] = { 0x8C0, 0x8C8 };
+    for (uint64_t off : fallbacks) {
+        uint64_t s = ReadAddr<uint64_t>(pawn + off);
         if (isVaildPtr(s) && s != pawn) return s;
     }
     return 0;
@@ -580,12 +583,12 @@ static inline uint64_t ReadStropIAmOn(uint64_t pawn) {
 
 static inline Vector3 ReadPlayerRootTransform(uint64_t pawn) {
     if (!isVaildPtr(pawn)) return Vector3{0, 0, 0};
-    const uint64_t tfOffs[] = {
-        kPlayerTransform ? kPlayerTransform : 0x698,
-        0x698, 0x6A0
-    };
-    for (uint64_t off : tfOffs) {
-        if (!off) continue;
+    if (kPlayerTransform) {
+        Vector3 p = tryTransformPos(ReadAddr<uint64_t>(pawn + kPlayerTransform));
+        return looksLikeWorldPos(p) ? p : Vector3{0, 0, 0};
+    }
+    const uint64_t fallbacks[2] = { 0x698, 0x6A0 };
+    for (uint64_t off : fallbacks) {
         Vector3 p = tryTransformPos(ReadAddr<uint64_t>(pawn + off));
         if (looksLikeWorldPos(p)) return p;
     }
@@ -5977,16 +5980,6 @@ static void EspEmitStatusLine(void) {
 
         Vector3 mountPos{};
         const bool enemyMounted = IsActivelyMounted(PawnObject, &mountPos);
-        if (!enemyMounted) {
-            uint64_t vOnly = ReadVehicleIAmIn(PawnObject);
-            if (isVaildPtr(vOnly)) {
-                Vector3 vp = ResolveVehicleWorldPos(vOnly);
-                if (looksLikeWorldPos(vp)) {
-                    mountPos = vp;
-                    mountPos.y += 0.95f;
-                }
-            }
-        }
         const bool haveMountPos = looksLikeWorldPos(mountPos);
 
         // Body shape: seat-collapse only meaningful WITH a real vehicle/mount signal.
@@ -6118,21 +6111,30 @@ static void EspEmitStatusLine(void) {
         if (useLocalDistance && tempDisForAim > maxPossibleDistance) { esp_count_drop(PawnObject); rej.far++; continue; }
         if (useLocalDistance && !treatAsVehicle && tempDisForAim < 1.0f) { esp_count_drop(PawnObject); rej.near++; continue; }
 
-        // Aimbot + Aim Assist + Silent all honor AimPos (Head/Neck/Chest-Body).
-        // Prefer GetAimTargetPosMode / ResolveSilentAimWorldPos (live).
-        // Ghost: never aim if HP shell is dead (already filtered) or bone not live.
+        // Reuse already-resolved frame-cached head/hip positions in the per-pawn
+        // collect pass instead of bypassing positionCache per entity.
         Vector3 aimPos = headBonePos;
         bool canAimThisPawn = false;
         if (isAimbot || useAssist || useSilent) {
-            Vector3 bone = (useSilent && !isAimbot && !useAssist)
-                ? ResolveSilentAimWorldPos(PawnObject, aimPosition)
-                : GetAimTargetPosMode(PawnObject, aimPosition, tempDisForAim);
+            Vector3 bone{};
+            if (aimPosition == 0) {
+                bone = headBonePos;
+            } else if (looksLikeWorldPos(headBonePos) && looksLikeWorldPos(liveHip)) {
+                if (aimPosition == 1) {
+                    Vector3 neck = AimPoint::Neck(headBonePos, liveHip);
+                    if (AimPoint::Valid(neck) && looksLikeWorldPos(neck)) bone = neck;
+                } else {
+                    SilentAimDirection::Point chest = SilentAimPolicy::Chest(
+                        {headBonePos.x, headBonePos.y, headBonePos.z},
+                        {liveHip.x, liveHip.y, liveHip.z});
+                    Vector3 bodyPos(chest.x, chest.y, chest.z);
+                    if (SilentAimDirection::Finite(chest) && looksLikeWorldPos(bodyPos)) bone = bodyPos;
+                }
+            }
             if (IsZeroVec(bone) || !looksLikeWorldPos(bone)) {
-                bone = ResolveSilentAimWorldPos(PawnObject, aimPosition);
+                bone = GetAimTargetPosMode(PawnObject, aimPosition, tempDisForAim);
             }
             if (IsZeroVec(bone) || !looksLikeWorldPos(bone)) bone = headBonePos;
-            // Reject aim bone far from our live head (track invent / wrong pawn).
-            // Body is lower on torso — allow a bit more distance than pure head.
             const float maxBoneDist = (treatAsVehicle ? 3.5f : 2.6f);
             if (!IsZeroVec(bone) && looksLikeWorldPos(bone) &&
                 Vector3::Distance(bone, headBonePos) < maxBoneDist) {
@@ -7270,12 +7272,11 @@ static void EspEmitStatusLine(void) {
         // not be, is the liveness gate above it: liveHeadCheck is a live
         // getHeadWorld(pawn) on every call, so a pawn that dies
         // mid-frame is still caught. Only the redundant re-walk of the chain goes.
-        Vector3 bone = (useSilent && !isAimbot && !useAssist)
-            ? ResolveSilentAimWorldPos(pawn, aimPosition)
-            : GetAimTargetPosMode(pawn, aimPosition, bestDistance);
+        // Use cached transform helper for candidate validity checks; exact
+        // uncached resolution runs once for the selected bestTarget below.
+        Vector3 bone = GetAimTargetPosMode(pawn, aimPosition, bestDistance);
         if (IsZeroVec(bone) || !looksLikeWorldPos(bone)) {
-            Vector3 liveHead = getHeadWorld(pawn);
-            if (looksLikeWorldPos(liveHead)) bone = liveHead;
+            if (hasLiveHead) bone = liveHeadCheck;
             else {
                 Vector3 liveRoot = ReadPlayerRootTransform(pawn);
                 Vector3 mount{};
@@ -7291,15 +7292,13 @@ static void EspEmitStatusLine(void) {
         if (IsZeroVec(bone) || !looksLikeWorldPos(bone)) return false;
         // Near world origin = classic despawn ghost
         if (fabsf(bone.x) < 0.5f && fabsf(bone.z) < 0.5f && fabsf(bone.y) < 2.0f) return false;
-        // Collapsed standing body without mount → ghost leftover
-        {
-            Vector3 lh = getHeadWorld(pawn);
+        // Collapsed standing body without mount → check IsActivelyMounted lazily
+        if (!knocked && hasLiveHead) {
             Vector3 lp = getHipWorld(pawn);
-            Vector3 mount{};
-            const bool mounted = IsActivelyMounted(pawn, &mount) || looksLikeWorldPos(mount);
-            if (!mounted && looksLikeWorldPos(lh) && looksLikeWorldPos(lp) &&
-                Vector3::Distance(lh, lp) < 0.35f && !knocked) {
-                return false;
+            if (looksLikeWorldPos(lp) && Vector3::Distance(liveHeadCheck, lp) < 0.35f) {
+                Vector3 mount{};
+                const bool mounted = IsActivelyMounted(pawn, &mount) || looksLikeWorldPos(mount);
+                if (!mounted) return false;
             }
         }
         // Wall-off: require live game clear LOS every frame for camera aimbot;

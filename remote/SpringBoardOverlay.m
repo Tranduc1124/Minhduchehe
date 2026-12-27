@@ -1204,6 +1204,8 @@ static void sb_disable_layer_actions(uint64_t layer) {
         if (r_is_objc_ptr(keyContents)) r_msg2_main(dict, "setObject:forKey:", nullObj, keyContents, 0, 0);
         r_msg2_main(layer, "setActions:", dict, 0,0,0);
     }
+    if (r_is_objc_ptr(keyPath)) r_msg2(keyPath, "release", 0,0,0,0);
+    if (r_is_objc_ptr(keyContents)) r_msg2(keyContents, "release", 0,0,0,0);
 }
 
 static uint64_t persistentPath(void) {
@@ -1540,8 +1542,9 @@ static BOOL sb_ensure_setcontents_invocation(void) {
     return YES;
 }
 
-static uint64_t g_iosLockAddr   = 0;
-static uint64_t g_iosUnlockAddr = 0;
+static uint64_t g_iosLockAddr    = 0;
+static uint64_t g_iosUnlockAddr  = 0;
+static uint64_t g_iosIsInUseAddr = 0;
 
 static inline void sb_ios_ensure_surface_fns(void) {
     if (!g_iosLockAddr) {
@@ -1550,6 +1553,22 @@ static inline void sb_ios_ensure_surface_fns(void) {
     if (!g_iosUnlockAddr) {
         g_iosUnlockAddr = native_strip((uint64_t)dlsym(RTLD_DEFAULT, "IOSurfaceUnlock"));
     }
+    if (!g_iosIsInUseAddr) {
+        g_iosIsInUseAddr = native_strip((uint64_t)dlsym(RTLD_DEFAULT, "IOSurfaceIsInUse"));
+    }
+}
+
+static bool sb_ios_surface_in_use(uint64_t surf) {
+    if (!r_is_objc_ptr(surf)) return false;
+    sb_ios_ensure_surface_fns();
+    uint64_t res = 0;
+    if (g_iosIsInUseAddr) {
+        res = do_remote_call_stable_addr(R_TIMEOUT, g_iosIsInUseAddr, "IOSurfaceIsInUse",
+                                         surf, 0, 0, 0, 0, 0, 0, 0);
+    } else {
+        res = dlsym_remote("IOSurfaceIsInUse", surf, 0, 0, 0, 0, 0, 0, 0);
+    }
+    return remote_call_current_success() && (res != 0);
 }
 
 static bool sb_ios_lock_surface(uint64_t surf) {
@@ -1601,6 +1620,8 @@ static BOOL sb_ios_render_frame(UIView *espView,
                                 int *outBufIdx,
                                 size_t *outMinOff,
                                 size_t *outMaxOff,
+                                size_t *outCurMinOff,
+                                size_t *outCurMaxOff,
                                 uint32_t *outSubCount) {
     if (!g_iosReady || !g_iosLocalBuf || !g_iosCtx || g_iosLocalSize == 0) {
         return NO;
@@ -1801,10 +1822,6 @@ static BOOL sb_ios_render_frame(UIView *espView,
         dirtyMin = prevRemMin;
         dirtyMax = prevRemMax;
     }
-    g_iosPrevRemoteMinOff[bufIdx] = curMinOff;
-    g_iosPrevRemoteMaxOff[bufIdx] = curMaxOff;
-    g_iosWasEmpty = curHasContent ? 0 : 1;
-
     if (dirtyMax <= dirtyMin) {
         return NO;
     }
@@ -1812,6 +1829,8 @@ static BOOL sb_ios_render_frame(UIView *espView,
     *outBufIdx = bufIdx;
     *outMinOff = dirtyMin;
     *outMaxOff = dirtyMax;
+    if (outCurMinOff) *outCurMinOff = curMinOff;
+    if (outCurMaxOff) *outCurMaxOff = curMaxOff;
     *outSubCount = subCount;
     return YES;
 }
@@ -2084,6 +2103,22 @@ int SBoardStartOverlay(void) {
     // greenCGColor only on its own three lines and nowhere after, so a four
     // double r_msg2_main_raw and a nine settle r_msg2_main were paid on every
     // build for a value nothing read. About sixty six milliseconds, gone.
+    // Detach any prior overlay UIWindow left in SpringBoard before creating
+    // a fresh one so rebuilds cannot accumulate orphaned windows/layers.
+    {
+        uint64_t prevKey = r_sel("fl0rkffESPMenuWindow");
+        uint64_t prevWin = r_is_objc_ptr(prevKey)
+                         ? dlsym_remote("objc_getAssociatedObject", app, prevKey, 0,0,0,0,0,0)
+                         : 0;
+        if (r_is_objc_ptr(prevWin)) {
+            r_msg2_main(prevWin, "setHidden:", 1, 0,0,0);
+            if (r_responds_main(prevWin, "setWindowScene:")) {
+                r_msg2_main(prevWin, "setWindowScene:", 0, 0,0,0);
+            }
+            dlsym_remote("objc_setAssociatedObject", app, prevKey, 0, 1, 0,0,0,0);
+        }
+    }
+
     uint64_t winAlloc = r_msg2_main(r_class("UIWindow"), "alloc", 0,0,0,0);
     if (!r_is_objc_ptr(winAlloc)) return sb_fail_start_overlay(true);
 
@@ -2553,6 +2588,10 @@ int SBoardStartOverlay(void) {
                 r_msg2_main(props, "setObject:forKey:", nH, kH, 0,0);
                 r_msg2_main(props, "setObject:forKey:", nBpe, kBpe, 0,0);
                 r_msg2_main(props, "setObject:forKey:", nFmt, kFmt, 0,0);
+                r_msg2(kW, "release", 0,0,0,0);
+                r_msg2(kH, "release", 0,0,0,0);
+                r_msg2(kBpe, "release", 0,0,0,0);
+                r_msg2(kFmt, "release", 0,0,0,0);
 
                 uint64_t sbSurf[SB_IOS_BUFFERS] = {0};
                 uint64_t sbBase[SB_IOS_BUFFERS] = {0};
@@ -2827,7 +2866,8 @@ void SBRemotePushESPFrame(UIView *espView) {
     // between 0 and 1 several times a second, so a run of consecutive dead
     // frames never reaches any threshold. Only a clock can see that three
     // seconds have passed with no completed publish while frames kept coming.
-    if (g_sbEverOn && g_sbLastPublishUS != 0 && tGate > g_sbRearmAfterUS) {
+    if (g_sbEverOn && g_sbLastPublishUS != 0 && tGate > g_sbRearmAfterUS &&
+        (!g_sbOverlayOn || !remote_call_has_local_state() || !remote_call_current_success())) {
         if (tGate - g_sbLastPublishUS > 3000000ULL) {      // 3s
             // Backoff grows, because SBoardStartOverlay builds a fresh window
             // and layer in SpringBoard every time. A fixed 5 second retry turns
@@ -2981,8 +3021,10 @@ void SBRemotePushESPFrame(UIView *espView) {
         int bufIdx = 0;
         size_t dirtyMinOff = 0;
         size_t dirtyMaxOff = 0;
+        size_t curMinOff = 0;
+        size_t curMaxOff = 0;
         uint32_t subCount = 0;
-        const BOOL shouldPush = sb_ios_render_frame(espView, &bufIdx, &dirtyMinOff, &dirtyMaxOff, &subCount);
+        const BOOL shouldPush = sb_ios_render_frame(espView, &bufIdx, &dirtyMinOff, &dirtyMaxOff, &curMinOff, &curMaxOff, &subCount);
         const uint64_t renderUS = now_us() - tRender0;
         if (!shouldPush || dirtyMaxOff <= dirtyMinOff) {
             __sync_lock_release(&s_remoteBusy);
@@ -3000,6 +3042,17 @@ void SBRemotePushESPFrame(UIView *espView) {
             @try {
                 if (!remote_call_has_local_state() || !remote_call_current_success()) return;
                 if (!g_iosReady || !g_iosSbBase[bufIdx] || !g_iosLocalBuf) return;
+
+                static uint32_t s_inUseConsecDrops = 0;
+                if (sb_ios_surface_in_use(g_iosSbSurf[bufIdx])) {
+                    usleep(1000);
+                    if (sb_ios_surface_in_use(g_iosSbSurf[bufIdx]) && s_inUseConsecDrops < 15) {
+                        s_inUseConsecDrops++;
+                        g_sbSummarySkips++;
+                        return;
+                    }
+                }
+                s_inUseConsecDrops = 0;
 
                 const bool lockOk = sb_ios_lock_surface(g_iosSbSurf[bufIdx]);
                 const size_t writeLen = dirtyMaxOff - dirtyMinOff;
@@ -3021,6 +3074,9 @@ void SBRemotePushESPFrame(UIView *espView) {
                     return;
                 }
                 g_sbConsecFail = 0;
+                g_iosPrevRemoteMinOff[bufIdx] = curMinOff;
+                g_iosPrevRemoteMaxOff[bufIdx] = curMaxOff;
+                g_iosWasEmpty = (curMaxOff > curMinOff) ? 0 : 1;
 
                 const uint64_t tPres0 = now_us();
                 sb_invoke_ios_present_cached(bufIdx);
@@ -4350,6 +4406,14 @@ void SBoardTeardownOverlayForExit(void) {
             if (remote_call_current_success()) {
                 if (!wasOn && r_is_objc_ptr(win)) {
                     r_msg2_main(win, "setHidden:", 1, 0,0,0);
+                }
+                if (r_responds_main(win, "setWindowScene:")) {
+                    r_msg2_main(win, "setWindowScene:", 0, 0,0,0);
+                }
+                uint64_t app = r_msg2_main(r_class("UIApplication"), "sharedApplication", 0,0,0,0);
+                uint64_t key = r_sel("fl0rkffESPMenuWindow");
+                if (r_is_objc_ptr(app) && r_is_objc_ptr(key)) {
+                    dlsym_remote("objc_setAssociatedObject", app, key, 0, 1, 0,0,0,0);
                 }
                 if (g_sbPersistentPath) dlsym_remote("CGPathRelease", g_sbPersistentPath, 0,0,0,0,0,0,0);
                 for (int k = 0; k < SB_PATH_HOLD_FRAMES; k++) {

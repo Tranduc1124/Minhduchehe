@@ -676,14 +676,16 @@ static int32_t     g_pageIndex[DS_PAGE_CACHE_SLOTS][DS_PAGE_INDEX_WAYS];
 
 // Short-lived negative page cache so unmapped/dead VA reads do not trigger
 // full kernel vm_map walks repeatedly on every frame.
-#define DS_NEG_BUCKETS 128
-#define DS_NEG_TTL_MS  500ULL
+#define DS_NEG_BUCKETS 512
+#define DS_NEG_WAYS    4
+#define DS_NEG_TTL_MS  750ULL
 typedef struct {
     uint64_t pageVA;
     uint64_t failMs;
     uint64_t ttlMs;
+    uint64_t snapObj;
 } DSNegCacheSlot;
-static DSNegCacheSlot g_negCache[DS_NEG_BUCKETS][2];
+static DSNegCacheSlot g_negCache[DS_NEG_BUCKETS][DS_NEG_WAYS];
 
 static inline int ds_page_index_hash(uint64_t pageVA) {
     return (int)((pageVA >> PAGE_SHIFT) & (uint64_t)(DS_PAGE_CACHE_SLOTS - 1));
@@ -716,7 +718,7 @@ static inline void ds_page_index_drop(int slot) {
 
 static inline bool ds_neg_cache_hit_locked(uint64_t pageVA, uint64_t nowMs) {
     const int nh = (int)((pageVA >> PAGE_SHIFT) & (uint64_t)(DS_NEG_BUCKETS - 1));
-    for (int w = 0; w < 2; w++) {
+    for (int w = 0; w < DS_NEG_WAYS; w++) {
         if (g_negCache[nh][w].pageVA == pageVA &&
             (nowMs - g_negCache[nh][w].failMs) < g_negCache[nh][w].ttlMs) {
             return true;
@@ -725,21 +727,34 @@ static inline bool ds_neg_cache_hit_locked(uint64_t pageVA, uint64_t nowMs) {
     return false;
 }
 
-static inline void ds_neg_cache_set_locked(uint64_t pageVA, uint64_t nowMs, uint64_t ttlMs) {
+static inline void ds_neg_cache_set_locked(uint64_t pageVA, uint64_t nowMs, uint64_t ttlMs, uint64_t snapObj) {
     const int nh = (int)((pageVA >> PAGE_SHIFT) & (uint64_t)(DS_NEG_BUCKETS - 1));
-    for (int w = 0; w < 2; w++) {
+    for (int w = 0; w < DS_NEG_WAYS; w++) {
         if (g_negCache[nh][w].pageVA == pageVA || g_negCache[nh][w].pageVA == 0 ||
             (nowMs - g_negCache[nh][w].failMs) >= g_negCache[nh][w].ttlMs) {
             g_negCache[nh][w].pageVA = pageVA;
             g_negCache[nh][w].failMs = nowMs;
             g_negCache[nh][w].ttlMs  = ttlMs;
+            g_negCache[nh][w].snapObj = snapObj;
             return;
         }
     }
-    g_negCache[nh][0] = g_negCache[nh][1];
-    g_negCache[nh][1].pageVA = pageVA;
-    g_negCache[nh][1].failMs = nowMs;
-    g_negCache[nh][1].ttlMs  = ttlMs;
+    for (int w = 0; w < DS_NEG_WAYS - 1; w++) {
+        g_negCache[nh][w] = g_negCache[nh][w + 1];
+    }
+    g_negCache[nh][DS_NEG_WAYS - 1].pageVA = pageVA;
+    g_negCache[nh][DS_NEG_WAYS - 1].failMs = nowMs;
+    g_negCache[nh][DS_NEG_WAYS - 1].ttlMs  = ttlMs;
+    g_negCache[nh][DS_NEG_WAYS - 1].snapObj = snapObj;
+}
+
+static inline void ds_neg_cache_drop_locked(uint64_t pageVA) {
+    const int nh = (int)((pageVA >> PAGE_SHIFT) & (uint64_t)(DS_NEG_BUCKETS - 1));
+    for (int w = 0; w < DS_NEG_WAYS; w++) {
+        if (g_negCache[nh][w].pageVA == pageVA) {
+            g_negCache[nh][w].pageVA = 0;
+        }
+    }
 }
 
 // Bumped on every match change by the ESP layer; see ds_cache_bump_generation.
@@ -1106,7 +1121,23 @@ static void ds_vmo_publish_and_judge(uint64_t nowMs) {
     g_vmoHaveLive   = true;
     g_vmoFill       = 0;
     g_vmoCursor     = 0;   // next tick starts the following pass
-    memset(g_negCache, 0, sizeof(g_negCache));
+    // Evict negative-cache slots only when expired or when the fresh snapshot
+    // shows backing state changed; still-unmapped slots keep shielding misses.
+    for (int nb = 0; nb < DS_NEG_BUCKETS; nb++) {
+        for (int nw = 0; nw < DS_NEG_WAYS; nw++) {
+            uint64_t nva = g_negCache[nb][nw].pageVA;
+            if (!nva) continue;
+            if ((nowMs - g_negCache[nb][nw].failMs) >= g_negCache[nb][nw].ttlMs) {
+                g_negCache[nb][nw].pageVA = 0;
+                continue;
+            }
+            bool nknown = false;
+            const uint64_t curObj = ds_vmo_lookup(nva, &nknown);
+            if (nknown && curObj != g_negCache[nb][nw].snapObj) {
+                g_negCache[nb][nw].pageVA = 0;
+            }
+        }
+    }
 
     uint32_t dropped = 0, judged = 0, armed = 0, orphaned = 0, blind = 0;
     uint32_t deferred = 0;
@@ -1435,6 +1466,13 @@ static uint64_t ds_page_local(uint64_t pageVA) {
         }
     }
 
+    const uint64_t missNowMs = ds_now_ms();
+    if (ds_neg_cache_hit_locked(pageVA, missNowMs)) {
+        g_dsDeadAddrMissCount++;
+        ds_unlock();
+        return 0;
+    }
+
     for (int i = 0; i < DS_PAGE_CACHE_SLOTS; i++) {
         const uint64_t aHit = ds_page_hit(i, pageVA);
         if (aHit) {
@@ -1443,13 +1481,6 @@ static uint64_t ds_page_local(uint64_t pageVA) {
             ds_unlock();
             return aHit;
         }
-    }
-
-    const uint64_t missNowMs = ds_now_ms();
-    if (ds_neg_cache_hit_locked(pageVA, missNowMs)) {
-        g_dsDeadAddrMissCount++;
-        ds_unlock();
-        return 0;
     }
 
     if (g_degraded) {
@@ -1463,6 +1494,12 @@ static uint64_t ds_page_local(uint64_t pageVA) {
     bool snapKnown = false;
     uint64_t snapStart = 0, snapEnd = 0, snapEntry = 0;
     const uint64_t snapObj = ds_vmo_lookup_entry(pageVA, &snapKnown, &snapStart, &snapEnd, &snapEntry);
+    if (snapKnown && snapObj == 0) {
+        g_dsDeadAddrMissCount++;
+        ds_neg_cache_set_locked(pageVA, missNowMs, DS_NEG_TTL_MS, 0);
+        ds_unlock();
+        return 0;
+    }
 
     // Prefer an empty slot. Otherwise evict the genuinely coldest one.
     //
@@ -1541,10 +1578,10 @@ static uint64_t ds_page_local(uint64_t pageVA) {
         const bool addrKnownDead = (snapKnown && snapObj == 0);
         if (addrKnownDead) {
             g_dsDeadAddrMissCount++;
-            ds_neg_cache_set_locked(pageVA, ds_now_ms(), 120ULL);
+            ds_neg_cache_set_locked(pageVA, ds_now_ms(), DS_NEG_TTL_MS, 0);
         } else {
             g_consecutiveMapFailures++;
-            ds_neg_cache_set_locked(pageVA, ds_now_ms(), 50ULL);
+            ds_neg_cache_set_locked(pageVA, ds_now_ms(), 300ULL, snapObj);
         }
         if (g_consecutiveMapFailures >= DS_FAIL_DEGRADE_THRESHOLD) {
             g_degraded = true;
@@ -1576,6 +1613,7 @@ static uint64_t ds_page_local(uint64_t pageVA) {
     g_pageCache[victim].localAddr = page.localAddress;
     g_pageCache[victim].port = page.port;
     ds_page_index_set(pageVA, victim);
+    ds_neg_cache_drop_locked(pageVA);
     g_pageCache[victim].gen = g_cacheGeneration;
     g_pageCache[victim].useCount = 1;
     g_pageCache[victim].lastUse = g_pageUseCounter++;

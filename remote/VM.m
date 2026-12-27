@@ -110,15 +110,34 @@ void vm_map_iterate_entries(uint64_t vm_map_ptr, void (^itBlock)(uint64_t start,
     }
 }
 
-#define VME_RANGE_CACHE_SLOTS 256
+#include <time.h>
+
+static inline uint64_t vm_now_ms(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000ULL + (uint64_t)ts.tv_nsec / 1000000ULL;
+}
+
+#define VME_RANGE_CACHE_SLOTS 1024
+#define VME_MISS_CACHE_SLOTS  256
+#define VME_MISS_TTL_MS       400ULL
 typedef struct {
     uint64_t map;
     uint64_t start;
     uint64_t end;
     uint64_t entry;
 } VmeRangeCacheSlot;
+typedef struct {
+    uint64_t map;
+    uint64_t pageVA;
+    uint64_t failMs;
+} VmeMissCacheSlot;
 static VmeRangeCacheSlot s_vmeRangeCache[VME_RANGE_CACHE_SLOTS];
 static uint32_t s_vmeRangeNext = 0;
+static int s_vmeLastHit = 0;
+static VmeMissCacheSlot s_vmeMissCache[VME_MISS_CACHE_SLOTS];
+static uint32_t s_vmeMissNext = 0;
 static pthread_mutex_t s_vmeRangeLock = PTHREAD_MUTEX_INITIALIZER;
 
 void vm_clear_range_cache(void)
@@ -126,6 +145,9 @@ void vm_clear_range_cache(void)
     pthread_mutex_lock(&s_vmeRangeLock);
     memset(s_vmeRangeCache, 0, sizeof(s_vmeRangeCache));
     s_vmeRangeNext = 0;
+    s_vmeLastHit = 0;
+    memset(s_vmeMissCache, 0, sizeof(s_vmeMissCache));
+    s_vmeMissNext = 0;
     pthread_mutex_unlock(&s_vmeRangeLock);
 }
 
@@ -133,20 +155,46 @@ uint64_t vm_map_find_entry(uint64_t vm_map_ptr, uint64_t address)
 {
     if (!vm_map_ptr || !address) return 0;
 
+    const uint64_t pageVA = address & ~(uint64_t)(PAGE_SIZE - 1);
+    const uint64_t nowMs = vm_now_ms();
     uint64_t cachedEntry = 0;
     int cachedSlot = -1;
+    bool missHit = false;
     pthread_mutex_lock(&s_vmeRangeLock);
-    for (int i = 0; i < VME_RANGE_CACHE_SLOTS; i++) {
-        if (s_vmeRangeCache[i].map == vm_map_ptr &&
-            s_vmeRangeCache[i].entry != 0 &&
-            address >= s_vmeRangeCache[i].start &&
-            address < s_vmeRangeCache[i].end) {
-            cachedEntry = s_vmeRangeCache[i].entry;
-            cachedSlot = i;
-            break;
+    int hot = s_vmeLastHit;
+    if (hot >= 0 && hot < VME_RANGE_CACHE_SLOTS &&
+        s_vmeRangeCache[hot].map == vm_map_ptr &&
+        s_vmeRangeCache[hot].entry != 0 &&
+        address >= s_vmeRangeCache[hot].start &&
+        address < s_vmeRangeCache[hot].end) {
+        cachedEntry = s_vmeRangeCache[hot].entry;
+        cachedSlot = hot;
+    } else {
+        for (int i = 0; i < VME_RANGE_CACHE_SLOTS; i++) {
+            if (s_vmeRangeCache[i].map == vm_map_ptr &&
+                s_vmeRangeCache[i].entry != 0 &&
+                address >= s_vmeRangeCache[i].start &&
+                address < s_vmeRangeCache[i].end) {
+                cachedEntry = s_vmeRangeCache[i].entry;
+                cachedSlot = i;
+                s_vmeLastHit = i;
+                break;
+            }
+        }
+    }
+    if (!cachedEntry) {
+        for (int i = 0; i < VME_MISS_CACHE_SLOTS; i++) {
+            if (s_vmeMissCache[i].map == vm_map_ptr &&
+                s_vmeMissCache[i].pageVA == pageVA &&
+                (nowMs - s_vmeMissCache[i].failMs) < VME_MISS_TTL_MS) {
+                missHit = true;
+                break;
+            }
         }
     }
     pthread_mutex_unlock(&s_vmeRangeLock);
+
+    if (missHit) return 0;
 
     if (cachedEntry && is_kaddr_valid(cachedEntry)) {
         uint64_t liveStart = 0, liveEnd = 0;
@@ -185,6 +233,14 @@ uint64_t vm_map_find_entry(uint64_t vm_map_ptr, uint64_t address)
         s_vmeRangeCache[slot].start = found_start;
         s_vmeRangeCache[slot].end = found_end;
         s_vmeRangeCache[slot].entry = found_entry;
+        s_vmeLastHit = (int)slot;
+        pthread_mutex_unlock(&s_vmeRangeLock);
+    } else {
+        pthread_mutex_lock(&s_vmeRangeLock);
+        uint32_t mslot = s_vmeMissNext++ % VME_MISS_CACHE_SLOTS;
+        s_vmeMissCache[mslot].map = vm_map_ptr;
+        s_vmeMissCache[mslot].pageVA = pageVA;
+        s_vmeMissCache[mslot].failMs = nowMs;
         pthread_mutex_unlock(&s_vmeRangeLock);
     }
     return found_entry;

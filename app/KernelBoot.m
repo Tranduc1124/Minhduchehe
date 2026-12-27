@@ -24,6 +24,7 @@
 // path does not pull the HUD helper's Objective-C surface in.
 extern void StopESPSession(void);
 extern BOOL IsHUDEnabled(void);
+extern void SetHUDEnabled(BOOL isEnabled);
 
 kernel_boot_log_fn kernelBootLog = NULL;
 
@@ -49,6 +50,7 @@ static void boot_start_esp_host(void) {
     dispatch_async(dispatch_get_main_queue(), ^{
         extern int StartESPHost(void);
         StartESPHost();
+        SetHUDEnabled(YES);
         NSLog(@"[BOOT] ESP host (hidden) — paint via SpringBoard only");
     });
 }

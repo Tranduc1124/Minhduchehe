@@ -355,7 +355,6 @@ static NSString *const kMDGameSessionKey = @"App_LocalHUDState";
 
     if (!ESPPrefsBool(@"AutoVarCleanBeforeHUD", NO)) {
         [self markSessionRunning:YES];
-        SetHUDEnabled(YES);
         kernelBootStart();
         [self refreshStatus];
         return;
@@ -373,7 +372,6 @@ static NSString *const kMDGameSessionKey = @"App_LocalHUDState";
                 }
                 [MDLog appendLine:@"OK VarClean done."];
                 [self markSessionRunning:YES];
-                SetHUDEnabled(YES);
                 kernelBootStart();
                 [self refreshStatus];
             });
