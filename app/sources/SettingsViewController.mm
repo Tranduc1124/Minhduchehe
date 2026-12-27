@@ -213,7 +213,7 @@ typedef NS_ENUM(NSInteger, SettingsSection) {
                 // screen that is a claim rather than a measurement.
                 [cell applyIconNamed:@"checkmark.seal.fill" color:MDThemeGreen()];
                 [cell applyTitle:@"Supported"
-                         subtitle:@"iPhone: iOS 17.0–18.7.1, 26.0–26.0.1, 27.0–27.2.1 (Terminus)"
+                         subtitle:@"iPhone: iOS 17.0–18.7.1, 26.0–26.0.1, 27.0–27.2.1 (Terminus: 14PM/15PM/17PM/11/11Pro/SE2/Duo/iPad)"
                             value:nil showsChevron:NO tappable:NO];
             } else {
                 // Measured, not claimed: computed from the running OS against

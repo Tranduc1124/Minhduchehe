@@ -659,16 +659,44 @@ static bool rc_disable_user_jop(uint64_t threadAddr)
     if (!threadAddr || !is_kaddr_valid(threadAddr)) {
         return false;
     }
-    uint32_t flags = kread32(threadAddr + off_thread_machine_flags);
+    uint64_t q = kread64(threadAddr + off_thread_machine_flags);
+    uint32_t flags = (uint32_t)q;
     if (flags & ARM_MACHINE_THREAD_DISABLE_USER_JOP_BIT) {
         return true;
     }
-    kwrite32(threadAddr + off_thread_machine_flags, flags | ARM_MACHINE_THREAD_DISABLE_USER_JOP_BIT);
+    if (terminus_has_socket_carrier()) {
+        kwrite32(threadAddr + off_thread_machine_flags, flags | ARM_MACHINE_THREAD_DISABLE_USER_JOP_BIT);
+    } else {
+        uint64_t desired = (1ULL << 32) | (uint64_t)(flags | ARM_MACHINE_THREAD_DISABLE_USER_JOP_BIT);
+        terminus_kmax64(threadAddr + off_thread_machine_flags, desired);
+    }
     uint32_t readback = kread32(threadAddr + off_thread_machine_flags);
     bool ok = (readback & ARM_MACHINE_THREAD_DISABLE_USER_JOP_BIT) != 0;
     RC_DIAG("disable_user_jop thread=0x%llx flags=0x%x->0x%x ok=%d",
             (unsigned long long)threadAddr, flags, readback, (int)ok);
     return ok;
+}
+
+static bool rc_patch_tro_slot(uint64_t slot, uint64_t dummyTro, uint64_t targetTro)
+{
+    if (!terminus_is_active() || terminus_has_socket_carrier()) {
+        kwrite64(slot, targetTro);
+        return true;
+    }
+    if (terminus_kmax64(slot, dummyTro - 1) != 0) {
+        RC_DIAG("tro-slot canary failed slot=0x%llx", (unsigned long long)slot);
+        return false;
+    }
+    int wr = (targetTro > dummyTro)
+        ? terminus_kmax64(slot, targetTro)
+        : terminus_kwrite64_exact(slot, targetTro);
+    if (wr != 0) {
+        terminus_kmax64(slot, dummyTro);
+        RC_DIAG("tro-slot write failed slot=0x%llx r=%d", (unsigned long long)slot, wr);
+        return false;
+    }
+    uint64_t now = kread64(slot);
+    return now == targetTro || terminus_canonicalize_ptr(now) == terminus_canonicalize_ptr(targetTro);
 }
 
 static void rc_prepare_exception_reply(uint64_t threadAddr)
@@ -919,9 +947,10 @@ bool set_exception_port_on_thread(mach_port_t exceptionPort, uint64_t currThread
                            __FUNCTION__, __LINE__, tro);
                     continue;
                 }
-                kwrite64(slotAddr, tro);
-                success = true;
-                break;
+                if (rc_patch_tro_slot(slotAddr, g_RC_dummyThreadTro, tro)) {
+                    success = true;
+                    break;
+                }
             } else {
                 printf("[%s:%d] got empty tro, skip writing\n", __FUNCTION__, __LINE__);
             }
@@ -1065,7 +1094,8 @@ static bool tro_swap_thread_op(uint64_t targetThread,
         uint64_t tro = thread_get_t_tro(targetThread);
         if (!is_kaddr_valid(tro))
             continue;
-        kwrite64(slotAddr, tro);
+        if (!rc_patch_tro_slot(slotAddr, g_RC_dummyThreadTro, tro))
+            continue;
         success = true;
         RC_DIAG("TRO %s: swapped %#llx", tag ? tag : "op", (unsigned long long)tro);
         break;
