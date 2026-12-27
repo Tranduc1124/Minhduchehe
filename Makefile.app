@@ -47,7 +47,9 @@ $(APPLICATION_NAME)_FILES += $(wildcard esp/hud/*.mm esp/hud/*.m)
 $(APPLICATION_NAME)_FILES += app/KernelBoot.m app/BootLogPopup.m
 
 # --- kernel exploit ---
-$(APPLICATION_NAME)_FILES += kexploit/kexploit_opa334.m kexploit/krw.m kexploit/kutils.m kexploit/offsets.m kexploit/vnode.m
+$(APPLICATION_NAME)_FILES += kexploit/kexploit_opa334.m kexploit/terminus_bridge.m kexploit/krw.m kexploit/kutils.m kexploit/offsets.m kexploit/vnode.m
+$(APPLICATION_NAME)_FILES += $(wildcard kexploit/terminus/krw/*.m kexploit/terminus/kaslr/*.c)
+$(APPLICATION_NAME)_FILES += $(wildcard kexploit/terminus/libgrabkernel2/src/*.m kexploit/terminus/partial/src/*.m)
 $(APPLICATION_NAME)_FILES += remote/RemoteCall.m remote/Thread.m remote/VM.m remote/PAC.m remote/MigFilterBypassThread.m remote/Exception.m remote/remote_objc.m remote/SpringBoardOverlay.m
 $(APPLICATION_NAME)_FILES += sandbox_escape.m platformize.m
 $(APPLICATION_NAME)_FILES += utils/file.c utils/hexdump.c utils/process.c
@@ -60,6 +62,7 @@ $(APPLICATION_NAME)_CFLAGS += -fobjc-arc -Wno-deprecated-declarations -Wno-unuse
 $(APPLICATION_NAME)_CFLAGS += -I. -Iapp -Iapp/sources -Iesp/hud -Iapp/sources/KIF -Iapp/oxorany -Ivendor
 $(APPLICATION_NAME)_CFLAGS += -Iesp -Iesp/esp -Iesp/esp/espdraw
 $(APPLICATION_NAME)_CFLAGS += -I$(PWD) -I$(PWD)/remote -I$(PWD)/XPF/src -I$(PWD)/XPF/external/ChOma/include
+$(APPLICATION_NAME)_CFLAGS += -Ikexploit/terminus/krw -Ikexploit/terminus/kaslr -Ikexploit/terminus/libgrabkernel2/include -Ikexploit/terminus/partial/include
 UNAME_S := $(shell uname -s)
 ifeq ($(UNAME_S),Linux)
 $(APPLICATION_NAME)_CFLAGS += -I$(PWD)/utils/xpc -I$(PWD)/utils/fileport
@@ -78,7 +81,7 @@ $(APPLICATION_NAME)_PRIVATE_FRAMEWORKS += BackBoardServices GraphicsServices Spr
 $(APPLICATION_NAME)_LIBRARIES += z compression
 
 $(APPLICATION_NAME)_CODESIGN_FLAGS += -Sapp/layout/entitlements.plist
-$(APPLICATION_NAME)_RESOURCE_DIRS = ./app/layout/Resources ./app/Font
+$(APPLICATION_NAME)_RESOURCE_DIRS = ./app/layout/Resources ./app/Font ./kexploit/terminus/resources
 
 include $(THEOS_MAKE_PATH)/application.mk
 include $(THEOS_MAKE_PATH)/aggregate.mk

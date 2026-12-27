@@ -12,6 +12,7 @@
 #import "GameOffsets.h"
 #import "HUDHelper.h"
 #import "ESPPrefs.h"
+#import "../../kexploit/terminus_bridge.h"
 
 // App's own record of the user's last tap, mirrored from the Game tab so the
 // two screens cannot disagree after a stop.
@@ -28,7 +29,10 @@ static BOOL MDCurrentDeviceIsSupported(void) {
     NSArray<NSString *> *parts = [version componentsSeparatedByString:@"."];
     if (parts.count == 0) return NO;
     NSInteger major = [parts.firstObject integerValue];
-    return (major >= 16 && major < 19) || (major >= 26);
+    if (major >= 27) {
+        return terminus_is_supported_device();
+    }
+    return (major >= 16 && major < 19) || (major == 26);
 }
 
 typedef NS_ENUM(NSInteger, SettingsSection) {
@@ -209,7 +213,7 @@ typedef NS_ENUM(NSInteger, SettingsSection) {
                 // screen that is a claim rather than a measurement.
                 [cell applyIconNamed:@"checkmark.seal.fill" color:MDThemeGreen()];
                 [cell applyTitle:@"Supported"
-                         subtitle:@"iPhone: iOS 17.0–18.7.1 and 26.0–26.0.1"
+                         subtitle:@"iPhone: iOS 17.0–18.7.1, 26.0–26.0.1, 27.0–27.2.1 (Terminus)"
                             value:nil showsChevron:NO tappable:NO];
             } else {
                 // Measured, not claimed: computed from the running OS against
