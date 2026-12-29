@@ -32,6 +32,7 @@ extern uint64_t pac_mask;
 #define OFF_LABEL_AMFI_SLOT    0x08   // l_perpolicy[0]
 
 static int pz_find_ucred(uint64_t proc, uint64_t *out) {
+    if (!proc || !K(proc) || off_proc_ro_p_ucred == 0) return -1;
     uint64_t proc_ro = S(early_kread64(proc + OFF_PROC_PROC_RO));
     if (!K(proc_ro)) return -1;
 
@@ -50,6 +51,10 @@ static int pz_find_ucred(uint64_t proc, uint64_t *out) {
 }
 
 int platformize_self(uint64_t self_proc) {
+    if (terminus_is_active()) {
+        NSLog(@"[PLT] platformize_self skipped on Terminus iOS 27+ backend (fail-closed guard)");
+        return -1;
+    }
     if (!self_proc) { NSLog(@"[PLT] self_proc NULL"); return -1; }
 
     uint64_t launchd = proc_find_by_name("launchd");

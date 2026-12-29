@@ -748,7 +748,7 @@ static uint64_t rc_find_tro_slot_terminus(uint64_t kstack,
                 if (slot < kernelSP || slot + 8 > stackEnd || (slot & 7ULL) != 0) continue;
                 uint64_t spilled = 0;
                 memcpy(&spilled, stackBuf + (size_t)(slot - kernelSP), sizeof(spilled));
-                if (!is_kaddr_valid(terminus_canonicalize_ptr(spilled))) continue;
+                if (!matchesTro(spilled)) continue;
                 retSlot = slot;
                 retMatches++;
             }
@@ -781,9 +781,9 @@ static uint64_t rc_find_tro_slot_terminus(uint64_t kstack,
         if (!is_kaddr_valid(addr)) continue;
         uint64_t v = kread64(addr);
         if (matchesTro(v)) {
-            if (!expectMask ||
-                kread64(addr + 0x18) == expectMask ||
-                kread64(addr + 0x10) == expectMask) {
+            if (expectMask &&
+                (kread64(addr + 0x18) == expectMask ||
+                 kread64(addr + 0x10) == expectMask)) {
                 return addr;
             }
         }
@@ -974,6 +974,13 @@ bool set_exception_port_on_thread(mach_port_t exceptionPort, uint64_t currThread
                            __FUNCTION__, __LINE__, tro);
                     continue;
                 }
+                uint64_t slotNow = kread64(slotAddr);
+                if (slotNow != g_RC_dummyThreadTro &&
+                    terminus_canonicalize_ptr(slotNow) != terminus_canonicalize_ptr(g_RC_dummyThreadTro)) {
+                    printf("[%s:%d] tro slot drifted pre-write got=%#llx want=%#llx\n",
+                           __FUNCTION__, __LINE__, slotNow, g_RC_dummyThreadTro);
+                    continue;
+                }
                 if (rc_patch_tro_slot(slotAddr, g_RC_dummyThreadTro, tro)) {
                     success = true;
                     break;
@@ -1120,6 +1127,10 @@ static bool tro_swap_thread_op(uint64_t targetThread,
             continue;
         uint64_t tro = thread_get_t_tro(targetThread);
         if (!is_kaddr_valid(tro))
+            continue;
+        uint64_t slotNow = kread64(slotAddr);
+        if (slotNow != g_RC_dummyThreadTro &&
+            terminus_canonicalize_ptr(slotNow) != terminus_canonicalize_ptr(g_RC_dummyThreadTro))
             continue;
         if (!rc_patch_tro_slot(slotAddr, g_RC_dummyThreadTro, tro))
             continue;
@@ -2359,6 +2370,22 @@ int init_remote_call(const char* process, bool useMigFilterBypass) {
         return -1;
     }
 
+    if (terminus_is_active()) {
+        if (terminus_tro_lock_return() == 0 ||
+            terminus_tro_spill_from_fp() == 0 ||
+            off_thread_t_tro == 0 ||
+            off_thread_ast == 0 ||
+            off_thread_ctid == 0 ||
+            off_thread_mutex_lck_mtx_data == 0 ||
+            off_task_task_exc_guard == 0 ||
+            off_thread_machine_flags == 0) {
+            printf("[%s:%d] Terminus runtime offsets incomplete; refusing RemoteCall init for %s\n",
+                   __FUNCTION__, __LINE__, process);
+            remote_call_note_init_failure(RemoteCallInitFailureKRWUnavailable, 0);
+            return -1;
+        }
+    }
+
     uint64_t procAddr;
     if (g_RC_targetProcOverride) {
         procAddr = g_RC_targetProcOverride;
@@ -2391,6 +2418,15 @@ int init_remote_call(const char* process, bool useMigFilterBypass) {
                __FUNCTION__, __LINE__, process, selfTask);
         remote_call_note_init_failure(RemoteCallInitFailureInvalidTask, targetPid);
         return -1;
+    }
+    if (terminus_is_active()) {
+        uint64_t selfPortTask = task_get_ipc_port_kobject(selfTask, mach_task_self_);
+        if (terminus_canonicalize_ptr(selfPortTask) != terminus_canonicalize_ptr(selfTask)) {
+            printf("[%s:%d] Terminus IPC verification failed selfTask=%#llx kobj=%#llx\n",
+                   __FUNCTION__, __LINE__, selfTask, selfPortTask);
+            remote_call_note_init_failure(RemoteCallInitFailureInvalidTask, targetPid);
+            return -1;
+        }
     }
     RC_DEBUG("[%s:%d] targetTask=%#llx selfTask=%#llx\n",
              __FUNCTION__, __LINE__, g_RC_taskAddr, selfTask);

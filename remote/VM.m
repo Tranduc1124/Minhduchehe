@@ -19,8 +19,14 @@
 
 #define VM_PAGE_PACKED_PTR_BITS                         31
 #define VM_PAGE_PACKED_PTR_SHIFT                        6
-#define VM_KERNEL_POINTER_SIGNIFICANT_BITS              38
 #define PAGE_MASK_K         (PAGE_SIZE - 1ULL)
+
+static inline uint32_t vm_kernel_pointer_significant_bits(void) {
+    if (terminus_is_active()) {
+        return terminus_uses_42bit_va() ? 41U : 38U;
+    }
+    return 38U;
+}
 
 // Size of a "VM map copies" zone element, as reported by the kernel's own
 // bound check in the 2026-09-26 10:39 panic: "object ... of size 72".
@@ -249,7 +255,7 @@ uint64_t vm_map_find_entry(uint64_t vm_map_ptr, uint64_t address)
 
 bool VM_PACKING_IS_BASE_RELATIVE(struct VmPackingParams *p)
 {
-    return (p->vmpp_bits + p->vmpp_shift) <= VM_KERNEL_POINTER_SIGNIFICANT_BITS;
+    return (p->vmpp_bits + p->vmpp_shift) <= vm_kernel_pointer_significant_bits();
 }
 
 uint64_t vm_unpack_pointer(uint64_t packed, struct VmPackingParams *params)
@@ -270,12 +276,16 @@ uint64_t vm_unpack_pointer(uint64_t packed, struct VmPackingParams *params)
 
 uint64_t vm_pack_pointer(uint64_t ptr, struct VmPackingParams *params)
 {
+    if (terminus_is_active() && ptr) {
+        ptr = terminus_canonicalize_ptr(ptr);
+    }
     if (!params->vmpp_base_relative)
     {
         return ptr >> params->vmpp_shift;
     }
     if (ptr)
     {
+        if (ptr < params->vmpp_base) return 0;
         return (ptr - params->vmpp_base) >> params->vmpp_shift;
     }
     return 0;
@@ -465,7 +475,7 @@ static struct VMShmem vm_create_shmem_with_object_locked(struct VMObject *object
         if (MACH_PORT_VALID(memoryObject)) mach_port_deallocate(mach_task_self_, memoryObject);
         return shmem;
     }
-    uint64_t shmemVMCopyAddr = kread64(shmemNamedEntry + off_vm_named_entry_backing_copy);
+    uint64_t shmemVMCopyAddr = kread_ptr(shmemNamedEntry + off_vm_named_entry_backing_copy);
     if (!is_kaddr_valid(shmemVMCopyAddr)) {
         mach_vm_deallocate(mach_task_self_, localAddr, PAGE_SIZE);
         if (MACH_PORT_VALID(memoryObject)) mach_port_deallocate(mach_task_self_, memoryObject);
@@ -527,10 +537,12 @@ static struct VMShmem vm_create_shmem_with_object_locked(struct VMObject *object
     // which is XNU's own vm_map_copy_first_entry() macro. offsetof(entry,
     // vme_object_or_delta) stays 0x3c, but it is now applied to the entry
     // and no longer to the copy.
-    uint64_t nextAddr = kread64(shmemVMCopyAddr + VME_COPY_FIRST_ENTRY);
-    if (!is_kaddr_valid(nextAddr)) {
-        printf("[DS][%s:%d] vm_map_copy_first_entry invalid 0x%llx\n", __FUNCTION__, __LINE__,
-               (unsigned long long)nextAddr);
+    uint64_t nextAddr = kread_ptr(shmemVMCopyAddr + VME_COPY_FIRST_ENTRY);
+    uint32_t copyNentries = kread32(shmemVMCopyAddr + 0x38);
+    if (!is_kaddr_valid(nextAddr) || copyNentries != 1) {
+        printf("[DS][%s:%d] vm_map_copy invalid first_entry=0x%llx nentries=%u\n",
+               __FUNCTION__, __LINE__,
+               (unsigned long long)nextAddr, copyNentries);
         mach_vm_deallocate(mach_task_self(), localAddr, PAGE_SIZE);
         if (MACH_PORT_VALID(memoryObject)) mach_port_deallocate(mach_task_self_, memoryObject);
         return shmem;
@@ -705,7 +717,58 @@ static struct VMShmem vm_create_shmem_with_object_locked(struct VMObject *object
     params.vmpp_bits  = VM_PAGE_PACKED_PTR_BITS;
     params.vmpp_shift = VM_PAGE_PACKED_PTR_SHIFT;
     params.vmpp_base_relative = VM_PACKING_IS_BASE_RELATIVE(&params) ? 1 : 0;
-    uint64_t packedPointer = vm_pack_pointer(object->address, &params);
+
+    const uint32_t origOD = (uint32_t)entry.vme_object_or_delta;
+    uint64_t existingObj = vm_unpack_pointer((uint64_t)origOD, &params);
+    if (!is_kaddr_valid(existingObj)) {
+        printf("[DS][%s:%d] REFUSE hijack: existing entry.vme_object invalid 0x%llx (raw=0x%x)\n",
+               __FUNCTION__, __LINE__, (unsigned long long)existingObj, (unsigned)origOD);
+        mach_vm_deallocate(mach_task_self_, localAddr, PAGE_SIZE);
+        if (MACH_PORT_VALID(memoryObject)) mach_port_deallocate(mach_task_self_, memoryObject);
+        return shmem;
+    }
+
+    uint64_t cleanObjAddr = terminus_is_active() ? terminus_canonicalize_ptr(object->address) : object->address;
+    uint64_t packedPointer = vm_pack_pointer(cleanObjAddr, &params);
+    uint64_t unpackedCheck = (packedPointer <= UINT32_MAX)
+        ? vm_unpack_pointer((uint32_t)packedPointer, &params) : 0;
+    if (packedPointer == 0 || packedPointer > UINT32_MAX || unpackedCheck != cleanObjAddr) {
+        printf("[DS][%s:%d] REFUSE hijack: pack round-trip failed obj=0x%llx packed=0x%llx unpacked=0x%llx\n",
+               __FUNCTION__, __LINE__,
+               (unsigned long long)cleanObjAddr,
+               (unsigned long long)packedPointer,
+               (unsigned long long)unpackedCheck);
+        mach_vm_deallocate(mach_task_self_, localAddr, PAGE_SIZE);
+        if (MACH_PORT_VALID(memoryObject)) mach_port_deallocate(mach_task_self_, memoryObject);
+        return shmem;
+    }
+
+    const uint32_t NE_NONE = 0xFFFFFFFFu;
+    uint32_t preOffAt = NE_NONE;
+    {
+        enum { NE_DUMP_BYTES = 0x30 };
+        uint8_t ne[NE_DUMP_BYTES];
+        kreadbuf(shmemNamedEntry, ne, sizeof(ne));
+        const uint64_t neCopySize = kread64(shmemVMCopyAddr + 0x10);
+        uint32_t sizeAt = NE_NONE;
+        for (uint32_t off = 0x10; off <= 0x28; off += 8) {
+            uint64_t v = 0;
+            memcpy(&v, ne + off, sizeof(v));
+            if (v == neCopySize) { sizeAt = off; break; }
+        }
+        preOffAt = (sizeAt == NE_NONE) ? NE_NONE : (sizeAt - 8);
+    }
+    if (preOffAt == NE_NONE || preOffAt + sizeof(uint64_t) > VNE_BLOCK_BYTES) {
+        static uint32_t s_preSkipLogged = 0;
+        if (s_preSkipLogged < 4) {
+            s_preSkipLogged++;
+            NSLog(@"[DS] named_entry.offset not located pre-write (got 0x%x, block 0x%x) — aborting safely",
+                  (unsigned)preOffAt, (unsigned)VNE_BLOCK_BYTES);
+        }
+        mach_vm_deallocate(mach_task_self_, localAddr, PAGE_SIZE);
+        if (MACH_PORT_VALID(memoryObject)) mach_port_deallocate(mach_task_self_, memoryObject);
+        return shmem;
+    }
 
     uint64_t liveSize = kread64(object->address + off_vm_object_vo_un1_vou_size);
     uint32_t refCount = kread32(object->address + off_vm_object_ref_count);
@@ -842,75 +905,15 @@ static struct VMShmem vm_create_shmem_with_object_locked(struct VMObject *object
     // never reads it on this path.
     // ---------------------------------------------------------------------
     {
-        enum { NE_DUMP_BYTES = 0x30 };
-
-        // The read stays because the copySize search below consumes it. What went
-        // is the hex rendering of it -- 96 nibble conversions per remap to format
-        // a string nobody reads -- and the NSLog below that printed it.
-        uint8_t ne[NE_DUMP_BYTES];
-        kreadbuf(shmemNamedEntry, ne, sizeof(ne));
-
-        // vm_map_copy.size, written by vm_named_entry_associate_vm_object().
-        const uint64_t copySize = kread64(shmemVMCopyAddr + 0x10);
-
-        // 8-byte-aligned fields of vm_named_entry in [0x10, 0x28] are, in
-        // order, backing / offset / size / data_offset for the xnu-10063
-        // layout. backing is a live kernel pointer, offset and data_offset are
-        // 0, size is the copy's size: exactly one match.
-        const uint32_t NE_NONE = 0xFFFFFFFFu;
-        uint32_t sizeAt = NE_NONE;
-        for (uint32_t off = 0x10; off <= 0x28; off += 8) {
-            uint64_t v = 0;
-            memcpy(&v, ne + off, sizeof(v));
-            if (v == copySize) { sizeAt = off; break; }
-        }
-        const uint32_t offAt = (sizeAt == NE_NONE) ? NE_NONE : (sizeAt - 8);
-
-        // sizeAt and offAt are derived below and still used; only the dump went.
-        (void)copySize;
-
-        if (offAt != NE_NONE && offAt + sizeof(uint64_t) <= VNE_BLOCK_BYTES) {
-            const uint64_t newOffset = pageObjectOffset;
-            if (terminus_is_active()) {
-                kwrite64(shmemNamedEntry + offAt, newOffset);
-            } else {
-                uint8_t blk[EARLY_KRW_LENGTH];
-                kreadbuf(shmemNamedEntry, blk, sizeof(blk));
-                memcpy(blk + offAt, &newOffset, sizeof(newOffset));
-                early_kwrite32bytes(shmemNamedEntry, blk);
-            }
-
-            // The readback that used to sit here is gone with the log, and that is
-            // a deliberate removal rather than an oversight: it existed only to be
-            // printed. Nothing ever branched on it -- unlike the
-            // vme_object_or_delta readback above, which guards the mapping and so
-            // has to stay -- so once the NSLog went the read had no consumer and
-            // cost 2 syscalls per remap to produce a number nobody looked at.
-            //
-            // Worth knowing, since it is now invisible: this kernel write is
-            // never verified. If a write to vm_named_entry.offset silently fails,
-            // the memory entry keeps pointing at the wrong place in the object and
-            // the mapping reads wrong bytes while looking successful. Giving this
-            // the same guard the other write has is a behaviour change and was not
-            // part of removing the logs; it is a separate decision.
+        const uint32_t offAt = preOffAt;
+        const uint64_t newOffset = pageObjectOffset;
+        if (terminus_is_active()) {
+            kwrite64(shmemNamedEntry + offAt, newOffset);
         } else {
-            static uint32_t s_skipLogged = 0;
-            if (s_skipLogged < 4) {
-                s_skipLogged++;
-                NSLog(@"[DS] named_entry.offset not located (got 0x%x, writable "
-                      @"block is [0x00,0x%x)) — aborting remap",
-                      (unsigned)offAt, (unsigned)VNE_BLOCK_BYTES);
-            }
-            if (bumpedRef) {
-                uint32_t rc = kread32(object->address + off_vm_object_ref_count);
-                if (rc > 0) kwrite32(object->address + off_vm_object_ref_count, rc - 1);
-                bumpedRef = NO;
-            }
-            mach_vm_deallocate(mach_task_self_, localAddr, PAGE_SIZE);
-            if (MACH_PORT_VALID(memoryObject)) {
-                mach_port_deallocate(mach_task_self_, memoryObject);
-            }
-            return shmem;
+            uint8_t blk[EARLY_KRW_LENGTH];
+            kreadbuf(shmemNamedEntry, blk, sizeof(blk));
+            memcpy(blk + offAt, &newOffset, sizeof(newOffset));
+            early_kwrite32bytes(shmemNamedEntry, blk);
         }
     }
 
@@ -929,6 +932,18 @@ static struct VMShmem vm_create_shmem_with_object_locked(struct VMObject *object
     if (ret != KERN_SUCCESS) {
         printf("[DS][%s:%d] mach_vm_map failed: %s\n", __FUNCTION__, __LINE__, mach_error_string(ret));
         mappedAddr = 0;
+        // Restore original vme_object_or_delta BEFORE tearing down memoryObject
+        // and rolling back the manual refCount bump, so XNU doesn't double-drop
+        // object->address.
+        const uint64_t odOff = offsetof(struct vm_map_entry, vme_object_or_delta);
+        if (terminus_is_active()) {
+            kwrite32(nextAddr + odOff, origOD);
+        } else {
+            uint8_t blk[EARLY_KRW_LENGTH];
+            kreadbuf(nextAddr + VME_BLOCK_HI, blk, sizeof(blk));
+            memcpy(blk + (odOff - VME_BLOCK_HI), &origOD, sizeof(origOD));
+            early_kwrite32bytes(nextAddr + VME_BLOCK_HI, blk);
+        }
         if (MACH_PORT_VALID(memoryObject)) {
             mach_port_deallocate(mach_task_self_, memoryObject);
             memoryObject = MACH_PORT_NULL;

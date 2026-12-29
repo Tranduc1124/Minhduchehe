@@ -66,7 +66,7 @@ extern uint64_t pac_mask;
 static void patch_ext(uint64_t ext) {
     uint64_t da = early_kread64(ext + OFF_EXT_DATA);
     uint64_t dl = early_kread64(ext + OFF_EXT_DATALEN);
-    if (K(da) && dl > 0) {
+    if (K(da) && dl >= KRW_LEN && dl <= 4096) {
         uint8_t buf[KRW_LEN];
         early_kread(da, buf, KRW_LEN);
         buf[0] = '/'; buf[1] = 0;
@@ -95,7 +95,8 @@ static void set_rw_class(uint64_t hdr) {
     uint64_t ext = S(early_kread64(hdr + 0x8));
     if (!K(ext)) return;
     uint64_t da = early_kread64(ext + OFF_EXT_DATA);
-    if (!K(da)) return;
+    uint64_t dl = early_kread64(ext + OFF_EXT_DATALEN);
+    if (!K(da) || dl < 96 || dl > 4096) return;
 
     const char *rw = "com.apple.app-sandbox.read-write";
     uint8_t b1[KRW_LEN], b2[KRW_LEN];
@@ -113,6 +114,10 @@ static void set_rw_class(uint64_t hdr) {
 #pragma mark - Main entry
 
 int sandbox_escape(uint64_t self_proc) {
+    if (terminus_is_active()) {
+        NSLog(@"[SBX] sandbox_escape skipped on Terminus iOS 27+ backend (fail-closed guard)");
+        return -1;
+    }
     if (!self_proc) { NSLog(@"[SBX] self_proc is NULL"); return -1; }
 
     uint64_t proc_ro_raw = early_kread64(self_proc + OFF_PROC_PROC_RO);
@@ -216,7 +221,7 @@ int sandbox_escape(uint64_t self_proc) {
 // NO heuristic scanning — scanning could match a freed cred object
 // and cause zone-cred use-after-free panic on iOS 17.5.1!
 static uint64_t sbx_ucredbyproc(uint64_t proc) {
-    if (!proc) return 0;
+    if (!proc || !K(proc) || off_proc_ro_p_ucred == 0) return 0;
     uint64_t proc_ro = S(early_kread64(proc + OFF_PROC_PROC_RO));
     if (!K(proc_ro)) return 0;
 
@@ -232,6 +237,10 @@ static uint64_t sbx_ucredbyproc(uint64_t proc) {
 }
 
 int sandbox_elevate_to_root(uint64_t self_proc) {
+    if (terminus_is_active()) {
+        NSLog(@"[SBX] sandbox_elevate_to_root skipped on Terminus iOS 27+ backend (fail-closed guard)");
+        return -1;
+    }
     if (!self_proc) {
         NSLog(@"[SBX] elevate: failed to get our proc");
         return -1;
