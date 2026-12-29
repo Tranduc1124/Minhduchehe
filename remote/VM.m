@@ -399,7 +399,9 @@ static struct VMObject vm_get_object_impl(uint64_t map, uint64_t address, uint64
                              (unsigned long long)vmeObject, (unsigned long long)rawObj);
             return result;
         }
-        uint64_t objectOffs = ew[4] << terminus_vm_offset_shift();
+        // iOS 27.2 v2 vm_map_entry packs { vme_alias:12, vme_offset:52 } at +0x30
+        // (lower 12 bits = VM_MEMORY_* alias tag, upper bits = 4KB-page-aligned byte offset).
+        uint64_t objectOffs = ew[6] & ~0xfffULL;
         uint64_t entryOffs  = (address - start) + objectOffs;
         result.vmAddress    = address;
         result.address      = vmeObject;

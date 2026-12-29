@@ -118,16 +118,32 @@ static BOOL boot_verify_local_vm_remap(void) {
     }
     mach_vm_deallocate(mach_task_self_, testBuf, 0x8000ULL);
 
+    BOOL ok3 = NO;
+    uint64_t readback3 = 0;
+    const char *why3 = "";
     if (ok1 && ok2) {
-        L(@"OK VM remap self-check passed (task_map=0x%llx, offset=OK)", (unsigned long long)selfMap);
+        static const uint64_t kConstCanary = 0x5249544D41444131ULL;
+        struct VMShmem mapped3 = vm_map_remote_page(selfMap, (uint64_t)(uintptr_t)&kConstCanary);
+        readback3 = mapped3.localAddress ? *(volatile uint64_t *)(uintptr_t)mapped3.localAddress : 0;
+        ok3 = (mapped3.localAddress != 0 && readback3 == kConstCanary);
+        if (!ok3) why3 = vm_last_diag_error() ?: "const remap mismatch";
+        if (mapped3.localAddress) mach_vm_deallocate(mach_task_self_, (mach_vm_address_t)mapped3.localAddress, 0x4000ULL);
+        if (mapped3.port) mach_port_deallocate(mach_task_self_, (mach_port_name_t)mapped3.port);
+    }
+
+    if (ok1 && ok2 && ok3) {
+        L(@"OK VM remap self-check passed (task_map=0x%llx, offset=OK, const=OK)", (unsigned long long)selfMap);
         return YES;
     }
     if (!ok1) {
         L(@"ERR VM remap self-check FAILED: %s (rb1=0x%llx)",
           (*why1) ? why1 : "unknown", (unsigned long long)readback1);
-    } else {
+    } else if (!ok2) {
         L(@"ERR VM offset-remap check FAILED: %s (rb2=0x%llx)",
           (*why2) ? why2 : "unknown", (unsigned long long)readback2);
+    } else {
+        L(@"ERR VM const-remap check FAILED: %s (rb3=0x%llx)",
+          (*why3) ? why3 : "unknown", (unsigned long long)readback3);
     }
     return NO;
 }
