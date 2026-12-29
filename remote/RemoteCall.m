@@ -197,6 +197,7 @@ typedef struct RemoteCallState {
     // SpringBoard takes a SIGBUS. That is the crash this was written for.
     bool crossingPoisoned;
     bool wedgeKeepPorts;
+    bool creatorParkAbortedUnchanged;
 } RemoteCallState;
 
 static RemoteCallState g_RC_defaultState = { .success = true, .stableExceptionTimeoutFloorMS = 10000 };
@@ -257,6 +258,7 @@ static void remote_call_pop_state(RemoteCallState *previous)
 #define g_RC_vphoneBridge            (remote_call_current_state()->vphoneBridge)
 #define g_RC_crossingPoisoned        (remote_call_current_state()->crossingPoisoned)
 #define g_RC_wedgeKeepPorts          (remote_call_current_state()->wedgeKeepPorts)
+#define g_RC_creatorParkAbortedUnchanged (remote_call_current_state()->creatorParkAbortedUnchanged)
 
 static void remote_call_note_init_failure(RemoteCallInitFailure failure, uint32_t pid)
 {
@@ -1227,7 +1229,7 @@ uint64_t do_remote_call_temp_internal(int timeout, const char *name,
         g_RC_success = false;
         return 0;
     }
-    RC_DIAG("temp/%s wait1 PC=0x%llx LR=0x%llx exc=%u id=%d flags=0x%x code=0x%llx opts=[0x%x,0x%x] (expect 0x101)",
+    RC_DIAG("temp/%s wait1 PC=0x%llx LR=0x%llx exc=%u id=%d flags=0x%x code=0x%llx/0x%llx opts=[0x%x,0x%x] (expect 0x101)",
             name ?: "?",
             (unsigned long long)native_strip(exc.threadState.__pc),
             (unsigned long long)native_strip(exc.threadState.__lr),
@@ -1235,6 +1237,7 @@ uint64_t do_remote_call_temp_internal(int timeout, const char *name,
             (int)exc.Head.msgh_id,
             (unsigned)exc.threadState.__flags,
             (unsigned long long)exc.codeFirst,
+            (unsigned long long)exc.codeSecond,
             (g_RC_threadList.count > 0) ? (unsigned)thread_get_options(g_RC_threadList[0].unsignedLongLongValue) : 0u,
             (g_RC_threadList.count > 1) ? (unsigned)thread_get_options(g_RC_threadList[1].unsignedLongLongValue) : 0u);
 
@@ -1248,6 +1251,19 @@ uint64_t do_remote_call_temp_internal(int timeout, const char *name,
                 (unsigned long long)native_strip(exc.threadState.__pc),
                 (unsigned long long)native_strip(exc.threadState.__sp),
                 (unsigned)exc.flavor);
+        g_RC_success = false;
+        return 0;
+    }
+
+    uint64_t wait1PC = native_strip(exc.threadState.__pc);
+    if (wait1PC != FAKE_PC_TROJAN_CREATOR && wait1PC != FAKE_LR_TROJAN_CREATOR) {
+        RC_DIAG("temp/%s ABORT unexpected wait1 PC=0x%llx — replying unchanged",
+                name ?: "?", (unsigned long long)wait1PC);
+        for (NSNumber *t in g_RC_threadList) {
+            clear_guard_exception(t.unsignedLongLongValue);
+        }
+        (void)reply_with_state_kr(&exc, &exc.threadState);
+        g_RC_creatorParkAbortedUnchanged = true;
         g_RC_success = false;
         return 0;
     }
@@ -1652,7 +1668,7 @@ static void fail_after_creator_park(RemoteCallInitFailure why, int targetPid)
 {
     remote_call_note_init_failure(why, targetPid);
     bool wedged = false;
-    if (g_RC_trojanThreadAddr && g_RC_firstExceptionPort) {
+    if (!g_RC_creatorParkAbortedUnchanged && g_RC_trojanThreadAddr && g_RC_firstExceptionPort) {
         if (!restore_trojan_thread(&g_RC_originalState)) {
             printf("[%s:%d] restore after FAKE_PC park failed — SB may WATCHDOG\n",
                    __FUNCTION__, __LINE__);
@@ -1969,6 +1985,7 @@ int destroy_remote_call_internal(void) {
     // poison or to protect. This is also the teardown that releases any ports a
     // wedged abandon had to keep.
     g_RC_crossingPoisoned = false;
+    g_RC_creatorParkAbortedUnchanged = false;
     g_RC_wedgeKeepPorts = false;
     g_RC_vphoneBridge = false;
     g_RC_trojanMem = 0;
@@ -2246,6 +2263,7 @@ int init_remote_call(const char* process, bool useMigFilterBypass) {
     // holding it is two mach ports for the life of the process, which is nothing
     // next to a SpringBoard that cannot be brought back without a respawn.
     g_RC_crossingPoisoned = false;
+    g_RC_creatorParkAbortedUnchanged = false;
 
     if (cyanide_vphone_debug_build() &&
         process && strcmp(process, "SpringBoard") == 0) {
@@ -2350,6 +2368,7 @@ int init_remote_call(const char* process, bool useMigFilterBypass) {
     }
 
     // Make sure the task won't crash after we handle an exception.
+    uint32_t preGuard = (off_task_task_exc_guard != 0) ? kread32(g_RC_taskAddr + off_task_task_exc_guard) : 0;
     if (disable_excguard_kill(g_RC_taskAddr) != 0) {
         printf("[%s:%d] failed to prepare task_exc_guard for %s task=%#llx\n",
                __FUNCTION__, __LINE__, process, g_RC_taskAddr);
@@ -2358,6 +2377,8 @@ int init_remote_call(const char* process, bool useMigFilterBypass) {
         remote_call_note_init_failure(RemoteCallInitFailureTaskGuard, targetPid);
         return -1;
     }
+    uint32_t postGuard = (off_task_task_exc_guard != 0) ? kread32(g_RC_taskAddr + off_task_task_exc_guard) : 0;
+    RC_DIAG("task_exc_guard 0x%x -> 0x%x", preGuard, postGuard);
 
     mach_exception_code_t guardCode = 0;
     EXC_GUARD_ENCODE_TYPE(guardCode, GUARD_TYPE_MACH_PORT);
@@ -2658,6 +2679,14 @@ int init_remote_call(const char* process, bool useMigFilterBypass) {
     if (!g_RC_trojanThreadAddr)
         g_RC_trojanThreadAddr = firstThread;
 
+    uint64_t trojanUpcb = (is_kaddr_valid(g_RC_trojanThreadAddr) && off_thread_machine_upcb != 0)
+        ? kread_ptr(g_RC_trojanThreadAddr + off_thread_machine_upcb) : 0;
+    uint32_t upcbPcOff = (is_kaddr_valid(trojanUpcb) &&
+                          native_strip(kread64(trojanUpcb + 0x108)) == native_strip(exc.threadState.__pc))
+        ? 0x108u : off_arm_saved_state64_pc;
+    uint64_t upcbPrePC = (is_kaddr_valid(trojanUpcb) && upcbPcOff != 0)
+        ? native_strip(kread64(trojanUpcb + upcbPcOff)) : 0;
+
     arm_thread_state64_internal newState = exc.threadState;
     sign_state(g_RC_trojanThreadAddr, &newState, FAKE_PC_TROJAN_CREATOR, FAKE_LR_TROJAN_CREATOR);
     RC_DIAG("creator-park signer=0x%llx signedPC=0x%llx signedLR=0x%llx flags=0x%x",
@@ -2666,8 +2695,15 @@ int init_remote_call(const char* process, bool useMigFilterBypass) {
             (unsigned long long)newState.__lr,
             (unsigned)newState.__flags);
     rc_prepare_exception_reply(g_RC_trojanThreadAddr);
-    reply_with_state(&exc, &newState);
-    RC_DIAG("creator replied — next getpid must consume PC=0x101");
+    kern_return_t parkKr = reply_with_state_kr(&exc, &newState);
+    usleep(5000);
+    uint64_t upcbPostPC = (is_kaddr_valid(trojanUpcb) && upcbPcOff != 0)
+        ? native_strip(kread64(trojanUpcb + upcbPcOff)) : 0;
+    uint16_t postOpts = (off_thread_options != 0) ? thread_get_options(g_RC_trojanThreadAddr) : 0;
+    uint32_t postAst = (off_thread_ast != 0) ? kread32(g_RC_trojanThreadAddr + off_thread_ast) : 0;
+    RC_DIAG("creator-reply kr=0x%x off=0x%x upcb=0x%llx->0x%llx opts=0x%x ast=0x%x",
+            parkKr, upcbPcOff, (unsigned long long)upcbPrePC, (unsigned long long)upcbPostPC,
+            (unsigned)postOpts, postAst);
 
     // Cyanide TaskRop/RemoteCall.m: after creator reply there is NO wait/repark.
     // The 1500ms loop above is the PRE-creator drain (same as Cyanide). Post-reply
