@@ -123,8 +123,11 @@ static BOOL boot_verify_local_vm_remap(void) {
     const char *why3 = "";
     if (ok1 && ok2) {
         static const uint64_t kConstCanary = 0x5249544D41444131ULL;
-        struct VMShmem mapped3 = vm_map_remote_page(selfMap, (uint64_t)(uintptr_t)&kConstCanary);
-        readback3 = mapped3.localAddress ? *(volatile uint64_t *)(uintptr_t)mapped3.localAddress : 0;
+        uint64_t constAddr = (uint64_t)(uintptr_t)&kConstCanary;
+        struct VMShmem mapped3 = vm_map_remote_page(selfMap, constAddr);
+        readback3 = mapped3.localAddress
+            ? *(volatile uint64_t *)(uintptr_t)(mapped3.localAddress + (constAddr & 0x3fffULL))
+            : 0;
         ok3 = (mapped3.localAddress != 0 && readback3 == kConstCanary);
         if (!ok3) why3 = vm_last_diag_error() ?: "const remap mismatch";
         if (mapped3.localAddress) mach_vm_deallocate(mach_task_self_, (mach_vm_address_t)mapped3.localAddress, 0x4000ULL);
