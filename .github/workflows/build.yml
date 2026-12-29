@@ -33,7 +33,12 @@ jobs:
           echo "THEOS=$THEOS" >> $GITHUB_ENV
 
       - name: Install ldid
-        run: brew install ldid
+        run: |
+          ARCH=$(uname -m)
+          curl -fsSL "https://github.com/ProcursusTeam/ldid/releases/download/v2.1.5-procursus8/ldid_macosx_${ARCH}" -o /usr/local/bin/ldid
+          chmod +x /usr/local/bin/ldid
+          xattr -c /usr/local/bin/ldid || true
+          command -v ldid
 
       - name: Build Both Brands (MINDO & MINDO X VanhDz)
         run: |
