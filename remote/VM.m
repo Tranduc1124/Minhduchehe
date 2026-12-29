@@ -485,9 +485,11 @@ static struct VMShmem vm_create_shmem_with_object_locked(struct VMObject *object
     uint64_t objectSize = kread64(object->address + off_vm_object_vo_un1_vou_size);
     if (objectSize < PAGE_SIZE || pageObjectOffset >= objectSize ||
         (objectSize - pageObjectOffset) < PAGE_SIZE) {
-        vm_set_diag_fail("objSize=0x%llx pageOff=0x%llx obj=0x%llx",
+        vm_set_diag_fail("objSize=0x%llx pageOff=0x%llx obj=0x%llx o10=%llx o20=%llx",
                          (unsigned long long)objectSize, (unsigned long long)pageObjectOffset,
-                         (unsigned long long)object->address);
+                         (unsigned long long)object->address,
+                         (unsigned long long)kread64(object->address + 0x10),
+                         (unsigned long long)kread64(object->address + 0x20));
         static uint32_t s_pastSizeLogged = 0;
         if (s_pastSizeLogged < 4) {
             s_pastSizeLogged++;
@@ -595,10 +597,13 @@ static struct VMShmem vm_create_shmem_with_object_locked(struct VMObject *object
     uint64_t nextAddr = kread_ptr(shmemVMCopyAddr + VME_COPY_FIRST_ENTRY);
     uint32_t copyNentries = kread32(shmemVMCopyAddr + 0x38);
     if (!is_kaddr_valid(nextAddr) || copyNentries != 1) {
-        vm_set_diag_fail("vm_map_copy first_entry=0x%llx nent=%u c10=0x%llx c20=0x%llx",
+        vm_set_diag_fail("vm_map_copy first_entry=0x%llx nent=%u c00=%llx c10=%llx c18=%llx c20=%llx c38=%llx",
                          (unsigned long long)nextAddr, copyNentries,
+                         (unsigned long long)kread64(shmemVMCopyAddr + 0x00),
                          (unsigned long long)kread64(shmemVMCopyAddr + 0x10),
-                         (unsigned long long)kread64(shmemVMCopyAddr + 0x20));
+                         (unsigned long long)kread64(shmemVMCopyAddr + 0x18),
+                         (unsigned long long)kread64(shmemVMCopyAddr + 0x20),
+                         (unsigned long long)kread64(shmemVMCopyAddr + 0x38));
         printf("[DS][%s:%d] vm_map_copy invalid first_entry=0x%llx nentries=%u\n",
                __FUNCTION__, __LINE__,
                (unsigned long long)nextAddr, copyNentries);
@@ -823,7 +828,12 @@ static struct VMShmem vm_create_shmem_with_object_locked(struct VMObject *object
         preOffAt = (sizeAt == NE_NONE) ? NE_NONE : (sizeAt - 8);
     }
     if (preOffAt == NE_NONE || preOffAt + sizeof(uint64_t) > VNE_BLOCK_BYTES) {
-        vm_set_diag_fail("ne offset miss preOffAt=0x%x", (unsigned)preOffAt);
+        vm_set_diag_fail("ne offset miss preOffAt=0x%x ne0=%llx ne10=%llx ne18=%llx ne20=%llx",
+                         (unsigned)preOffAt,
+                         (unsigned long long)kread64(shmemNamedEntry + 0x00),
+                         (unsigned long long)kread64(shmemNamedEntry + 0x10),
+                         (unsigned long long)kread64(shmemNamedEntry + 0x18),
+                         (unsigned long long)kread64(shmemNamedEntry + 0x20));
         static uint32_t s_preSkipLogged = 0;
         if (s_preSkipLogged < 4) {
             s_preSkipLogged++;
