@@ -398,11 +398,12 @@ bool pac_verify_jop_offset_causal(uint64_t remoteThreadAddr, uint32_t candRopOff
         return false;
     }
 
-    // Flip bits in candidate jop_pid (APIAKey): real jop_pid causes __pc PAC auth fault
-    // before pacia x16,x17 executes, leaving __x[16] == testPtr instead of expectedSig.
+    // Mutating candidate jop_pid (APIAKey) must alter execution of pacia x16,x17 on
+    // pacThread: either __pc auth traps early leaving __x[16] == testPtr, or the
+    // context-switched APIAKey produces a distinct valid signature on testPtr.
     thread_set_pac_keys(pacThreadAddr, keyA, keyB ^ 0x1000000000000001ULL);
 
-    bool mutatedBlocked = false;
+    bool mutatedObserved = false;
     kr = thread_resume(pacThread);
     if (kr != KERN_SUCCESS) {
         if (outStage) *outStage = "resume";
@@ -421,12 +422,13 @@ bool pac_verify_jop_offset_causal(uint64_t remoteThreadAddr, uint32_t candRopOff
         off_thread_machine_jop_pid = (uint32_t)savedJop;
         return false;
     }
-    if (outMutX16) *outMutX16 = exc.threadState.__x[16];
-    mutatedBlocked = (exc.threadState.__x[16] == testPtr);
+    uint64_t mutX16 = exc.threadState.__x[16];
+    if (outMutX16) *outMutX16 = mutX16;
+    mutatedObserved = (mutX16 != 0 && mutX16 != expectedSig && native_strip(mutX16) == testPtr);
     pac_cleanup(pacThread, exceptionPort, stack);
 
-    if (!mutatedBlocked) {
-        if (outStage) *outStage = "mutated_did_not_block";
+    if (!mutatedObserved) {
+        if (outStage) *outStage = "mutated_unchanged";
         off_thread_machine_rop_pid = (uint32_t)savedRop;
         off_thread_machine_jop_pid = (uint32_t)savedJop;
         pac_invalidate_thread_keys();
