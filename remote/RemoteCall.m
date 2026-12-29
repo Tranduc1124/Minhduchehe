@@ -723,13 +723,9 @@ static bool rc_patch_tro_slot(uint64_t slot, uint64_t dummyTro, uint64_t targetT
 
 static void rc_prepare_exception_reply(uint64_t threadAddr)
 {
-    if (!terminus_is_active() || !threadAddr || !is_kaddr_valid(threadAddr)) {
-        return;
-    }
-    uint16_t opts = thread_get_options(threadAddr);
-    if (opts & TH_IN_MACH_EXCEPTION_BIT) {
-        thread_set_options(threadAddr, (uint16_t)(opts & ~TH_IN_MACH_EXCEPTION_BIT));
-    }
+    // exception_deliver() owns TH_IN_MACH_EXCEPTION across reply_with_state();
+    // clearing it via KRW while in-handler corrupts thread exception state.
+    (void)threadAddr;
 }
 
 static uint64_t rc_find_tro_slot_terminus(uint64_t kstack,
