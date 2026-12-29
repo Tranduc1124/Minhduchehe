@@ -1043,12 +1043,18 @@ bool set_exception_port_on_thread(mach_port_t exceptionPort, uint64_t currThread
 
     uint32_t blockedMtx0 = thread_get_mutex(g_RC_dummyThreadAddr);
     uint32_t blockedMtx4 = kread32(g_RC_dummyThreadAddr + off_thread_mutex_lck_mtx_data + 4);
-    thread_set_mutex(g_RC_dummyThreadAddr, (dummyOrigMutex != g_RC_selfThreadCtid) ? dummyOrigMutex : 0x40000000U);
+    uint32_t unlockVal = (dummyOrigMutex != g_RC_selfThreadCtid) ? dummyOrigMutex : 0x40000000U;
+    if (terminus_is_active() && (blockedMtx0 & 0x3fffffffU) == g_RC_selfThreadCtid &&
+        (blockedMtx0 & 0x40000000U) != 0) {
+        unlockVal = blockedMtx0 & 0x40000000U;
+    }
+    thread_set_mutex(g_RC_dummyThreadAddr, unlockVal);
 
-    // Non-zero benign mask guarantees thread_set_exception_ports takes dummy's
-    // thread_mtx_lock -> unlock path and wakes waiters instead of short-circuiting.
+    // Non-zero benign mask + valid behavior/flavor forces thread_mtx_lock -> unlock,
+    // which triggers turnstile_wakeup for the waiting helper thread.
     kern_return_t krWake = thread_set_exception_ports(g_RC_dummyThreadMach, EXC_MASK_ARITHMETIC,
-                                                      MACH_PORT_NULL, EXCEPTION_DEFAULT, THREAD_STATE_NONE);
+                                                      MACH_PORT_NULL, EXCEPTION_STATE | MACH_EXCEPTION_CODES,
+                                                      ARM_THREAD_STATE64);
 
     int helperExited = 0;
     int wakeWaitedMS = 0;
@@ -1064,9 +1070,9 @@ bool set_exception_port_on_thread(mach_port_t exceptionPort, uint64_t currThread
         }
         uint32_t postMtx0 = thread_get_mutex(g_RC_dummyThreadAddr);
         uint32_t postMtx4 = kread32(g_RC_dummyThreadAddr + off_thread_mutex_lck_mtx_data + 4);
-        RC_DIAG("tro-wake ok=%d path=%d mtx=%x/%x->%x/%x ctid=%x kr=0x%x exit=%d(%dms)",
-                (int)success, findPath, blockedMtx0, blockedMtx4, postMtx0, postMtx4,
-                g_RC_selfThreadCtid, krWake, helperExited, wakeWaitedMS);
+        RC_DIAG("tro-wake ok=%d path=%d mtx=%x->%x->%x m4=%x/%x ctid=%x kr=0x%x exit=%d(%dms)",
+                (int)success, findPath, blockedMtx0, unlockVal, postMtx0,
+                blockedMtx4, postMtx4, g_RC_selfThreadCtid, krWake, helperExited, wakeWaitedMS);
     }
 
     if (useMigFilterBypass)
