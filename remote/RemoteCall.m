@@ -1227,10 +1227,16 @@ uint64_t do_remote_call_temp_internal(int timeout, const char *name,
         g_RC_success = false;
         return 0;
     }
-    RC_DIAG("temp/%s wait1 PC=0x%llx LR=0x%llx (expect 0x101 if post-creator)",
+    RC_DIAG("temp/%s wait1 PC=0x%llx LR=0x%llx exc=%u id=%d flags=0x%x code=0x%llx opts=[0x%x,0x%x] (expect 0x101)",
             name ?: "?",
             (unsigned long long)native_strip(exc.threadState.__pc),
-            (unsigned long long)native_strip(exc.threadState.__lr));
+            (unsigned long long)native_strip(exc.threadState.__lr),
+            (unsigned)exc.exception,
+            (int)exc.Head.msgh_id,
+            (unsigned)exc.threadState.__flags,
+            (unsigned long long)exc.codeFirst,
+            (g_RC_threadList.count > 0) ? (unsigned)thread_get_options(g_RC_threadList[0].unsignedLongLongValue) : 0u,
+            (g_RC_threadList.count > 1) ? (unsigned)thread_get_options(g_RC_threadList[1].unsignedLongLongValue) : 0u);
 
     // Never reply onto a state that isn't a live faulted thread. Replying with
     // a real function pointer + FAKE_LR onto a bogus state resumes a thread
@@ -2586,9 +2592,11 @@ int init_remote_call(const char* process, bool useMigFilterBypass) {
 
     NSLog(@"[RemoteCall] Thread trapped — hijacking execution inside %s.", process);
     memcpy(&g_RC_originalState, &exc.threadState, sizeof(arm_thread_state64_internal));
+    unsigned trappedMatches = 0;
+    uint16_t opt0 = (g_RC_threadList.count > 0) ? thread_get_options(g_RC_threadList[0].unsignedLongLongValue) : 0;
+    uint16_t opt1 = (g_RC_threadList.count > 1) ? thread_get_options(g_RC_threadList[1].unsignedLongLongValue) : 0;
     if (terminus_is_active() && off_thread_options != 0) {
         uint64_t trappedAddr = 0;
-        unsigned trappedMatches = 0;
         for (NSNumber *t in g_RC_threadList) {
             uint64_t addr = t.unsignedLongLongValue;
             if (thread_get_options(addr) & TH_IN_MACH_EXCEPTION_BIT) {
@@ -2601,7 +2609,7 @@ int init_remote_call(const char* process, bool useMigFilterBypass) {
         }
     }
     RC_DIAG("trap1 process=%s firstThread=0x%llx trojan=0x%llx "
-            "excPC=0x%llx excLR=0x%llx excSP=0x%llx flags=0x%x code=%llu/%llu injected=%lu",
+            "excPC=0x%llx excLR=0x%llx excSP=0x%llx flags=0x%x code=%llu/%llu exc=%u id=%d tm=%u opts=[0x%x,0x%x] injected=%lu",
             process,
             (unsigned long long)firstThread,
             (unsigned long long)g_RC_trojanThreadAddr,
@@ -2611,6 +2619,11 @@ int init_remote_call(const char* process, bool useMigFilterBypass) {
             (unsigned)exc.threadState.__flags,
             (unsigned long long)exc.codeFirst,
             (unsigned long long)exc.codeSecond,
+            (unsigned)exc.exception,
+            (int)exc.Head.msgh_id,
+            trappedMatches,
+            (unsigned)opt0,
+            (unsigned)opt1,
             (unsigned long)g_RC_threadList.count);
     for (NSUInteger ti = 0; ti < g_RC_threadList.count; ti++) {
         uint64_t t = g_RC_threadList[ti].unsignedLongLongValue;
@@ -3136,6 +3149,7 @@ int rc_run_local_self_test(void) {
         if (pthread_create(&pt2, NULL, rc_selftest_spin, (void *)&stop2) == 0 && pt2) {
             mach_port_t mt2 = pthread_mach_thread_np(pt2);
             uint64_t kth2 = task_get_ipc_port_kobject(selfTask, mt2);
+            bool mt2Exited = true;
             if (is_kaddr_valid(kth2) && set_exception_port_on_thread(excPort, kth2, false)) {
                 exception_mask_t masksT[EXC_TYPES_COUNT] = {0};
                 mach_port_t portsT[EXC_TYPES_COUNT] = {0};
@@ -3159,18 +3173,97 @@ int rc_run_local_self_test(void) {
                     if (MACH_PORT_VALID(portsD[pi])) mach_port_deallocate(mach_task_self_, portsD[pi]);
                 }
 
+                mach_msg_type_number_t cntB = EXC_TYPES_COUNT;
+                exception_mask_t masksB[EXC_TYPES_COUNT] = {0};
+                mach_port_t portsB[EXC_TYPES_COUNT] = {0};
+                exception_behavior_t behavsB[EXC_TYPES_COUNT] = {0};
+                thread_state_flavor_t flavsB[EXC_TYPES_COUNT] = {0};
+                (void)thread_get_exception_ports(mt2, EXC_MASK_BAD_ACCESS, masksB, &cntB, portsB, behavsB, flavsB);
+                mach_port_t gotMt2BadPort = (cntB > 0) ? portsB[0] : MACH_PORT_NULL;
+                for (mach_msg_type_number_t pi = 0; pi < cntB; pi++) {
+                    if (MACH_PORT_VALID(portsB[pi])) mach_port_deallocate(mach_task_self_, portsB[pi]);
+                }
+
+                mt2Exited = false;
                 if (inject_guard_exception(kth2, guardCode)) {
                     ExceptionMessage exc2 = {0};
                     if (wait_exception(excPort, &exc2, 600, false)) {
                         clear_guard_exception(kth2);
-                        reply_with_state(&exc2, &exc2.threadState);
-                        RC_DIAG("selftest: TRO slot EXC_GUARD OK");
-                        rc = 0;
+                        RC_DIAG("selftest: TRO slot EXC_GUARD OK (bad=0x%x guard=0x%x want=0x%x fl=0x%x)",
+                                gotMt2BadPort, gotMt2Port, excPort, (unsigned)exc2.threadState.__flags);
+                        if (gotMt2BadPort != excPort) {
+                            reply_with_state(&exc2, &exc2.threadState);
+                            mt2Exited = true;
+                            RC_DIAG("selftest: BAD_ACCESS port missing on TRO target (got=0x%x want=0x%x)",
+                                    gotMt2BadPort, excPort);
+                        } else {
+                            arm_thread_state64_internal park = exc2.threadState;
+                            sign_state(kth2, &park, FAKE_PC_TROJAN_CREATOR, FAKE_LR_TROJAN_CREATOR);
+                            reply_with_state(&exc2, &park);
+
+                            ExceptionMessage excPark = {0};
+                            if (wait_exception(excPort, &excPark, 600, false)) {
+                                uint64_t parkPC = native_strip(excPark.threadState.__pc);
+                                if (parkPC == FAKE_PC_TROJAN_CREATOR) {
+                                    arm_thread_state64_internal callSt = excPark.threadState;
+                                    sign_state(kth2, &callSt, rc_local_sym("getpid"), FAKE_LR_TROJAN_CREATOR);
+                                    reply_with_state(&excPark, &callSt);
+
+                                    ExceptionMessage excRet = {0};
+                                    if (wait_exception(excPort, &excRet, 600, false)) {
+                                        uint64_t retPC = native_strip(excRet.threadState.__pc);
+                                        pid_t gotPid = (pid_t)excRet.threadState.__x[0];
+                                        if (retPC == FAKE_LR_TROJAN_CREATOR && gotPid == getpid()) {
+                                            RC_DIAG("selftest: TRO roundtrip OK (0x101 -> getpid=%d -> 0x201)", (int)gotPid);
+                                            rc = 0;
+                                        } else {
+                                            RC_DIAG("selftest: TRO getpid ret mismatch pc=0x%llx pid=%d",
+                                                    (unsigned long long)retPC, (int)gotPid);
+                                        }
+                                        (void)thread_set_exception_ports(mt2, EXC_MASK_GUARD | EXC_MASK_BAD_ACCESS,
+                                                                         MACH_PORT_NULL, EXCEPTION_STATE | MACH_EXCEPTION_CODES,
+                                                                         ARM_THREAD_STATE64);
+                                        uint64_t exitSym = rc_local_sym("pthread_exit");
+                                        arm_thread_state64_internal exitSt = excRet.threadState;
+                                        exitSt.__x[0] = 0;
+                                        if (exitSym) {
+                                            sign_state(kth2, &exitSt, exitSym, FAKE_LR_TROJAN_CREATOR);
+                                            reply_with_state(&excRet, &exitSt);
+                                            mt2Exited = true;
+                                        }
+                                    } else {
+                                        RC_DIAG("selftest: TRO getpid wait2 timeout");
+                                    }
+                                } else {
+                                    RC_DIAG("selftest: TRO park wait mismatch exc=%u pc=0x%llx raw=0x%llx lr=0x%llx fl=0x%x",
+                                            (unsigned)excPark.exception, (unsigned long long)parkPC,
+                                            (unsigned long long)excPark.threadState.__pc,
+                                            (unsigned long long)native_strip(excPark.threadState.__lr),
+                                            (unsigned)excPark.threadState.__flags);
+                                    (void)thread_set_exception_ports(mt2, EXC_MASK_GUARD | EXC_MASK_BAD_ACCESS,
+                                                                     MACH_PORT_NULL, EXCEPTION_STATE | MACH_EXCEPTION_CODES,
+                                                                     ARM_THREAD_STATE64);
+                                    uint64_t exitSym = rc_local_sym("pthread_exit");
+                                    arm_thread_state64_internal exitSt = excPark.threadState;
+                                    exitSt.__x[0] = 0;
+                                    if (exitSym) {
+                                        sign_state(kth2, &exitSt, exitSym, FAKE_LR_TROJAN_CREATOR);
+                                        reply_with_state(&excPark, &exitSt);
+                                        mt2Exited = true;
+                                    }
+                                }
+                            } else {
+                                RC_DIAG("selftest: TRO park 0x101 wait timeout");
+                            }
+                        }
                     } else {
                         clear_guard_exception(kth2);
+                        mt2Exited = true;
                         RC_DIAG("selftest: TRO slot wait_exception timeout (mt2_port=0x%x dummy_port=0x%x want=0x%x)",
                                 gotMt2Port, gotDummyPort, excPort);
                     }
+                } else {
+                    mt2Exited = true;
                 }
             } else {
                 RC_DIAG("selftest: set_exception_port_on_thread failed (lr=0x%llx spill=%d)",
@@ -3179,7 +3272,13 @@ int rc_run_local_self_test(void) {
             (void)thread_set_exception_ports(mt2, EXC_MASK_GUARD | EXC_MASK_BAD_ACCESS,
                                              MACH_PORT_NULL, EXCEPTION_STATE | MACH_EXCEPTION_CODES,
                                              ARM_THREAD_STATE64);
-            stop2 = 1; pthread_join(pt2, NULL);
+            stop2 = 1;
+            if (mt2Exited) {
+                pthread_join(pt2, NULL);
+            } else {
+                thread_terminate(mt2);
+                pthread_detach(pt2);
+            }
         }
     } else {
         RC_DIAG("selftest: dummy setup failed");
