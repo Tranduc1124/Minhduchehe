@@ -16,4 +16,5 @@ uint64_t ptrauth_string_discriminator_special(const char *name);
 uint64_t find_pacia_gadget(void);
 void pac_cleanup(mach_port_t pacThread, mach_port_t exceptionPort, void *stack);
 void pac_invalidate_thread_keys(void);
-bool pac_verify_jop_offset_causal(uint64_t remoteThreadAddr, uint32_t candRopOff, uint32_t candJopOff);
+bool pac_verify_jop_offset_causal(uint64_t remoteThreadAddr, uint32_t candRopOff, uint32_t candJopOff,
+                                  const char **outStage, int *outKr, uint64_t *outMutX16, uint64_t *outCtrl);
