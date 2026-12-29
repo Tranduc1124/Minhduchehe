@@ -15,7 +15,6 @@
 #import "../kexploit/offsets.h"
 #import "../kexploit/kutils.h"
 #import "../kexploit/krw.h"
-#import "../sandbox_escape.h"
 #import "../esp/DSMemory.h"
 #import "../remote/SpringBoardOverlay.h"
 #import "../remote/RemoteCall.h"
@@ -290,31 +289,6 @@ static void kernelBootStartEx(BOOL kernelOnly) {
             return;
         }
         L(@"OK Kernel memory r/w acquired.");
-
-        uint64_t self_proc = proc_self();
-
-        // No platformize here. It was added so the profile install could reach
-        // installd silently, and it returns -1 on this device with "our ucred
-        // not found under proc_ro", so nothing depended on it actually
-        // succeeding. The HUD process still platformizes and still needs to:
-        // that is what puts its window above every other app. This process
-        // draws nothing, so it has no reason to pay for the call.
-        int sret;
-        // Off by default would be wrong: the overlay needs the filesystem write
-        // that sandbox_escape sets up, so leaving it on is the default and the
-        // switch is there to skip the step when someone wants it off.
-        if (ESPPrefsBool(@"SandboxEscapeOn", YES)) {
-            sret = sandbox_escape(self_proc);
-        } else {
-            sret = -1;
-        }
-        if (sret == 0) {
-            L(@"OK Sandbox escaped (R+W filesystem).");
-        } else if (ESPPrefsBool(@"SandboxEscapeOn", YES)) {
-            L(@"WARN sandbox_escape returned %d", sret);
-        } else {
-            L(@"SKIP Sandbox escape turned off.");
-        }
 
         L(@"RUN 4/6 Initializing Background KeepAlive");
         [[KeepAlive shared] start];

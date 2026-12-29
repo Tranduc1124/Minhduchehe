@@ -18,7 +18,6 @@
 #import "../esp/menu.h"
 #import "../../kexploit/kexploit_opa334.h"
 #import "../../kexploit/kutils.h"
-#import "../../sandbox_escape.h"
 #import "../../platformize.h"
 
 extern "C" char **environ;
@@ -62,7 +61,6 @@ void SetHUDEnabled(BOOL isEnabled)
             uint64_t hud_proc = proc_find(task_pid);
             if (hud_proc && hud_proc != (uint64_t)-1) {
                 platformize_self(hud_proc);
-                sandbox_escape(hud_proc);
             }
         }
     }

@@ -14,7 +14,6 @@
 static NSArray<NSArray *> *LORows(void) {
     return @[
         @[ @"Run the exploit on launch",     @"AutoBootOnLaunch", @NO ],
-        @[ @"SandboxEscapeOn",               @"SandboxEscapeOn",  @YES ],
         @[ @"Keep app alive in background",   @"KeepAliveOn",      @YES ],
     ];
 }
