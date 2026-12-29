@@ -1070,7 +1070,9 @@ static bool ds_vmo_walk_tick(uint64_t nowMs) {
         if (!K(g_vmoCursor) || (g_vmoCursor & 0x7ULL) != 0 || !is_kaddr_valid(g_vmoCursor + E_START)) break;
         a[g_vmoFill].start  = kread64(g_vmoCursor + E_START);
         a[g_vmoFill].end    = kread64(g_vmoCursor + E_END);
-        a[g_vmoFill].object = (uint64_t)kread32(g_vmoCursor + E_OBJECT);
+        a[g_vmoFill].object = terminus_vm_entry_uses_64bit_object()
+            ? kread_ptr(g_vmoCursor + E_OBJECT)
+            : (uint64_t)kread32(g_vmoCursor + E_OBJECT);
         a[g_vmoFill].entry  = g_vmoCursor;
         g_vmoFill++;
         g_vmoCursor = kread_ptr(g_vmoCursor + off_vm_map_entry_links_next);

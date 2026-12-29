@@ -53,6 +53,7 @@ static void L(NSString *fmt, ...) {
 
 extern kern_return_t mach_vm_allocate(task_t task, mach_vm_address_t *addr, mach_vm_size_t size, int flags);
 extern kern_return_t mach_vm_deallocate(task_t task, mach_vm_address_t addr, mach_vm_size_t size);
+extern kern_return_t mach_vm_map(vm_map_t target_task, mach_vm_address_t *address, mach_vm_size_t size, mach_vm_offset_t mask, int flags, mem_entry_name_port_t object, memory_object_offset_t offset, boolean_t copy, vm_prot_t cur_protection, vm_prot_t max_protection, vm_inherit_t inheritance);
 
 static void boot_log_rc_diag(const char *line) {
     if (!line || !*line) return;
@@ -72,30 +73,62 @@ static BOOL boot_verify_local_vm_remap(void) {
         return NO;
     }
 
-    mach_vm_address_t testPage = 0;
-    if (mach_vm_allocate(mach_task_self_, &testPage, 0x4000ULL, VM_FLAGS_ANYWHERE) != KERN_SUCCESS || !testPage) {
+    mach_vm_address_t testBuf = 0;
+    if (mach_vm_allocate(mach_task_self_, &testBuf, 0x8000ULL, VM_FLAGS_ANYWHERE) != KERN_SUCCESS || !testBuf) {
         L(@"ERR VM self-check alloc failed");
         return NO;
     }
-    static const uint64_t kCanary = 0x4D44564D54455354ULL;
-    *(volatile uint64_t *)(uintptr_t)testPage = kCanary;
-    struct VMShmem mapped = vm_map_remote_page(selfMap, (uint64_t)testPage);
-    uint64_t readback = mapped.localAddress ? *(volatile uint64_t *)(uintptr_t)mapped.localAddress : 0;
-    BOOL ok = (mapped.localAddress != 0 && readback == kCanary);
-    if (mapped.localAddress) {
-        mach_vm_deallocate(mach_task_self_, (mach_vm_address_t)mapped.localAddress, 0x4000ULL);
-    }
-    if (mapped.port) {
-        mach_port_deallocate(mach_task_self_, (mach_port_name_t)mapped.port);
-    }
-    mach_vm_deallocate(mach_task_self_, testPage, 0x4000ULL);
+    static const uint64_t kCanary1 = 0x4D44564D54455354ULL;
+    static const uint64_t kCanary2 = 0xCAFEBABE12345678ULL;
+    *(volatile uint64_t *)(uintptr_t)testBuf = kCanary1;
+    *(volatile uint64_t *)(uintptr_t)(testBuf + 0x4000ULL) = kCanary2;
 
-    if (ok) {
-        L(@"OK VM remap self-check passed (task_map=0x%llx)", (unsigned long long)selfMap);
+    struct VMShmem mapped1 = vm_map_remote_page(selfMap, (uint64_t)testBuf);
+    uint64_t readback1 = mapped1.localAddress ? *(volatile uint64_t *)(uintptr_t)mapped1.localAddress : 0;
+    BOOL ok1 = (mapped1.localAddress != 0 && readback1 == kCanary1);
+    const char *why1 = ok1 ? "" : (vm_last_diag_error() ?: "unknown");
+    if (mapped1.localAddress) mach_vm_deallocate(mach_task_self_, (mach_vm_address_t)mapped1.localAddress, 0x4000ULL);
+    if (mapped1.port) mach_port_deallocate(mach_task_self_, (mach_port_name_t)mapped1.port);
+
+    BOOL ok2 = NO;
+    uint64_t readback2 = 0;
+    const char *why2 = "";
+    if (ok1) {
+        mach_port_t memObj = MACH_PORT_NULL;
+        memory_object_size_t meSz = 0x8000ULL;
+        mach_vm_address_t aliasPage = 0;
+        if (mach_make_memory_entry_64(mach_task_self_, &meSz, (memory_object_offset_t)testBuf,
+                VM_PROT_READ | VM_PROT_WRITE, &memObj, MACH_PORT_NULL) == KERN_SUCCESS &&
+            MACH_PORT_VALID(memObj) &&
+            mach_vm_map(mach_task_self_, &aliasPage, 0x4000ULL, 0, VM_FLAGS_ANYWHERE,
+                        memObj, 0x4000ULL, FALSE, VM_PROT_READ | VM_PROT_WRITE,
+                        VM_PROT_READ | VM_PROT_WRITE, VM_INHERIT_NONE) == KERN_SUCCESS &&
+            aliasPage != 0) {
+            struct VMShmem mapped2 = vm_map_remote_page(selfMap, (uint64_t)aliasPage);
+            readback2 = mapped2.localAddress ? *(volatile uint64_t *)(uintptr_t)mapped2.localAddress : 0;
+            ok2 = (mapped2.localAddress != 0 && readback2 == kCanary2);
+            if (!ok2) why2 = vm_last_diag_error() ?: "readback2 mismatch";
+            if (mapped2.localAddress) mach_vm_deallocate(mach_task_self_, (mach_vm_address_t)mapped2.localAddress, 0x4000ULL);
+            if (mapped2.port) mach_port_deallocate(mach_task_self_, (mach_port_name_t)mapped2.port);
+            mach_vm_deallocate(mach_task_self_, aliasPage, 0x4000ULL);
+        } else {
+            why2 = "alias setup failed";
+        }
+        if (MACH_PORT_VALID(memObj)) mach_port_deallocate(mach_task_self_, memObj);
+    }
+    mach_vm_deallocate(mach_task_self_, testBuf, 0x8000ULL);
+
+    if (ok1 && ok2) {
+        L(@"OK VM remap self-check passed (task_map=0x%llx, offset=OK)", (unsigned long long)selfMap);
         return YES;
     }
-    const char *why = vm_last_diag_error();
-    L(@"ERR VM remap self-check FAILED: %s", (why && *why) ? why : "unknown");
+    if (!ok1) {
+        L(@"ERR VM remap self-check FAILED: %s (rb1=0x%llx)",
+          (*why1) ? why1 : "unknown", (unsigned long long)readback1);
+    } else {
+        L(@"ERR VM offset-remap check FAILED: %s (rb2=0x%llx)",
+          (*why2) ? why2 : "unknown", (unsigned long long)readback2);
+    }
     return NO;
 }
 
