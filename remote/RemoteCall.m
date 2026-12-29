@@ -743,11 +743,54 @@ static bool rc_patch_tro_slot(uint64_t slot, uint64_t dummyTro, uint64_t targetT
     return now == targetTro || terminus_canonicalize_ptr(now) == terminus_canonicalize_ptr(targetTro);
 }
 
+static void rc_clear_in_mach_exception_on(uint64_t addr)
+{
+    if (!is_kaddr_valid(addr) || off_thread_options == 0) return;
+    if (!terminus_has_socket_carrier()) {
+        uint64_t q = kread64(addr + off_thread_options);
+        if (!(q & TH_IN_MACH_EXCEPTION_BIT)) return;
+        uint64_t desired = (q & 0xffffULL) & ~(uint64_t)TH_IN_MACH_EXCEPTION_BIT;
+        if (terminus_kwrite64_exact(addr + off_thread_options, 0) == 0) {
+            terminus_kmax64(addr + off_thread_options, (1ULL << 32) | desired);
+        }
+        return;
+    }
+    uint16_t options = thread_get_options(addr);
+    if (options & TH_IN_MACH_EXCEPTION_BIT) {
+        thread_set_options(addr, (uint16_t)(options & ~TH_IN_MACH_EXCEPTION_BIT));
+    }
+}
+
 static void rc_prepare_exception_reply(uint64_t threadAddr)
 {
-    // exception_deliver() owns TH_IN_MACH_EXCEPTION across reply_with_state();
-    // clearing it via KRW while in-handler corrupts thread exception state.
-    (void)threadAddr;
+    if (!terminus_is_active() || off_thread_machine_flags == 0 || off_thread_options == 0) {
+        return;
+    }
+    uint64_t seen[16];
+    int n = 0;
+    uint64_t roots[3] = { threadAddr, g_RC_trojanThreadAddr, g_RC_callThreadAddr };
+    for (int i = 0; i < 3; i++) {
+        uint64_t a = roots[i];
+        if (!is_kaddr_valid(a)) continue;
+        bool dup = false;
+        for (int j = 0; j < n; j++) {
+            if (seen[j] == a) { dup = true; break; }
+        }
+        if (!dup && n < 16) seen[n++] = a;
+    }
+    for (NSNumber *num in g_RC_threadList) {
+        if (n >= 16) break;
+        uint64_t a = num.unsignedLongLongValue;
+        if (!is_kaddr_valid(a)) continue;
+        bool dup = false;
+        for (int j = 0; j < n; j++) {
+            if (seen[j] == a) { dup = true; break; }
+        }
+        if (!dup) seen[n++] = a;
+    }
+    for (int i = 0; i < n; i++) {
+        rc_clear_in_mach_exception_on(seen[i]);
+    }
 }
 
 static uint64_t rc_find_tro_slot_terminus(uint64_t kstack,
