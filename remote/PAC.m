@@ -58,6 +58,15 @@ uint64_t ptrauth_string_discriminator_special(const char *name)
     return 0;
 }
 
+__attribute__((naked)) static void pac_local_pacia_gadget(void)
+{
+    __asm__ volatile (
+        ".long 0xDAC10230\n" // pacia x16, x17
+        "mov x0, x16\n"
+        "ret\n"
+    );
+}
+
 uint64_t find_pacia_gadget(void)
 {
     const uint32_t paciaGadgetOpcodes[] = {
@@ -66,19 +75,16 @@ uint64_t find_pacia_gadget(void)
         0xD65F03C0    // ret
     };
     void *sym = dlsym(RTLD_DEFAULT, "$sSwySWSnySiGciM");    //dsc's /usr/lib/swift/libswiftCore.dylib; Swift.UnsafeMutableRawBufferPointer.subscript.modify : (Swift.Range<Swift.Int>) -> Swift.UnsafeRawBufferPointer
-    if (!sym) {
-        printf("[%s:%d] $sSwySWSnySiGciM symbol not found\n", __FUNCTION__, __LINE__);
-        return 0;
-    }
-    uint64_t symAddr = native_strip((uint64_t)sym);
-    uint8_t *searchBase = (uint8_t *)(uintptr_t)symAddr;
-    for (size_t offset = 0; offset + sizeof(paciaGadgetOpcodes) <= 0x1000; offset += 4) {
-        if (memcmp(searchBase + offset, paciaGadgetOpcodes, sizeof(paciaGadgetOpcodes)) == 0) {
-            return symAddr + offset;
+    if (sym) {
+        uint64_t symAddr = native_strip((uint64_t)sym);
+        uint8_t *searchBase = (uint8_t *)(uintptr_t)symAddr;
+        for (size_t offset = 0; offset + sizeof(paciaGadgetOpcodes) <= 0x1000; offset += 4) {
+            if (memcmp(searchBase + offset, paciaGadgetOpcodes, sizeof(paciaGadgetOpcodes)) == 0) {
+                return symAddr + offset;
+            }
         }
     }
-    printf("[%s:%d] pacia gadget not found\n", __FUNCTION__, __LINE__);
-    return 0;
+    return native_strip((uint64_t)(uintptr_t)&pac_local_pacia_gadget);
 }
 
 void pac_cleanup(mach_port_t pacThread, mach_port_t exceptionPort, void *stack)
@@ -128,6 +134,10 @@ void pac_invalidate_thread_keys(void)
 static bool pac_lookup_thread_keys(uint64_t remoteThreadAddr, uint64_t *outKeyA, uint64_t *outKeyB)
 {
     if (!is_kaddr_valid(remoteThreadAddr) || !outKeyA || !outKeyB) return false;
+    if (off_thread_machine_rop_pid == 0 || off_thread_machine_rop_pid == 0xdeaddead ||
+        off_thread_machine_jop_pid == 0 || off_thread_machine_jop_pid == 0xdeaddead) {
+        return false;
+    }
     pthread_mutex_lock(&g_pacCacheLock);
     for (int i = 0; i < PAC_KEY_CACHE_CAP; i++) {
         if (g_pacKeyCache[i].valid && g_pacKeyCache[i].threadAddr == remoteThreadAddr) {

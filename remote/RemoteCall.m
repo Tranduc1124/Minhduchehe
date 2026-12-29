@@ -653,13 +653,27 @@ static void reap_dead_port_names_if_needed(const char *reason)
 
 static bool rc_disable_user_jop(uint64_t threadAddr)
 {
-    if (!terminus_is_active() || off_thread_machine_flags == 0) {
+    if (!terminus_is_active() || terminus_pac_verified() || off_thread_machine_flags == 0) {
         return true;
     }
     if (!threadAddr || !is_kaddr_valid(threadAddr)) {
         return false;
     }
+    if (off_thread_machine_flags == off_thread_machine_contextdata ||
+        off_thread_machine_flags == off_thread_machine_upcb ||
+        off_thread_machine_flags == off_thread_machine_kstackptr ||
+        off_thread_machine_flags == off_thread_machine_rop_pid ||
+        off_thread_machine_flags == off_thread_machine_jop_pid) {
+        RC_DIAG("refusing disable_user_jop: flags=0x%x aliases another field",
+                off_thread_machine_flags);
+        return false;
+    }
     uint64_t q = kread64(threadAddr + off_thread_machine_flags);
+    if (is_kaddr_valid(terminus_canonicalize_ptr(q))) {
+        RC_DIAG("refusing disable_user_jop: slot 0x%x holds kernel pointer 0x%llx",
+                off_thread_machine_flags, (unsigned long long)q);
+        return false;
+    }
     uint32_t flags = (uint32_t)q;
     if (flags & ARM_MACHINE_THREAD_DISABLE_USER_JOP_BIT) {
         return true;
@@ -1229,7 +1243,7 @@ void sign_state(uint64_t signingThread, arm_thread_state64_internal *state, uint
 {
     reap_dead_port_names_if_needed("sign_state");
 
-    if (terminus_is_active() && off_thread_machine_flags != 0) {
+    if (terminus_is_active() && off_thread_machine_flags != 0 && !terminus_pac_verified()) {
         state->__flags = 0;
         if (pc) state->__pc = pc;
         if (lr) state->__lr = lr;
@@ -2378,7 +2392,12 @@ int init_remote_call(const char* process, bool useMigFilterBypass) {
             off_thread_ctid == 0 ||
             off_thread_mutex_lck_mtx_data == 0 ||
             off_task_task_exc_guard == 0 ||
-            off_thread_machine_flags == 0) {
+            off_thread_machine_upcb == 0 ||
+            off_thread_machine_contextdata == 0 ||
+            off_thread_machine_kstackptr == 0 ||
+            off_thread_options == 0 ||
+            !terminus_thread_probe_verified() ||
+            (!terminus_pac_verified() && off_thread_machine_flags == 0)) {
             printf("[%s:%d] Terminus runtime offsets incomplete; refusing RemoteCall init for %s\n",
                    __FUNCTION__, __LINE__, process);
             remote_call_note_init_failure(RemoteCallInitFailureKRWUnavailable, 0);
