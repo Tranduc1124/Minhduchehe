@@ -717,7 +717,13 @@ static bool rc_patch_tro_slot(uint64_t slot, uint64_t dummyTro, uint64_t targetT
 {
     if (!terminus_is_active() || terminus_has_socket_carrier()) {
         kwrite64(slot, targetTro);
-        return true;
+        uint64_t now = kread64(slot);
+        bool ok = (now == targetTro || terminus_canonicalize_ptr(now) == terminus_canonicalize_ptr(targetTro));
+        if (!ok) {
+            RC_DIAG("tro-slot socket readback mismatch slot=0x%llx got=0x%llx want=0x%llx",
+                    (unsigned long long)slot, (unsigned long long)now, (unsigned long long)targetTro);
+        }
+        return ok;
     }
     if (terminus_kmax64(slot, dummyTro - 1) != 0) {
         RC_DIAG("tro-slot canary failed slot=0x%llx", (unsigned long long)slot);
@@ -745,19 +751,24 @@ static void rc_prepare_exception_reply(uint64_t threadAddr)
 static uint64_t rc_find_tro_slot_terminus(uint64_t kstack,
                                           uint64_t kernelSP,
                                           uint64_t needleTro,
-                                          uint64_t expectMask)
+                                          uint64_t expectMask,
+                                          int *outPath)
 {
+    if (outPath) *outPath = 0;
     uint64_t canonNeedle = terminus_canonicalize_ptr(needleTro);
-    bool (^matchesTro)(uint64_t) = ^bool(uint64_t val) {
+    bool (^troMatches)(uint64_t) = ^bool(uint64_t val) {
         return val == needleTro || (val != 0 && terminus_canonicalize_ptr(val) == canonNeedle);
     };
 
     // 1. Exact kernelcache post-lock LR + fp + spillFromFP stack scan.
     const uint64_t wantedLR = terminus_tro_lock_return();
+    const uint64_t canonWantedLR = terminus_canonicalize_ptr(wantedLR);
     const int32_t spillFromFP = terminus_tro_spill_from_fp();
     const uint64_t stackSize = 0x4000ULL;
     const uint64_t stackBase = kstack & ~(stackSize - 1ULL);
     const uint64_t stackEnd = stackBase + stackSize;
+    unsigned retMatches = 0;
+    unsigned lrHits = 0;
     if (wantedLR && spillFromFP != 0 &&
         kernelSP >= stackBase && kernelSP < kstack && kstack < stackEnd &&
         (kernelSP & 7ULL) == 0 && (kstack & 7ULL) == 0) {
@@ -766,23 +777,27 @@ static uint64_t rc_find_tro_slot_terminus(uint64_t kstack,
             uint8_t stackBuf[0x4000];
             kreadbuf(kernelSP, stackBuf, span);
             uint64_t retSlot = 0;
-            unsigned retMatches = 0;
             for (size_t off = 8; off + 8 <= span; off += 8) {
                 uint64_t val = 0;
                 memcpy(&val, stackBuf + off, sizeof(val));
-                if (terminus_canonicalize_ptr(val) != terminus_canonicalize_ptr(wantedLR)) continue;
+                if (terminus_canonicalize_ptr(val) != canonWantedLR) continue;
+                lrHits++;
                 uint64_t fp = kernelSP + off - 8;
                 uint64_t slot = (uint64_t)((int64_t)fp + spillFromFP);
                 if (slot < kernelSP || slot + 8 > stackEnd || (slot & 7ULL) != 0) continue;
                 uint64_t spilled = 0;
                 memcpy(&spilled, stackBuf + (size_t)(slot - kernelSP), sizeof(spilled));
-                if (!matchesTro(spilled)) continue;
+                if (!troMatches(spilled)) continue;
                 retSlot = slot;
                 retMatches++;
             }
             if (retMatches == 1 && retSlot) {
+                if (outPath) *outPath = 1;
                 return retSlot;
             }
+            RC_DIAG("tro-find step1 miss lr=0x%llx spill=%d lrHits=%u retMatches=%u sp=0x%llx ks=0x%llx",
+                    (unsigned long long)canonWantedLR, spillFromFP, lrHits, retMatches,
+                    (unsigned long long)kernelSP, (unsigned long long)kstack);
         }
     }
 
@@ -795,7 +810,8 @@ static uint64_t rc_find_tro_slot_terminus(uint64_t kstack,
     uint64_t fp = terminus_canonicalize_ptr(kread64(kstack + 0x50));
     for (int depth = 0; depth < 20 && is_kaddr_valid(fp) && fp > kernelSP && fp < stackEnd; depth++) {
         uint64_t candidate = (uint64_t)((int64_t)fp + fpDelta);
-        if (is_kaddr_valid(candidate) && matchesTro(kread64(candidate))) {
+        if (is_kaddr_valid(candidate) && troMatches(kread64(candidate))) {
+            if (outPath) *outPath = 2;
             return candidate;
         }
         uint64_t nextFP = terminus_canonicalize_ptr(kread64(fp));
@@ -809,9 +825,10 @@ static uint64_t rc_find_tro_slot_terminus(uint64_t kstack,
     for (uint64_t addr = scanStart; addr < scanEnd; addr += 8) {
         if (!is_kaddr_valid(addr)) continue;
         uint64_t v = kread64(addr);
-        if (matchesTro(v)) {
+        if (troMatches(v)) {
             if (kread64(addr + 0x18) == expectMask ||
                 kread64(addr + 0x10) == expectMask) {
+                if (outPath) *outPath = 3;
                 return addr;
             }
         }
@@ -926,6 +943,7 @@ bool set_exception_port_on_thread(mach_port_t exceptionPort, uint64_t currThread
         return false;
     }
 
+    int findPath = 0;
     for (int i = 0; i < 10; i++)
     {
         usleep(200000);
@@ -949,9 +967,10 @@ bool set_exception_port_on_thread(mach_port_t exceptionPort, uint64_t currThread
 
         uint64_t needleVal = g_RC_dummyThreadTro;
         uint64_t slotAddr = 0;
+        findPath = 0;
 
         if (terminus_is_active()) {
-            slotAddr = rc_find_tro_slot_terminus(kstack, kernelSP, needleVal, exceptionMask);
+            slotAddr = rc_find_tro_slot_terminus(kstack, kernelSP, needleVal, exceptionMask, &findPath);
             if (!slotAddr) {
                 printf("[%s:%d] Couldn't find g_RC_dummyThreadTro (Terminus)\n", __FUNCTION__, __LINE__);
                 continue;
@@ -1022,9 +1041,33 @@ bool set_exception_port_on_thread(mach_port_t exceptionPort, uint64_t currThread
         }
     }
 
+    uint32_t blockedMtx0 = thread_get_mutex(g_RC_dummyThreadAddr);
+    uint32_t blockedMtx4 = kread32(g_RC_dummyThreadAddr + off_thread_mutex_lck_mtx_data + 4);
     thread_set_mutex(g_RC_dummyThreadAddr, (dummyOrigMutex != g_RC_selfThreadCtid) ? dummyOrigMutex : 0x40000000U);
 
-    thread_set_exception_ports(g_RC_dummyThreadMach, 0, exceptionPort, EXCEPTION_STATE | MACH_EXCEPTION_CODES, ARM_THREAD_STATE64);
+    // Non-zero benign mask guarantees thread_set_exception_ports takes dummy's
+    // thread_mtx_lock -> unlock path and wakes waiters instead of short-circuiting.
+    kern_return_t krWake = thread_set_exception_ports(g_RC_dummyThreadMach, EXC_MASK_ARITHMETIC,
+                                                      MACH_PORT_NULL, EXCEPTION_DEFAULT, THREAD_STATE_NONE);
+
+    int helperExited = 0;
+    int wakeWaitedMS = 0;
+    if (terminus_is_active()) {
+        for (int ms = 0; ms < 200; ms += 5) {
+            uint64_t hks = thread_get_kstackptr(machThreadAddr);
+            if (!is_kaddr_valid(hks)) {
+                helperExited = 1;
+                wakeWaitedMS = ms;
+                break;
+            }
+            usleep(5000);
+        }
+        uint32_t postMtx0 = thread_get_mutex(g_RC_dummyThreadAddr);
+        uint32_t postMtx4 = kread32(g_RC_dummyThreadAddr + off_thread_mutex_lck_mtx_data + 4);
+        RC_DIAG("tro-wake ok=%d path=%d mtx=%x/%x->%x/%x ctid=%x kr=0x%x exit=%d(%dms)",
+                (int)success, findPath, blockedMtx0, blockedMtx4, postMtx0, postMtx4,
+                g_RC_selfThreadCtid, krWake, helperExited, wakeWaitedMS);
+    }
 
     if (useMigFilterBypass)
         usleep(100000);
@@ -3088,6 +3131,28 @@ int rc_run_local_self_test(void) {
             mach_port_t mt2 = pthread_mach_thread_np(pt2);
             uint64_t kth2 = task_get_ipc_port_kobject(selfTask, mt2);
             if (is_kaddr_valid(kth2) && set_exception_port_on_thread(excPort, kth2, false)) {
+                exception_mask_t masksT[EXC_TYPES_COUNT] = {0};
+                mach_port_t portsT[EXC_TYPES_COUNT] = {0};
+                exception_behavior_t behavsT[EXC_TYPES_COUNT] = {0};
+                thread_state_flavor_t flavsT[EXC_TYPES_COUNT] = {0};
+                mach_msg_type_number_t cntT = EXC_TYPES_COUNT;
+                (void)thread_get_exception_ports(mt2, EXC_MASK_GUARD, masksT, &cntT, portsT, behavsT, flavsT);
+                mach_port_t gotMt2Port = (cntT > 0) ? portsT[0] : MACH_PORT_NULL;
+                for (mach_msg_type_number_t pi = 0; pi < cntT; pi++) {
+                    if (MACH_PORT_VALID(portsT[pi])) mach_port_deallocate(mach_task_self_, portsT[pi]);
+                }
+
+                mach_msg_type_number_t cntD = EXC_TYPES_COUNT;
+                exception_mask_t masksD[EXC_TYPES_COUNT] = {0};
+                mach_port_t portsD[EXC_TYPES_COUNT] = {0};
+                exception_behavior_t behavsD[EXC_TYPES_COUNT] = {0};
+                thread_state_flavor_t flavsD[EXC_TYPES_COUNT] = {0};
+                (void)thread_get_exception_ports(dummyMach, EXC_MASK_GUARD, masksD, &cntD, portsD, behavsD, flavsD);
+                mach_port_t gotDummyPort = (cntD > 0) ? portsD[0] : MACH_PORT_NULL;
+                for (mach_msg_type_number_t pi = 0; pi < cntD; pi++) {
+                    if (MACH_PORT_VALID(portsD[pi])) mach_port_deallocate(mach_task_self_, portsD[pi]);
+                }
+
                 if (inject_guard_exception(kth2, guardCode)) {
                     ExceptionMessage exc2 = {0};
                     if (wait_exception(excPort, &exc2, 600, false)) {
@@ -3097,7 +3162,8 @@ int rc_run_local_self_test(void) {
                         rc = 0;
                     } else {
                         clear_guard_exception(kth2);
-                        RC_DIAG("selftest: TRO slot wait_exception timeout (slot patch missed)");
+                        RC_DIAG("selftest: TRO slot wait_exception timeout (mt2_port=0x%x dummy_port=0x%x want=0x%x)",
+                                gotMt2Port, gotDummyPort, excPort);
                     }
                 }
             } else {

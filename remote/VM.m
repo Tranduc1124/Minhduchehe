@@ -402,15 +402,22 @@ static struct VMObject vm_get_object_impl(uint64_t map, uint64_t address, uint64
 
     uint32_t vme_object = entry.vme_object_or_delta;
     if (vme_object == 0) {
-        vm_set_diag_fail("vme_object==0 entry=0x%llx", (unsigned long long)entryAddr);
+        uint32_t dw[8] = {0};
+        memcpy(dw, (const uint8_t *)&entry + 0x20, sizeof(dw));
+        vm_set_diag_fail("vme_object==0 entry=0x%llx e20=%x.%x.%x.%x.%x.%x.%x.%x",
+                         (unsigned long long)entryAddr,
+                         dw[0], dw[1], dw[2], dw[3], dw[4], dw[5], dw[6], dw[7]);
         return result;
     }
     uint64_t vmeObject = vm_unpack_pointer((uint64_t)vme_object, &params);
     if (!is_kaddr_valid(vmeObject) ||
         (vmeObject & 0x3FULL) != 0 ||
         vmeObject < (VM_MIN_KERNEL_ADDRESS + 0x01000000ULL)) {
-        vm_set_diag_fail("unpack bad raw32=0x%x vmeObj=0x%llx entry=0x%llx",
-                         vme_object, (unsigned long long)vmeObject, (unsigned long long)entryAddr);
+        uint32_t dw[8] = {0};
+        memcpy(dw, (const uint8_t *)&entry + 0x20, sizeof(dw));
+        vm_set_diag_fail("unpack bad raw32=0x%x vmeObj=0x%llx e20=%x.%x.%x.%x.%x.%x.%x.%x",
+                         vme_object, (unsigned long long)vmeObject,
+                         dw[0], dw[1], dw[2], dw[3], dw[4], dw[5], dw[6], dw[7]);
         static uint32_t s_badObjLogged = 0;
         if (s_badObjLogged < 4) {
             s_badObjLogged++;
@@ -1041,6 +1048,7 @@ struct VMShmem vm_create_shmem_with_object(struct VMObject *object)
 
 struct VMShmem vm_map_remote_page(uint64_t vmMap, uint64_t address)
 {
+    g_vmLastFail[0] = '\0';
     struct VMShmem shmem = {0};
     struct VMObject vmObject = vm_get_object(vmMap, address);
     if (!vmObject.address)

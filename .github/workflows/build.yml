@@ -14,7 +14,15 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Cache Theos and iOS SDK
+        id: cache-theos
+        uses: actions/cache@v4
+        with:
+          path: theos
+          key: theos-iphoneos18.6-v1
+
       - name: Install Theos (with vendor submodules)
+        if: steps.cache-theos.outputs.cache-hit != 'true'
         uses: actions/checkout@v4
         with:
           repository: theos/theos
@@ -22,6 +30,7 @@ jobs:
           submodules: recursive
 
       - name: Install iOS SDK
+        if: steps.cache-theos.outputs.cache-hit != 'true'
         run: |
           export THEOS="$GITHUB_WORKSPACE/theos"
           mkdir -p "$THEOS/sdks"
@@ -30,7 +39,9 @@ jobs:
           ls /tmp/sdks/
           cp -R /tmp/sdks/iPhoneOS18.6.sdk "$THEOS/sdks/"
           ls "$THEOS/sdks/"
-          echo "THEOS=$THEOS" >> $GITHUB_ENV
+
+      - name: Configure Theos env
+        run: echo "THEOS=$GITHUB_WORKSPACE/theos" >> $GITHUB_ENV
 
       - name: Install ldid
         run: |
@@ -46,7 +57,7 @@ jobs:
           cd "$GITHUB_WORKSPACE"
           rm -rf packages
           make -f Makefile.app BRAND=mindo clean || true
-          make -f Makefile.app BRAND=mindo package FINALPACKAGE=1 2>&1 | tail -60
+          make -j"$(sysctl -n hw.ncpu)" -f Makefile.app BRAND=mindo package FINALPACKAGE=1 2>&1 | tail -60
           echo "=== packages ==="
           ls -la packages/ || true
 
