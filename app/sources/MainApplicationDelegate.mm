@@ -110,6 +110,8 @@ static void MDResetAccentPrefs(void) {
     // the process that wrote it, so a kernel-only launch used to open on a Stop
     // button for a session that had ended long ago: the first tap killed
     // nothing and the second one started the real thing.
+    // Clean up any leftover background -hud helper from an earlier force-killed run.
+    SetHUDEnabled(NO);
     if (!ESPRealSessionRunning() && ESPPrefsBool(@"App_LocalHUDState", NO)) {
         ESPPrefsSetBool(@"App_LocalHUDState", NO);
         ESPPrefsSync();
@@ -239,6 +241,7 @@ static void MDResetAccentPrefs(void) {
     // SpringBoard SIGBUS at FAKE_LR_TROJAN 0x401 when XNU closes our ports).
     StopESPHost();
     SBoardTeardownOverlayForExit();
+    SetHUDEnabled(NO);
     terminus_kexploit_deinit();
 }
 

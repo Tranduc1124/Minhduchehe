@@ -14,11 +14,14 @@
 #import "../kexploit/terminus_bridge.h"
 #import "../kexploit/offsets.h"
 #import "../kexploit/kutils.h"
+#import "../kexploit/krw.h"
 #import "../sandbox_escape.h"
 #import "../esp/DSMemory.h"
 #import "../remote/SpringBoardOverlay.h"
 #import "../remote/RemoteCall.h"
+#import "../remote/VM.h"
 #import "KeepAlive.h"
+#import <mach/mach.h>
 #import "sources/MDShield.h"
 #import "../esp/esp/ESPPrefs.h"
 
@@ -48,36 +51,101 @@ static void L(NSString *fmt, ...) {
     dispatch_async(dispatch_get_main_queue(), ^{ kernelBootLog(s); });
 }
 
+extern kern_return_t mach_vm_allocate(task_t task, mach_vm_address_t *addr, mach_vm_size_t size, int flags);
+extern kern_return_t mach_vm_deallocate(task_t task, mach_vm_address_t addr, mach_vm_size_t size);
+
+static void boot_log_rc_diag(const char *line) {
+    if (!line || !*line) return;
+    L(@"RC %@", [NSString stringWithUTF8String:line] ?: @"");
+}
+
+static void boot_log_sb_stage(const char *line) {
+    if (!line || !*line) return;
+    L(@"SB %@", [NSString stringWithUTF8String:line] ?: @"");
+}
+
+static void boot_verify_local_vm_remap(void) {
+    static BOOL s_tested = NO;
+    if (s_tested) return;
+    s_tested = YES;
+
+    uint64_t selfTask = task_self();
+    uint64_t selfMap = is_kaddr_valid(selfTask) ? task_get_vm_map(selfTask) : 0;
+    if (!is_kaddr_valid(selfMap)) {
+        L(@"WARN VM self-check skipped (selfMap=0x%llx)", (unsigned long long)selfMap);
+        return;
+    }
+
+    mach_vm_address_t testPage = 0;
+    if (mach_vm_allocate(mach_task_self_, &testPage, 0x4000ULL, VM_FLAGS_ANYWHERE) != KERN_SUCCESS || !testPage) {
+        L(@"WARN VM self-check alloc failed");
+        return;
+    }
+    static const uint64_t kCanary = 0x4D44564D54455354ULL;
+    *(volatile uint64_t *)(uintptr_t)testPage = kCanary;
+    struct VMShmem mapped = vm_map_remote_page(selfMap, (uint64_t)testPage);
+    uint64_t readback = mapped.localAddress ? *(volatile uint64_t *)(uintptr_t)mapped.localAddress : 0;
+    BOOL ok = (mapped.localAddress != 0 && readback == kCanary);
+    if (mapped.localAddress) {
+        mach_vm_deallocate(mach_task_self_, (mach_vm_address_t)mapped.localAddress, 0x4000ULL);
+    }
+    if (mapped.port) {
+        mach_port_deallocate(mach_task_self_, (mach_port_name_t)mapped.port);
+    }
+    mach_vm_deallocate(mach_task_self_, testPage, 0x4000ULL);
+
+    if (ok) {
+        L(@"OK VM remap self-check passed (task_map=0x%llx)", (unsigned long long)selfMap);
+    } else {
+        L(@"ERR VM remap self-check FAILED (map=0x%llx mapped=0x%llx read=0x%llx)",
+          (unsigned long long)selfMap,
+          (unsigned long long)mapped.localAddress,
+          (unsigned long long)readback);
+    }
+}
+
 static void boot_start_esp_host(void) {
     dispatch_async(dispatch_get_main_queue(), ^{
         extern int StartESPHost(void);
         StartESPHost();
-        SetHUDEnabled(YES);
-        NSLog(@"[BOOT] ESP host (hidden) — paint via SpringBoard only");
+        if (terminus_is_active()) {
+            // On iOS 27+ Terminus without platformize, -hud cannot register
+            // accessibility windows and an orphan -hud process turns app relaunch black.
+            SetHUDEnabled(NO);
+        } else {
+            SetHUDEnabled(YES);
+        }
+        NSLog(@"[Boot] offscreen view host started");
     });
 }
 
 static void boot_start_sb_overlay(void) {
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        boot_verify_local_vm_remap();
+        remote_call_set_diag_log_cb(boot_log_rc_diag);
+        SBoardSetLogCallback(boot_log_sb_stage);
         static const useconds_t delaysUS[] = {0, 500000, 1500000, 2500000}; // 0s, 0.5s, 2.0s, 4.5s cumulative
         for (int attempt = 0; attempt < 4; attempt++) {
             if (delaysUS[attempt] > 0) usleep(delaysUS[attempt]);
             int sbret = SBoardStartOverlay();
             if (sbret == 0) {
-                NSLog(@"[BOOT] SpringBoard overlay OK attempt %d", attempt + 1);
-                L(@"OK SpringBoard overlay live (attempt %d).", attempt + 1);
+                remote_call_set_diag_log_cb(NULL);
+                SBoardSetLogCallback(NULL);
+                NSLog(@"[BOOT] Host overlay OK attempt %d", attempt + 1);
+                L(@"OK Host overlay live (attempt %d).", attempt + 1);
                 return;
             }
             RemoteCallInitFailure fail = remote_call_last_init_failure();
             const char *why = remote_call_init_failure_description(fail);
             NSString *whyStr = why ? [NSString stringWithUTF8String:why] : @"?";
-            NSLog(@"[BOOT] SpringBoard overlay attempt %d failed rc=%d fail=%@ code=%d",
+            NSLog(@"[BOOT] Host overlay attempt %d failed rc=%d fail=%@ code=%d",
                   attempt + 1, sbret, whyStr, (int)fail);
-            // L() is NSString formatting — must use %@ for NSString*, never %s.
-            L(@"WARN SB overlay attempt %d rc=%d (%@)",
+            L(@"WARN Host overlay attempt %d rc=%d (%@)",
               attempt + 1, sbret, whyStr);
         }
-        L(@"ERR SpringBoard overlay failed after 4 attempts — ESP will not draw over FF.");
+        remote_call_set_diag_log_cb(NULL);
+        SBoardSetLogCallback(NULL);
+        L(@"ERR Host overlay failed after 4 attempts.");
     });
 }
 

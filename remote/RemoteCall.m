@@ -302,12 +302,26 @@ static bool remote_call_verbose_logging(void)
     return env && env[0] && strcmp(env, "0") != 0;
 }
 
+static char g_RC_lastDiag[512] = {0};
+static remote_call_log_fn g_RC_diagLogCb = NULL;
+
+void remote_call_set_diag_log_cb(remote_call_log_fn cb) {
+    g_RC_diagLogCb = cb;
+}
+
+const char *remote_call_last_diag(void) {
+    return g_RC_lastDiag;
+}
+
 #define RC_DEBUG(...) do { if (remote_call_verbose_logging()) printf(__VA_ARGS__); } while (0)
 // 3uTools Realtime Log catches NSLog; plain printf is often invisible there.
 #define RC_DIAG(fmt, ...) do { \
         char _rc_diag_buf[1024]; \
         snprintf(_rc_diag_buf, sizeof(_rc_diag_buf), "[RemoteCall] DIAG " fmt, ##__VA_ARGS__); \
+        strlcpy(g_RC_lastDiag, _rc_diag_buf, sizeof(g_RC_lastDiag)); \
         NSLog(@"%s", _rc_diag_buf); \
+        remote_call_log_fn _cb = g_RC_diagLogCb; \
+        if (_cb) _cb(_rc_diag_buf); \
     } while (0)
 
 static bool remote_call_should_log_result(const char *name, bool stable)
@@ -2848,10 +2862,8 @@ int init_remote_call(const char* process, bool useMigFilterBypass) {
                 [candidates addObject:n];
             }
         }
-        if (firstThread && is_kaddr_valid(firstThread) && firstThread != g_RC_trojanThreadAddr &&
-            ![candidates containsObject:@(firstThread)]) {
-            [candidates addObject:@(firstThread)];
-        }
+        // Never borrow firstThread (host compositor main thread): parking it at
+        // FAKE_PC_TROJAN freezes UI runloop and app launch transitions.
 
         if (useMigFilterBypass)
             mig_bypass_resume();

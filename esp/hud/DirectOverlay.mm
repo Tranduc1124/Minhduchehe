@@ -74,11 +74,10 @@ int StartESPHost(void) {
         g_espHostWindow.backgroundColor = [UIColor clearColor];
         g_espHostWindow.windowLevel = UIWindowLevelNormal - 1;
         g_espHostWindow.alpha = 0.0;
-        g_espHostWindow.hidden = NO; // must be in hierarchy for timer/views
-        g_espHostWindow.userInteractionEnabled = YES;
-        [g_espHostWindow makeKeyAndVisible];
+        g_espHostWindow.userInteractionEnabled = NO;
+        g_espHostWindow.hidden = NO; // must be in hierarchy for timer/views without stealing key window
 
-        NSLog(@"[ESPHost] offscreen ESP_View host started (draw via SpringBoard only)");
+        NSLog(@"[Host] offscreen view host started");
     });
     return 0;
 }

@@ -15,6 +15,8 @@ extern "C" {
 int SBoardStartOverlay(void);
 void SBoardStopOverlay(void);
 void SBoardTeardownOverlayForExit(void);
+typedef void (*sb_overlay_log_fn)(const char *line);
+void SBoardSetLogCallback(sb_overlay_log_fn cb);
 
 // Read-only view of whether the SpringBoard-hosted DrawView is currently up.
 // The app UI needs a real answer for its status card: IsHUDEnabled() only

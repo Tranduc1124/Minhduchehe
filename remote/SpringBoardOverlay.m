@@ -2001,6 +2001,24 @@ static void sb_cost_probe(void) {
     }
 }
 
+static sb_overlay_log_fn g_sbLogCb = NULL;
+
+void SBoardSetLogCallback(sb_overlay_log_fn cb) {
+    g_sbLogCb = cb;
+}
+
+static void sb_stage_log(const char *fmt, ...) {
+    if (!fmt) return;
+    char buf[512];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(buf, sizeof(buf), fmt, ap);
+    va_end(ap);
+    NSLog(@"[SBOverlay] %s", buf);
+    sb_overlay_log_fn cb = g_sbLogCb;
+    if (cb) cb(buf);
+}
+
 static int sb_fail_start_overlay(bool destroySession) {
     if (destroySession && remote_call_has_local_state()) {
         if (remote_call_current_success()) {
@@ -2029,7 +2047,19 @@ int SBoardStartOverlay(void) {
     g_sbBuilding = 1;
     pthread_mutex_unlock(&g_sbLock);
 
-    pthread_mutex_lock(&g_sbIoLock);
+    bool gotLock = false;
+    for (int i = 0; i < 16; i++) {
+        if (pthread_mutex_trylock(&g_sbIoLock) == 0) {
+            gotLock = true;
+            break;
+        }
+        usleep(50000);
+    }
+    if (!gotLock) {
+        NSLog(@"[SBOverlay] teardown skipped: g_sbIoLock busy during app exit");
+        sb_forget_local_paint_state();
+        return;
+    }
     if (!g_kexploit_ready) return sb_fail_start_overlay(false);
 
     NSLog(@"[SBOverlay] Fl0rk start_esp_renderer_in_session (extra thread, 15fps)...");
@@ -2053,27 +2083,43 @@ int SBoardStartOverlay(void) {
         sb_reset_broken_session_locked(0);
     }
     if (sb_open_session() != 0) {
-        NSLog(@"[SBOverlay] session open failed");
+        sb_stage_log("session open failed: %s", remote_call_last_diag());
         return sb_fail_start_overlay(false);
     }
+    sb_stage_log("host session open (pid=%d)", remote_call_current_pid());
 
     uint64_t app = r_msg2_main(r_class("UIApplication"), "sharedApplication", 0,0,0,0);
-    if (!r_is_objc_ptr(app)) return sb_fail_start_overlay(true);
+    if (!r_is_objc_ptr(app)) {
+        sb_stage_log("UIApplication sharedApplication failed (remote objc check)");
+        return sb_fail_start_overlay(true);
+    }
 
+    uint64_t scene = 0;
     uint64_t keyWin = r_msg2_main(app, "keyWindow", 0,0,0,0);
     if (!r_is_objc_ptr(keyWin)) {
         uint64_t ws = r_msg2_main(app, "windows", 0,0,0,0);
         uint64_t n = r_is_objc_ptr(ws) ? r_msg2_main(ws, "count", 0,0,0,0) : 0;
         if (n > 0 && n < 64) keyWin = r_msg2_main(ws, "objectAtIndex:", 0,0,0,0);
     }
-    if (!r_is_objc_ptr(keyWin)) {
-        NSLog(@"[SBOverlay] no SB window");
-        return sb_fail_start_overlay(true);
+    if (r_is_objc_ptr(keyWin)) {
+        scene = r_msg2_main(keyWin, "windowScene", 0,0,0,0);
     }
-
-    uint64_t scene = r_msg2_main(keyWin, "windowScene", 0,0,0,0);
     if (!r_is_objc_ptr(scene)) {
-        NSLog(@"[SBOverlay] no UIWindowScene");
+        uint64_t scenes = r_msg2_main(app, "connectedScenes", 0,0,0,0);
+        uint64_t arr = r_is_objc_ptr(scenes) ? r_msg2_main(scenes, "allObjects", 0,0,0,0) : 0;
+        uint64_t cnt = r_is_objc_ptr(arr) ? r_msg2_main(arr, "count", 0,0,0,0) : 0;
+        uint64_t clsWS = r_class("UIWindowScene");
+        for (uint64_t si = 0; si < cnt && si < 16; si++) {
+            uint64_t candScene = r_msg2_main(arr, "objectAtIndex:", si, 0,0,0);
+            if (!r_is_objc_ptr(candScene)) continue;
+            if (r_is_objc_ptr(clsWS) && !r_msg2_main(candScene, "isKindOfClass:", clsWS, 0,0,0)) continue;
+            if (!r_is_objc_ptr(scene)) scene = candScene;
+            uint64_t state = r_msg2_main(candScene, "activationState", 0,0,0,0);
+            if (state == 0) { scene = candScene; break; } // UISceneActivationStateForegroundActive
+        }
+    }
+    if (!r_is_objc_ptr(scene)) {
+        sb_stage_log("no UIWindowScene (keyWin=0x%llx)", (unsigned long long)keyWin);
         return sb_fail_start_overlay(true);
     }
 
@@ -2120,11 +2166,20 @@ int SBoardStartOverlay(void) {
     }
 
     uint64_t winAlloc = r_msg2_main(r_class("UIWindow"), "alloc", 0,0,0,0);
-    if (!r_is_objc_ptr(winAlloc)) return sb_fail_start_overlay(true);
+    if (!r_is_objc_ptr(winAlloc)) {
+        sb_stage_log("UIWindow alloc failed");
+        return sb_fail_start_overlay(true);
+    }
 
     uint64_t win = r_msg2_main(winAlloc, "initWithWindowScene:", scene, 0,0,0);
     if (!r_is_objc_ptr(win)) {
-        NSLog(@"[SBOverlay] initWithWindowScene failed");
+        winAlloc = r_msg2_main(r_class("UIWindow"), "alloc", 0,0,0,0);
+        if (r_is_objc_ptr(winAlloc)) {
+            win = r_msg2_main_raw(winAlloc, "initWithFrame:", bounds, 32, NULL,0,NULL,0,NULL,0);
+        }
+    }
+    if (!r_is_objc_ptr(win)) {
+        sb_stage_log("UIWindow init failed");
         return sb_fail_start_overlay(true);
     }
 
@@ -2661,6 +2716,8 @@ int SBoardStartOverlay(void) {
                         g_iosWasEmpty = 1;
                         g_iosReady = YES;
                         (void)sb_ensure_setcontents_invocation();
+                        sb_stage_log("IOSurface triple-buffer ready %dx%d scale=%.2f",
+                                     iosW, iosH, g_iosScale);
                         NSLog(@"[SB-IOS] READY triple-buffer surf0=0x%llx/0x%llx surf1=0x%llx/0x%llx surf2=0x%llx/0x%llx %dx%d bpr=%zu scale=%.2f pages=%zu",
                               (unsigned long long)sbSurf[0], (unsigned long long)sbBase[0],
                               (unsigned long long)sbSurf[1], (unsigned long long)sbBase[1],
@@ -2713,6 +2770,8 @@ int SBoardStartOverlay(void) {
     // a busy transport, and does nothing. Restarting it per session would mean a
     // thread per rearm, and a rearm loop is exactly what must not accumulate.
     sb_text_thread_start();
+    sb_stage_log("overlay session live win=0x%llx ios=%d",
+                 win, (int)g_iosReady);
     NSLog(@"[SBOverlay] Fl0rk session LIVE win=0x%llx geom=0x%llx inv=%s @15fps extraThread",
           win, shape, r_is_objc_ptr(g_sbSetPathInv) ? "OK" : "NO");
     return 0;
@@ -3037,7 +3096,19 @@ void SBRemotePushESPFrame(UIView *espView) {
             @autoreleasepool {
             const uint64_t tPubStart = now_us();
             const uint64_t dispUS = tPubStart - tAcquire;
-            pthread_mutex_lock(&g_sbIoLock);
+            bool gotLock = false;
+    for (int i = 0; i < 16; i++) {
+        if (pthread_mutex_trylock(&g_sbIoLock) == 0) {
+            gotLock = true;
+            break;
+        }
+        usleep(50000);
+    }
+    if (!gotLock) {
+        NSLog(@"[SBOverlay] teardown skipped: g_sbIoLock busy during app exit");
+        sb_forget_local_paint_state();
+        return;
+    }
             const uint64_t lockUS = now_us() - tPubStart;
             @try {
                 if (!remote_call_has_local_state() || !remote_call_current_success()) return;
@@ -3211,7 +3282,19 @@ void SBRemotePushESPFrame(UIView *espView) {
         // gets a turn. @finally rather than a pair of unlocks on the error paths,
         // because this body has several returns and a lock left held on any of
         // them would freeze the text thread permanently.
-        pthread_mutex_lock(&g_sbIoLock);
+        bool gotLock = false;
+    for (int i = 0; i < 16; i++) {
+        if (pthread_mutex_trylock(&g_sbIoLock) == 0) {
+            gotLock = true;
+            break;
+        }
+        usleep(50000);
+    }
+    if (!gotLock) {
+        NSLog(@"[SBOverlay] teardown skipped: g_sbIoLock busy during app exit");
+        sb_forget_local_paint_state();
+        return;
+    }
         // Time spent waiting behind the text thread or another publish. This is
         // inside the publish cost but is not remote-call cost.
         const uint64_t lockUS = now_us() - tPubStart;
@@ -4288,7 +4371,19 @@ void SBClearESPNameLayers(void) {
 
     // The transport, same as a publish: one session, one queue, one set of
     // argument buffers.
-    pthread_mutex_lock(&g_sbIoLock);
+    bool gotLock = false;
+    for (int i = 0; i < 16; i++) {
+        if (pthread_mutex_trylock(&g_sbIoLock) == 0) {
+            gotLock = true;
+            break;
+        }
+        usleep(50000);
+    }
+    if (!gotLock) {
+        NSLog(@"[SBOverlay] teardown skipped: g_sbIoLock busy during app exit");
+        sb_forget_local_paint_state();
+        return;
+    }
     // Same nil hand-over as the publish's off edges, one crossing per layer.
     @try {
 #if SB_IOSURFACE_RENDER
@@ -4348,7 +4443,19 @@ void SBoardStopOverlay(void) {
     // the local/remote IOSurface dirty ranges, but keep the healthy RemoteCall
     // session, UIWindow, and IOSurface double-buffers alive so Start ESP
     // resumes immediately without re-hijacking SpringBoard or leaking windows.
-    pthread_mutex_lock(&g_sbIoLock);
+    bool gotLock = false;
+    for (int i = 0; i < 16; i++) {
+        if (pthread_mutex_trylock(&g_sbIoLock) == 0) {
+            gotLock = true;
+            break;
+        }
+        usleep(50000);
+    }
+    if (!gotLock) {
+        NSLog(@"[SBOverlay] teardown skipped: g_sbIoLock busy during app exit");
+        sb_forget_local_paint_state();
+        return;
+    }
     @try {
         if (remote_call_has_local_state()) {
             if (remote_call_current_success()) {
@@ -4400,7 +4507,19 @@ void SBoardTeardownOverlayForExit(void) {
     g_sbCanvas = 0;
     pthread_mutex_unlock(&g_sbLock);
 
-    pthread_mutex_lock(&g_sbIoLock);
+    bool gotLock = false;
+    for (int i = 0; i < 16; i++) {
+        if (pthread_mutex_trylock(&g_sbIoLock) == 0) {
+            gotLock = true;
+            break;
+        }
+        usleep(50000);
+    }
+    if (!gotLock) {
+        NSLog(@"[SBOverlay] teardown skipped: g_sbIoLock busy during app exit");
+        sb_forget_local_paint_state();
+        return;
+    }
     @try {
         if (remote_call_has_local_state()) {
             if (remote_call_current_success()) {
