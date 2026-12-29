@@ -746,6 +746,14 @@ static bool rc_patch_tro_slot(uint64_t slot, uint64_t dummyTro, uint64_t targetT
 static void rc_clear_in_mach_exception_on(uint64_t addr)
 {
     if (!is_kaddr_valid(addr) || off_thread_options == 0) return;
+    uint64_t alignedQ = kread64((addr + off_thread_options) & ~7ULL);
+    if (is_kaddr_valid(alignedQ) ||
+        ((alignedQ & 0x3fffULL) == 0 && (alignedQ >> 32) != 0 &&
+         is_kaddr_valid(terminus_canonicalize_ptr(alignedQ)))) {
+        RC_DIAG("refusing clear_in_mach_exception: off=0x%x overlaps kernel pointer 0x%llx",
+                off_thread_options, (unsigned long long)alignedQ);
+        return;
+    }
     if (!terminus_has_socket_carrier()) {
         uint64_t q = kread64(addr + off_thread_options);
         if (!(q & TH_IN_MACH_EXCEPTION_BIT)) return;
