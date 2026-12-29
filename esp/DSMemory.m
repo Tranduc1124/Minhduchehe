@@ -26,6 +26,7 @@
 #import "../kexploit/kutils.h"
 #import "../kexploit/offsets.h"
 #import "../kexploit/xpaci.h"
+#import "../kexploit/terminus_bridge.h"
 
 #import <mach/mach.h>
 #import <mach/mach_time.h>
@@ -73,9 +74,9 @@ static uint64_t g_cached_end        = 0;
 static uint64_t g_cached_object     = 0;
 static uint64_t g_cached_obj_offset = 0;
 
-#define S(x) ({ uint64_t _v = xpaci((uint64_t)(x)); \
-    ((_v >> 32) > 0xFFFF ? (_v | pac_mask) : _v); })
-#define K(x) ((x) > VM_MIN_KERNEL_ADDRESS)
+#define S(x) (terminus_is_active() ? terminus_canonicalize_ptr((uint64_t)(x)) : \
+    ({ uint64_t _v = xpaci((uint64_t)(x)); ((_v >> 32) > 0xFFFF ? (_v | pac_mask) : _v); }))
+#define K(x) (is_kaddr_valid((uint64_t)(x)))
 
 // vm_map_entry field offsets relative to links.next
 // xnu: struct vm_map_entry { vm_map_links_t links; ... }

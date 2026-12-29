@@ -10,6 +10,7 @@
 #import "MDUI.h"
 #import "MDLog.h"
 #import "ESPPrefs.h"
+#import "../../kexploit/terminus_bridge.h"
 #import "KeepAlive.h"
 #import "HUDHelper.h"
 #import "DirectOverlay.h"
@@ -238,6 +239,7 @@ static void MDResetAccentPrefs(void) {
     // SpringBoard SIGBUS at FAKE_LR_TROJAN 0x401 when XNU closes our ports).
     StopESPHost();
     SBoardTeardownOverlayForExit();
+    terminus_kexploit_deinit();
 }
 
 @end

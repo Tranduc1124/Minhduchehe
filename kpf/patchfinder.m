@@ -30,7 +30,7 @@ bool is_kernelcache_valid(NSString* kc) {
     return false;
 }
 
-int grab_kernelcache(void)
+int kpf_grab_kernelcache(void)
 {
     NSString *kc_path = [NSString stringWithFormat:@"/private/preboot/%s%@", get_bootManifestHash(), @"/System/Library/Caches/com.apple.kernelcaches/kernelcache"];
     NSString *kc_copysrc_path = @"/private/preboot/Cryptexes/OS/System/Library/CoreServices/RestoreVersion.plist";  // will temporary replaced with kernelcache data by modifying vnode->v_data
@@ -80,7 +80,7 @@ int grab_kernelcache(void)
 }
 
 int init_xpf(void) {
-    if(grab_kernelcache() != 0)  return -1;
+    if(kpf_grab_kernelcache() != 0)  return -1;
     
     NSString *kernelcache_path = [NSString stringWithFormat:@"%@%@", NSHomeDirectory(), @"/Documents/kc"];
     
