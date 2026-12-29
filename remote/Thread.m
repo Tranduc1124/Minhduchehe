@@ -23,13 +23,19 @@
 
 bool inject_guard_exception(uint64_t thread, uint64_t code)
 {
-    if (!thread_get_t_tro(thread))
+    if (!thread || !is_kaddr_valid(thread) || off_thread_ast == 0 ||
+        !thread_get_t_tro(thread))
     {
-        printf("[%s:%d] got invalid tro of thread, not injecting exception since thread is dead", __FUNCTION__, __LINE__);
+        printf("[%s:%d] got invalid thread/tro, not injecting exception\n", __FUNCTION__, __LINE__);
         return false;
     }
     
     if(SYSTEM_VERSION_GREATER_THAN_OR_EQUAL_TO(@"18.4")) {
+        if (off_thread_mach_exc_info_os_reason == 0 ||
+            off_thread_mach_exc_info_exception_type == 0 ||
+            off_thread_mach_exc_info_code == 0) {
+            return false;
+        }
         kwrite32(thread + off_thread_mach_exc_info_os_reason, OS_REASON_GUARD);
         kwrite32(thread + off_thread_mach_exc_info_exception_type, 0);
         kwrite64(thread + off_thread_mach_exc_info_code, code);
@@ -45,8 +51,16 @@ bool inject_guard_exception(uint64_t thread, uint64_t code)
 
 void clear_guard_exception(uint64_t thread)
 {
-    if (!thread_get_t_tro(thread))
-        printf("[%s:%d] invalid tro, still clearing to avoid crash\n", __FUNCTION__, __LINE__);
+    if (!thread || !is_kaddr_valid(thread) || off_thread_ast == 0) {
+        printf("[%s:%d] invalid thread 0x%llx, skipping guard clear\n",
+               __FUNCTION__, __LINE__, (unsigned long long)thread);
+        return;
+    }
+    if (!thread_get_t_tro(thread)) {
+        printf("[%s:%d] invalid tro for 0x%llx, skipping guard clear\n",
+               __FUNCTION__, __LINE__, (unsigned long long)thread);
+        return;
+    }
 
     uint32_t ast = kread32(thread + off_thread_ast);
     ast &= ~AST_GUARD | 0x80000000;
@@ -54,7 +68,11 @@ void clear_guard_exception(uint64_t thread)
     
        
     if(SYSTEM_VERSION_GREATER_THAN_OR_EQUAL_TO(@"18.4")) {
-        if(kread32(thread + off_thread_mach_exc_info_os_reason) == OS_REASON_GUARD && kread32(thread + off_thread_mach_exc_info_exception_type) == 0) {
+        if (off_thread_mach_exc_info_os_reason != 0 &&
+            off_thread_mach_exc_info_exception_type != 0 &&
+            off_thread_mach_exc_info_code != 0 &&
+            kread32(thread + off_thread_mach_exc_info_os_reason) == OS_REASON_GUARD &&
+            kread32(thread + off_thread_mach_exc_info_exception_type) == 0) {
             kwrite32(thread + off_thread_mach_exc_info_os_reason, 0);
             kwrite32(thread + off_thread_mach_exc_info_exception_type, 0);
             kwrite64(thread + off_thread_mach_exc_info_code, 0);
@@ -109,6 +127,10 @@ bool thread_resume_wrapper(mach_port_t machThread)
 
 void thread_set_pac_keys(uint64_t threadAddr, uint64_t keyA, uint64_t keyB)
 {
+    if (!threadAddr || !is_kaddr_valid(threadAddr) ||
+        off_thread_machine_rop_pid == 0 || off_thread_machine_jop_pid == 0) {
+        return;
+    }
     kwrite64(threadAddr + off_thread_machine_rop_pid, keyA);
     kwrite64(threadAddr + off_thread_machine_jop_pid, keyB);
 }
