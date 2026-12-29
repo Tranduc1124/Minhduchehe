@@ -673,7 +673,7 @@ static void reap_dead_port_names_if_needed(const char *reason)
 
 static bool rc_disable_user_jop(uint64_t threadAddr)
 {
-    if (!terminus_is_active() || terminus_pac_verified() || off_thread_machine_flags == 0) {
+    if (!terminus_is_active() || off_thread_machine_flags == 0) {
         return true;
     }
     if (!threadAddr || !is_kaddr_valid(threadAddr)) {
@@ -689,7 +689,7 @@ static bool rc_disable_user_jop(uint64_t threadAddr)
         return false;
     }
     uint64_t q = kread64(threadAddr + off_thread_machine_flags);
-    if (is_kaddr_valid(terminus_canonicalize_ptr(q))) {
+    if (is_kaddr_valid(q)) {
         RC_DIAG("refusing disable_user_jop: slot 0x%x holds kernel pointer 0x%llx",
                 off_thread_machine_flags, (unsigned long long)q);
         return false;
@@ -850,6 +850,11 @@ bool set_exception_port_on_thread(mach_port_t exceptionPort, uint64_t currThread
     }
     if (!is_kaddr_valid(currThread)) {
         printf("[%s:%d] invalid target thread %#llx\n",
+               __FUNCTION__, __LINE__, currThread);
+        return false;
+    }
+    if (terminus_is_active() && !rc_disable_user_jop(currThread)) {
+        printf("[%s:%d] failed to update thread flags for %#llx\n",
                __FUNCTION__, __LINE__, currThread);
         return false;
     }
@@ -1088,7 +1093,9 @@ void sign_state(uint64_t signingThread, arm_thread_state64_internal *state, uint
 {
     reap_dead_port_names_if_needed("sign_state");
 
-    if (terminus_is_active() && off_thread_machine_flags != 0 && !terminus_pac_verified()) {
+    if (terminus_is_active() && off_thread_machine_flags != 0 &&
+        is_kaddr_valid(signingThread) &&
+        (kread32(signingThread + off_thread_machine_flags) & ARM_MACHINE_THREAD_DISABLE_USER_JOP_BIT) != 0) {
         state->__flags = 0;
         if (pc) state->__pc = pc;
         if (lr) state->__lr = lr;
