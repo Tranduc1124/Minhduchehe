@@ -55,14 +55,15 @@ extern kern_return_t mach_vm_allocate(task_t task, mach_vm_address_t *addr, mach
 extern kern_return_t mach_vm_deallocate(task_t task, mach_vm_address_t addr, mach_vm_size_t size);
 extern kern_return_t mach_vm_map(vm_map_t target_task, mach_vm_address_t *address, mach_vm_size_t size, mach_vm_offset_t mask, int flags, mem_entry_name_port_t object, memory_object_offset_t offset, boolean_t copy, vm_prot_t cur_protection, vm_prot_t max_protection, vm_inherit_t inheritance);
 
-static void boot_log_rc_diag(const char *line) {
-    if (!line || !*line) return;
-    L(@"RC %@", [NSString stringWithUTF8String:line] ?: @"");
-}
-
-static void boot_log_sb_stage(const char *line) {
-    if (!line || !*line) return;
-    L(@"SB %@", [NSString stringWithUTF8String:line] ?: @"");
+static BOOL kb_is_important_krw_line(NSString *line) {
+    if (!line.length) return NO;
+    return [line rangeOfString:@"fail" options:NSCaseInsensitiveSearch].location != NSNotFound ||
+           [line rangeOfString:@"error" options:NSCaseInsensitiveSearch].location != NSNotFound ||
+           [line rangeOfString:@"unsupported" options:NSCaseInsensitiveSearch].location != NSNotFound ||
+           [line rangeOfString:@"mismatch" options:NSCaseInsensitiveSearch].location != NSNotFound ||
+           [line rangeOfString:@"refusing" options:NSCaseInsensitiveSearch].location != NSNotFound ||
+           [line hasPrefix:@"ERR"] ||
+           [line hasPrefix:@"WARN"];
 }
 
 static BOOL boot_verify_local_vm_remap(void) {
@@ -135,7 +136,6 @@ static BOOL boot_verify_local_vm_remap(void) {
     }
 
     if (ok1 && ok2 && ok3) {
-        L(@"OK VM remap self-check passed (task_map=0x%llx, offset=OK, const=OK)", (unsigned long long)selfMap);
         return YES;
     }
     if (!ok1) {
@@ -168,14 +168,9 @@ static void boot_start_esp_host(void) {
 
 static void boot_start_sb_overlay(void) {
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-        remote_call_set_diag_log_cb(boot_log_rc_diag);
-        SBoardSetLogCallback(boot_log_sb_stage);
-
         BOOL vmOK = boot_verify_local_vm_remap();
         int rcSelf = rc_run_local_self_test();
         if (!vmOK || rcSelf != 0) {
-            remote_call_set_diag_log_cb(NULL);
-            SBoardSetLogCallback(NULL);
             L(@"ERR Local self-check failed (vm=%d rc=%d) — host untouched.",
               (int)vmOK, rcSelf);
             return;
@@ -186,8 +181,6 @@ static void boot_start_sb_overlay(void) {
             if (delaysUS[attempt] > 0) usleep(delaysUS[attempt]);
             int sbret = SBoardStartOverlay();
             if (sbret == 0) {
-                remote_call_set_diag_log_cb(NULL);
-                SBoardSetLogCallback(NULL);
                 NSLog(@"[BOOT] Host overlay OK attempt %d", attempt + 1);
                 L(@"OK Host overlay live (attempt %d).", attempt + 1);
                 return;
@@ -200,8 +193,6 @@ static void boot_start_sb_overlay(void) {
             L(@"WARN Host overlay attempt %d rc=%d (%@)",
               attempt + 1, sbret, whyStr);
         }
-        remote_call_set_diag_log_cb(NULL);
-        SBoardSetLogCallback(NULL);
         L(@"ERR Host overlay failed after 4 attempts.");
     });
 }
@@ -267,7 +258,10 @@ static void kernelBootStartEx(BOOL kernelOnly) {
             L(@"KRW Starting Terminus backend (iOS 27)...");
             offsets_init();
             kret = terminus_kexploit_init(^(NSString *line) {
-                L(@"KRW %@", line);
+                NSLog(@"[Terminus] %@", line);
+                if (kb_is_important_krw_line(line)) {
+                    L(@"KRW %@", line);
+                }
             });
             if (kret == 0) {
                 g_kexploit_ready = true;

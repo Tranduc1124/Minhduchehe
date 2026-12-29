@@ -19,7 +19,10 @@ static const NSUInteger kMDLogMaxChars = 8000;
 // This costs nothing to filter here and cannot be done downstream: the buffer
 // is the only thing the two log screens read.
 static BOOL MDLogIsFiltered(NSString *line) {
-    return [line hasPrefix:@"[verify]"] || [line hasPrefix:@"[diag]"];
+    return [line hasPrefix:@"[verify]"] ||
+           [line hasPrefix:@"[diag]"] ||
+           [line hasPrefix:@"RC "] ||
+           [line hasPrefix:@"SB "];
 }
 
 static NSMutableString *g_text = nil;
