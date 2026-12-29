@@ -64,22 +64,18 @@ static void boot_log_sb_stage(const char *line) {
     L(@"SB %@", [NSString stringWithUTF8String:line] ?: @"");
 }
 
-static void boot_verify_local_vm_remap(void) {
-    static BOOL s_tested = NO;
-    if (s_tested) return;
-    s_tested = YES;
-
+static BOOL boot_verify_local_vm_remap(void) {
     uint64_t selfTask = task_self();
     uint64_t selfMap = is_kaddr_valid(selfTask) ? task_get_vm_map(selfTask) : 0;
     if (!is_kaddr_valid(selfMap)) {
-        L(@"WARN VM self-check skipped (selfMap=0x%llx)", (unsigned long long)selfMap);
-        return;
+        L(@"ERR VM self-check skipped (selfMap=0x%llx)", (unsigned long long)selfMap);
+        return NO;
     }
 
     mach_vm_address_t testPage = 0;
     if (mach_vm_allocate(mach_task_self_, &testPage, 0x4000ULL, VM_FLAGS_ANYWHERE) != KERN_SUCCESS || !testPage) {
-        L(@"WARN VM self-check alloc failed");
-        return;
+        L(@"ERR VM self-check alloc failed");
+        return NO;
     }
     static const uint64_t kCanary = 0x4D44564D54455354ULL;
     *(volatile uint64_t *)(uintptr_t)testPage = kCanary;
@@ -96,12 +92,11 @@ static void boot_verify_local_vm_remap(void) {
 
     if (ok) {
         L(@"OK VM remap self-check passed (task_map=0x%llx)", (unsigned long long)selfMap);
-    } else {
-        L(@"ERR VM remap self-check FAILED (map=0x%llx mapped=0x%llx read=0x%llx)",
-          (unsigned long long)selfMap,
-          (unsigned long long)mapped.localAddress,
-          (unsigned long long)readback);
+        return YES;
     }
+    const char *why = vm_last_diag_error();
+    L(@"ERR VM remap self-check FAILED: %s", (why && *why) ? why : "unknown");
+    return NO;
 }
 
 static void boot_start_esp_host(void) {
@@ -121,9 +116,19 @@ static void boot_start_esp_host(void) {
 
 static void boot_start_sb_overlay(void) {
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-        boot_verify_local_vm_remap();
         remote_call_set_diag_log_cb(boot_log_rc_diag);
         SBoardSetLogCallback(boot_log_sb_stage);
+
+        BOOL vmOK = boot_verify_local_vm_remap();
+        int rcSelf = rc_run_local_self_test();
+        if (!vmOK || rcSelf != 0) {
+            remote_call_set_diag_log_cb(NULL);
+            SBoardSetLogCallback(NULL);
+            L(@"ERR Local self-check failed (vm=%d rc=%d) — host untouched.",
+              (int)vmOK, rcSelf);
+            return;
+        }
+
         static const useconds_t delaysUS[] = {0, 500000, 1500000, 2500000}; // 0s, 0.5s, 2.0s, 4.5s cumulative
         for (int attempt = 0; attempt < 4; attempt++) {
             if (delaysUS[attempt] > 0) usleep(delaysUS[attempt]);

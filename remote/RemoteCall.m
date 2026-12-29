@@ -2973,6 +2973,155 @@ int init_remote_call(const char* process, bool useMigFilterBypass) {
     return 0;
 }
 
+static void *rc_selftest_spin(void *arg) {
+    volatile int *stopFlag = (volatile int *)arg;
+    while (!*stopFlag) {
+        usleep(10000);
+    }
+    return NULL;
+}
+
+int rc_run_local_self_test(void) {
+    uint64_t selfTask = task_self();
+    if (!is_kaddr_valid(selfTask)) {
+        RC_DIAG("selftest: selfTask invalid");
+        return -1;
+    }
+
+    mach_port_t excPort = create_exception_port();
+    if (!MACH_PORT_VALID(excPort)) {
+        RC_DIAG("selftest: create_exception_port failed");
+        return -1;
+    }
+
+    // Step 1: test disable_excguard_kill + inject_guard_exception using Mach exception port directly.
+    if (disable_excguard_kill(selfTask) != 0) {
+        RC_DIAG("selftest: disable_excguard_kill failed");
+        destroy_exception_port(excPort);
+        return -1;
+    }
+
+    mach_exception_code_t guardCode = 0;
+    EXC_GUARD_ENCODE_TYPE(guardCode, GUARD_TYPE_MACH_PORT);
+    EXC_GUARD_ENCODE_FLAVOR(guardCode, kGUARD_EXC_INVALID_RIGHT);
+    EXC_GUARD_ENCODE_TARGET(guardCode, 0xf503ULL);
+
+    volatile int stop1 = 0;
+    pthread_t pt1 = NULL;
+    if (pthread_create(&pt1, NULL, rc_selftest_spin, (void *)&stop1) != 0 || !pt1) {
+        RC_DIAG("selftest: pthread_create 1 failed");
+        destroy_exception_port(excPort);
+        return -1;
+    }
+    mach_port_t mt1 = pthread_mach_thread_np(pt1);
+    uint64_t kth1 = task_get_ipc_port_kobject(selfTask, mt1);
+    kern_return_t kr = thread_set_exception_ports(mt1, EXC_MASK_GUARD | EXC_MASK_BAD_ACCESS,
+                                                  excPort, EXCEPTION_STATE | MACH_EXCEPTION_CODES,
+                                                  ARM_THREAD_STATE64);
+    if (kr != KERN_SUCCESS || !is_kaddr_valid(kth1)) {
+        RC_DIAG("selftest: direct thread_set_exception_ports kr=0x%x kth=0x%llx", kr, (unsigned long long)kth1);
+        stop1 = 1; pthread_join(pt1, NULL);
+        destroy_exception_port(excPort);
+        return -1;
+    }
+    uint32_t astBefore = kread32(kth1 + off_thread_ast);
+    if (!inject_guard_exception(kth1, guardCode)) {
+        RC_DIAG("selftest: inject_guard_exception failed");
+        stop1 = 1; pthread_join(pt1, NULL);
+        destroy_exception_port(excPort);
+        return -1;
+    }
+    ExceptionMessage exc1 = {0};
+    bool got1 = wait_exception(excPort, &exc1, 600, false);
+    if (got1) {
+        clear_guard_exception(kth1);
+        reply_with_state(&exc1, &exc1.threadState);
+    } else {
+        uint32_t astAfter = kread32(kth1 + off_thread_ast);
+        clear_guard_exception(kth1);
+        RC_DIAG("selftest: direct EXC_GUARD timeout (astOff=0x%x 0x%x->0x%x excOff=0x%x guardOff=0x%x)",
+                off_thread_ast, astBefore, astAfter,
+                off_thread_mach_exc_info_os_reason, off_task_task_exc_guard);
+        (void)thread_set_exception_ports(mt1, EXC_MASK_GUARD | EXC_MASK_BAD_ACCESS,
+                                         MACH_PORT_NULL, EXCEPTION_STATE | MACH_EXCEPTION_CODES,
+                                         ARM_THREAD_STATE64);
+        stop1 = 1; pthread_join(pt1, NULL);
+        destroy_exception_port(excPort);
+        return -1;
+    }
+    (void)thread_set_exception_ports(mt1, EXC_MASK_GUARD | EXC_MASK_BAD_ACCESS,
+                                     MACH_PORT_NULL, EXCEPTION_STATE | MACH_EXCEPTION_CODES,
+                                     ARM_THREAD_STATE64);
+    stop1 = 1; pthread_join(pt1, NULL);
+    RC_DIAG("selftest: direct EXC_GUARD OK (pc=0x%llx)", (unsigned long long)native_strip(exc1.threadState.__pc));
+
+    // Step 2: test set_exception_port_on_thread (TRO slot hijack) on a second disposable thread.
+    RemoteCallState tmpState = {0};
+    tmpState.threadList = [NSMutableArray new];
+    RemoteCallState *prevState = remote_call_push_state(&tmpState);
+
+    void *dummyFunc = dlsym(RTLD_DEFAULT, "getpid");
+    pthread_t dummy = NULL;
+    pthread_create_suspended_np(&dummy, NULL, (void *(*)(void *))dummyFunc, NULL);
+    if (dummy) pthread_detach(dummy);
+    mach_port_t dummyMach = dummy ? pthread_mach_thread_np(dummy) : MACH_PORT_NULL;
+    uint64_t dummyAddr = MACH_PORT_VALID(dummyMach) ? task_get_ipc_port_kobject(selfTask, dummyMach) : 0;
+    uint64_t dummyTro = is_kaddr_valid(dummyAddr) ? kread64(dummyAddr + off_thread_t_tro) : 0;
+    mach_port_t selfThreadMach = mach_thread_self();
+    uint64_t selfThreadAddr = task_get_ipc_port_kobject(selfTask, selfThreadMach);
+    uint32_t selfCtid = is_kaddr_valid(selfThreadAddr) ? kread32(selfThreadAddr + off_thread_ctid) : 0;
+    mach_port_deallocate(mach_task_self_, selfThreadMach);
+
+    int rc = -1;
+    if (is_kaddr_valid(dummyTro) && selfCtid) {
+        g_RC_taskAddr = selfTask;
+        g_RC_dummyThread = dummy;
+        g_RC_dummyThreadMach = dummyMach;
+        g_RC_dummyThreadAddr = dummyAddr;
+        g_RC_dummyThreadTro = dummyTro;
+        g_RC_selfThreadAddr = selfThreadAddr;
+        g_RC_selfThreadCtid = selfCtid;
+
+        volatile int stop2 = 0;
+        pthread_t pt2 = NULL;
+        if (pthread_create(&pt2, NULL, rc_selftest_spin, (void *)&stop2) == 0 && pt2) {
+            mach_port_t mt2 = pthread_mach_thread_np(pt2);
+            uint64_t kth2 = task_get_ipc_port_kobject(selfTask, mt2);
+            if (is_kaddr_valid(kth2) && set_exception_port_on_thread(excPort, kth2, false)) {
+                if (inject_guard_exception(kth2, guardCode)) {
+                    ExceptionMessage exc2 = {0};
+                    if (wait_exception(excPort, &exc2, 600, false)) {
+                        clear_guard_exception(kth2);
+                        reply_with_state(&exc2, &exc2.threadState);
+                        RC_DIAG("selftest: TRO slot EXC_GUARD OK");
+                        rc = 0;
+                    } else {
+                        clear_guard_exception(kth2);
+                        RC_DIAG("selftest: TRO slot wait_exception timeout (slot patch missed)");
+                    }
+                }
+            } else {
+                RC_DIAG("selftest: set_exception_port_on_thread failed (lr=0x%llx spill=%d)",
+                        (unsigned long long)terminus_tro_lock_return(), terminus_tro_spill_from_fp());
+            }
+            (void)thread_set_exception_ports(mt2, EXC_MASK_GUARD | EXC_MASK_BAD_ACCESS,
+                                             MACH_PORT_NULL, EXCEPTION_STATE | MACH_EXCEPTION_CODES,
+                                             ARM_THREAD_STATE64);
+            stop2 = 1; pthread_join(pt2, NULL);
+        }
+    } else {
+        RC_DIAG("selftest: dummy setup failed");
+    }
+
+    if (MACH_PORT_VALID(dummyMach)) {
+        thread_terminate(dummyMach);
+        mach_port_deallocate(mach_task_self_, dummyMach);
+    }
+    remote_call_pop_state(prevState);
+    destroy_exception_port(excPort);
+    return rc;
+}
+
 int init_remote_call_with_first_exception_timeout(const char* process, bool useMigFilterBypass, int firstExceptionTimeoutMS)
 {
     RemoteCallState *state = remote_call_current_state();

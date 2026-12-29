@@ -122,6 +122,7 @@ const char *remote_call_init_failure_description(RemoteCallInitFailure failure);
 typedef void (*remote_call_log_fn)(const char *line);
 void remote_call_set_diag_log_cb(remote_call_log_fn cb);
 const char *remote_call_last_diag(void);
+int rc_run_local_self_test(void);
 
 #ifdef __OBJC__
 @class RemotePointer;

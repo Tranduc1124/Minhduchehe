@@ -7,6 +7,7 @@
 
 #import <Foundation/Foundation.h>
 #import <pthread.h>
+#import <stdarg.h>
 #import <stddef.h>
 #import <string.h>
 #import "RemoteCall.h"
@@ -67,6 +68,21 @@ extern kern_return_t mach_vm_map(vm_map_t target_task, mach_vm_address_t *addres
 // bone reads raced XNU's non-sleepable RW lock → kernel panic
 // "Taking non-sleepable RW lock with preemption enabled".
 static pthread_mutex_t g_vmRemapLock = PTHREAD_MUTEX_INITIALIZER;
+static char g_vmLastFail[256] = {0};
+
+const char *vm_last_diag_error(void)
+{
+    return g_vmLastFail;
+}
+
+static void vm_set_diag_fail(const char *fmt, ...)
+{
+    if (!fmt) return;
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(g_vmLastFail, sizeof(g_vmLastFail), fmt, ap);
+    va_end(ap);
+}
 
 uint64_t vm_map_get_header(uint64_t vm_map_ptr)
 {
@@ -324,6 +340,18 @@ static struct VMObject vm_get_object_impl(uint64_t map, uint64_t address, uint64
     // kreadbuf -> early_kread -> set_target_kaddr -> setsockopt.
     uint64_t entryAddr = knownEntry ? knownEntry : vm_map_find_entry(map, address);
     if (!entryAddr || !is_kaddr_valid(entryAddr) || (entryAddr & 0x7ULL) != 0) {
+        if (!knownEntry && map) {
+            uint64_t hdr = vm_map_get_header(map);
+            uint32_t ne = vm_header_get_nentries(hdr);
+            uint64_t e0 = vm_map_header_get_first_entry(hdr);
+            uint64_t s0 = 0, e0end = 0;
+            if (is_kaddr_valid(e0)) vm_entry_get_range(e0, &s0, &e0end);
+            vm_set_diag_fail("find_entry=0 map=0x%llx nent=%u e0=0x%llx [0x%llx..0x%llx)",
+                             (unsigned long long)map, ne, (unsigned long long)e0,
+                             (unsigned long long)s0, (unsigned long long)e0end);
+        } else {
+            vm_set_diag_fail("invalid entryAddr=0x%llx", (unsigned long long)entryAddr);
+        }
         // Rate limited rather than removed. A miss on an address the game has
         // freed is an expected event at a match boundary -- the caller asked for
         // a page that is genuinely gone -- so this used to print once per read
@@ -346,16 +374,23 @@ static struct VMObject vm_get_object_impl(uint64_t map, uint64_t address, uint64
     kreadbuf(entryAddr, &entry, VME_ENTRY_ZONE_BYTES);
     if (entry.links.end <= entry.links.start ||
         address < entry.links.start || address >= entry.links.end) {
+        vm_set_diag_fail("entry range [0x%llx..0x%llx) addr=0x%llx",
+                         (unsigned long long)entry.links.start,
+                         (unsigned long long)entry.links.end,
+                         (unsigned long long)address);
         return result;
     }
     if (knownEntry && expectedEnd > expectedStart &&
         (entry.links.start != expectedStart || entry.links.end != expectedEnd)) {
+        vm_set_diag_fail("knownEntry range mismatch");
         return result;
     }
     // Reject submap and atomic entries cleanly within the 0x48-byte zone bound:
     // submap entries store a vm_map* / bits instead of a packed vm_object*, and
     // passing a non-object to mach_vm_map panics in XNU.
     if (entry.vme_ctx_is_sub_map || entry.is_sub_map || entry.vme_ctx_atomic) {
+        vm_set_diag_fail("submap/atomic sub=%d atomic=%d",
+                         (int)entry.is_sub_map, (int)entry.vme_ctx_atomic);
         return result;
     }
 
@@ -367,12 +402,15 @@ static struct VMObject vm_get_object_impl(uint64_t map, uint64_t address, uint64
 
     uint32_t vme_object = entry.vme_object_or_delta;
     if (vme_object == 0) {
+        vm_set_diag_fail("vme_object==0 entry=0x%llx", (unsigned long long)entryAddr);
         return result;
     }
     uint64_t vmeObject = vm_unpack_pointer((uint64_t)vme_object, &params);
     if (!is_kaddr_valid(vmeObject) ||
         (vmeObject & 0x3FULL) != 0 ||
         vmeObject < (VM_MIN_KERNEL_ADDRESS + 0x01000000ULL)) {
+        vm_set_diag_fail("unpack bad raw32=0x%x vmeObj=0x%llx entry=0x%llx",
+                         vme_object, (unsigned long long)vmeObject, (unsigned long long)entryAddr);
         static uint32_t s_badObjLogged = 0;
         if (s_badObjLogged < 4) {
             s_badObjLogged++;
@@ -440,6 +478,9 @@ static struct VMShmem vm_create_shmem_with_object_locked(struct VMObject *object
     uint64_t objectSize = kread64(object->address + off_vm_object_vo_un1_vou_size);
     if (objectSize < PAGE_SIZE || pageObjectOffset >= objectSize ||
         (objectSize - pageObjectOffset) < PAGE_SIZE) {
+        vm_set_diag_fail("objSize=0x%llx pageOff=0x%llx obj=0x%llx",
+                         (unsigned long long)objectSize, (unsigned long long)pageObjectOffset,
+                         (unsigned long long)object->address);
         static uint32_t s_pastSizeLogged = 0;
         if (s_pastSizeLogged < 4) {
             s_pastSizeLogged++;
@@ -456,6 +497,7 @@ static struct VMShmem vm_create_shmem_with_object_locked(struct VMObject *object
     mach_vm_address_t localAddr = 0;
     kern_return_t ret = mach_vm_allocate(mach_task_self_, &localAddr, PAGE_SIZE, VM_FLAGS_ANYWHERE);
     if (ret != KERN_SUCCESS) {
+        vm_set_diag_fail("mach_vm_map failed kr=0x%x (%s)", ret, mach_error_string(ret));
         printf("[DS][%s:%d] mach_vm_allocate failed: %s\n", __FUNCTION__, __LINE__, mach_error_string(ret));
         return shmem;
     }
@@ -464,6 +506,7 @@ static struct VMShmem vm_create_shmem_with_object_locked(struct VMObject *object
     memory_object_size_t entrySize = PAGE_SIZE;
     ret = mach_make_memory_entry_64(mach_task_self_, &entrySize, (memory_object_offset_t)localAddr, VM_PROT_READ | VM_PROT_WRITE, &memoryObject, MACH_PORT_NULL);
     if (ret != KERN_SUCCESS) {
+        vm_set_diag_fail("mach_vm_map failed kr=0x%x (%s)", ret, mach_error_string(ret));
         printf("[DS][%s:%d] mach_make_memory_entry_64 failed: %s\n", __FUNCTION__, __LINE__, mach_error_string(ret));
         mach_vm_deallocate(mach_task_self_, localAddr, PAGE_SIZE);
         return shmem;
@@ -471,12 +514,17 @@ static struct VMShmem vm_create_shmem_with_object_locked(struct VMObject *object
 
     uint64_t shmemNamedEntry = task_get_ipc_port_kobject(task_self(), memoryObject);
     if (!is_kaddr_valid(shmemNamedEntry)) {
+        vm_set_diag_fail("namedEntry invalid=0x%llx", (unsigned long long)shmemNamedEntry);
         mach_vm_deallocate(mach_task_self_, localAddr, PAGE_SIZE);
         if (MACH_PORT_VALID(memoryObject)) mach_port_deallocate(mach_task_self_, memoryObject);
         return shmem;
     }
     uint64_t shmemVMCopyAddr = kread_ptr(shmemNamedEntry + off_vm_named_entry_backing_copy);
     if (!is_kaddr_valid(shmemVMCopyAddr)) {
+        vm_set_diag_fail("vmCopy invalid=0x%llx ne10=0x%llx ne18=0x%llx",
+                         (unsigned long long)shmemVMCopyAddr,
+                         (unsigned long long)kread64(shmemNamedEntry + 0x10),
+                         (unsigned long long)kread64(shmemNamedEntry + 0x18));
         mach_vm_deallocate(mach_task_self_, localAddr, PAGE_SIZE);
         if (MACH_PORT_VALID(memoryObject)) mach_port_deallocate(mach_task_self_, memoryObject);
         return shmem;
@@ -540,6 +588,10 @@ static struct VMShmem vm_create_shmem_with_object_locked(struct VMObject *object
     uint64_t nextAddr = kread_ptr(shmemVMCopyAddr + VME_COPY_FIRST_ENTRY);
     uint32_t copyNentries = kread32(shmemVMCopyAddr + 0x38);
     if (!is_kaddr_valid(nextAddr) || copyNentries != 1) {
+        vm_set_diag_fail("vm_map_copy first_entry=0x%llx nent=%u c10=0x%llx c20=0x%llx",
+                         (unsigned long long)nextAddr, copyNentries,
+                         (unsigned long long)kread64(shmemVMCopyAddr + 0x10),
+                         (unsigned long long)kread64(shmemVMCopyAddr + 0x20));
         printf("[DS][%s:%d] vm_map_copy invalid first_entry=0x%llx nentries=%u\n",
                __FUNCTION__, __LINE__,
                (unsigned long long)nextAddr, copyNentries);
@@ -663,6 +715,9 @@ static struct VMShmem vm_create_shmem_with_object_locked(struct VMObject *object
         const BOOL rangeMatches = (gotStart == 0 && gotEnd == copySize);
 
         if (!copySane || !rangeMatches) {
+            vm_set_diag_fail("copy/entry start=0x%llx end=0x%llx copySize=0x%llx",
+                             (unsigned long long)gotStart, (unsigned long long)gotEnd,
+                             (unsigned long long)copySize);
             s_hijackBadRun++;
             if (!s_hijackReported || s_hijackBadRun == 1 || s_hijackBadRun % 8 == 0) {
                 s_hijackReported = 1;
@@ -721,6 +776,8 @@ static struct VMShmem vm_create_shmem_with_object_locked(struct VMObject *object
     const uint32_t origOD = (uint32_t)entry.vme_object_or_delta;
     uint64_t existingObj = vm_unpack_pointer((uint64_t)origOD, &params);
     if (!is_kaddr_valid(existingObj)) {
+        vm_set_diag_fail("existing vmeObj invalid 0x%llx raw=0x%x",
+                         (unsigned long long)existingObj, (unsigned)origOD);
         printf("[DS][%s:%d] REFUSE hijack: existing entry.vme_object invalid 0x%llx (raw=0x%x)\n",
                __FUNCTION__, __LINE__, (unsigned long long)existingObj, (unsigned)origOD);
         mach_vm_deallocate(mach_task_self_, localAddr, PAGE_SIZE);
@@ -759,6 +816,7 @@ static struct VMShmem vm_create_shmem_with_object_locked(struct VMObject *object
         preOffAt = (sizeAt == NE_NONE) ? NE_NONE : (sizeAt - 8);
     }
     if (preOffAt == NE_NONE || preOffAt + sizeof(uint64_t) > VNE_BLOCK_BYTES) {
+        vm_set_diag_fail("ne offset miss preOffAt=0x%x", (unsigned)preOffAt);
         static uint32_t s_preSkipLogged = 0;
         if (s_preSkipLogged < 4) {
             s_preSkipLogged++;
@@ -775,6 +833,8 @@ static struct VMShmem vm_create_shmem_with_object_locked(struct VMObject *object
     if (liveSize < PAGE_SIZE || pageObjectOffset >= liveSize ||
         (liveSize - pageObjectOffset) < PAGE_SIZE ||
         refCount == 0 || refCount > 0x00100000u) {
+        vm_set_diag_fail("obj liveSize=0x%llx refCount=%u off=0x%llx",
+                         (unsigned long long)liveSize, refCount, (unsigned long long)pageObjectOffset);
         mach_vm_deallocate(mach_task_self_, localAddr, PAGE_SIZE);
         if (MACH_PORT_VALID(memoryObject)) {
             mach_port_deallocate(mach_task_self_, memoryObject);
@@ -930,6 +990,7 @@ static struct VMShmem vm_create_shmem_with_object_locked(struct VMObject *object
                        0,
                        FALSE, curProt, maxProt, VM_INHERIT_NONE);
     if (ret != KERN_SUCCESS) {
+        vm_set_diag_fail("mach_vm_map failed kr=0x%x (%s)", ret, mach_error_string(ret));
         printf("[DS][%s:%d] mach_vm_map failed: %s\n", __FUNCTION__, __LINE__, mach_error_string(ret));
         mappedAddr = 0;
         // Restore original vme_object_or_delta BEFORE tearing down memoryObject
