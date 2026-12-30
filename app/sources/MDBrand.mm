@@ -97,5 +97,31 @@ BOOL MDBrandVerifyInfoPlistIntegrity(void) {
     if (![name isKindOfClass:[NSString class]] || ![name isEqualToString:expected]) {
         return NO;
     }
-    return YES;
+    NSString *bid = info[MD_OBF_STR("CFBundleIdentifier")];
+    if (![bid isKindOfClass:[NSString class]] || ![bid isEqualToString:MD_OBF_STR("com.tranminhduc.ff")]) {
+        return NO;
+    }
+    NSString *exec = info[MD_OBF_STR("CFBundleExecutable")];
+#if MD_BRAND_VANHDZ
+    NSString *expectedExec = MD_OBF_STR("MINDOXVanhDz");
+#else
+    NSString *expectedExec = MD_OBF_STR("MINDO");
+#endif
+    if (![exec isKindOfClass:[NSString class]] || ![exec isEqualToString:expectedExec]) {
+        return NO;
+    }
+    NSArray *urlTypes = info[MD_OBF_STR("CFBundleURLTypes")];
+    if (![urlTypes isKindOfClass:[NSArray class]]) return NO;
+    NSString *expectedScheme = MD_OBF_STR("tserver.com.tranminhduc.ff");
+    BOOL foundScheme = NO;
+    for (id item in urlTypes) {
+        if (![item isKindOfClass:[NSDictionary class]]) continue;
+        NSArray *schemes = ((NSDictionary *)item)[MD_OBF_STR("CFBundleURLSchemes")];
+        if (![schemes isKindOfClass:[NSArray class]]) continue;
+        if ([schemes containsObject:expectedScheme]) {
+            foundScheme = YES;
+            break;
+        }
+    }
+    return foundScheme;
 }

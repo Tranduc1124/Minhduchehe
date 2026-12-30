@@ -4,6 +4,7 @@
 
 #import "ESPPrefs.h"
 #import "esp.h"
+#import "../../app/sources/MDShield.h"
 
 #include <sys/types.h>
 
@@ -391,7 +392,7 @@ static const CGFloat kQuickPanelHeight = 230.0f;
     ESPPrefsSetBool(@"Box", on);
     if (on) {
         int menuStyle = (int)ESPPrefsFloat(@"MenuLayoutStyle", 0.0f);
-        ESPPrefsSetBool((menuStyle == 1) ? @"EnableESP2" : @"EnableESP", YES);
+        ESPPrefsSetBool((menuStyle == 1) ? MD_OBF_STR("EnableESP2") : MD_OBF_STR("EnableESP"), YES);
     }
     ESPPrefsSync();
     ESPSyncFromPrefs();
@@ -537,7 +538,7 @@ static const CGFloat kQuickPanelHeight = 230.0f;
 }
 
 - (void)refreshAllButtonTitles {
-    BOOL silentOn = ESPPrefsBool(@"AimSilent", NO);
+    BOOL silentOn = ESPPrefsBool(MD_OBF_STR("AimSilent"), NO);
     [_aimbotButton setTitleColor:(silentOn ? [UIColor greenColor] : [UIColor redColor]) forState:UIControlStateNormal];
     
     int aimPos = (int)ESPPrefsFloat(@"AimPos", 0.0f);
@@ -819,8 +820,8 @@ static const CGFloat kQuickPanelHeight = 230.0f;
                     ESPPrefsSetFloat(@"FloatingAimBtnY", _aimbotButton.frame.origin.y);
                     ESPPrefsSync();
                 } else {
-                    BOOL on = ESPPrefsBool(@"AimSilent", NO);
-                    ESPPrefsSetBool(@"AimSilent", !on);
+                    BOOL on = ESPPrefsBool(MD_OBF_STR("AimSilent"), NO);
+                    ESPPrefsSetBool(MD_OBF_STR("AimSilent"), !on);
                     [self refreshAllButtonTitles];
                     ESPSyncFromPrefs();
                 }

@@ -2,7 +2,6 @@
 #import "MDShield.h"
 #import "MDBrand.h"
 #import "APIClient.h"
-#include "md_build_seal.h"
 
 #import <CommonCrypto/CommonDigest.h>
 #import <CommonCrypto/CommonHMAC.h>
@@ -26,15 +25,28 @@
 #include <string>
 #include <algorithm>
 
-#pragma mark - Sealed Multi-Section Integrity Slot (__DATA,__mdseal)
+#ifdef __cplusplus
+extern "C" {
+#endif
+MD_SHIELD_HIDDEN extern int StartESPHost(void);
+MD_SHIELD_HIDDEN extern void StopESPHost(void);
+MD_SHIELD_HIDDEN extern void kernelBootStart(void);
+MD_SHIELD_HIDDEN extern void kernelBootStartKernelOnly(void);
+MD_SHIELD_HIDDEN extern int HUDMainEntry(int argc, char *argv[]);
+#ifdef __cplusplus
+}
+#endif
+
+#pragma mark - Sealed Multi-Section & Header Integrity Slot (__DATA,__mdseal)
 
 struct __attribute__((packed)) MDBinarySealSlot {
     uint8_t  magic[16];
-    uint8_t  sealedFlag;     // 0xA5 when sealed
-    uint8_t  flags;          // bit0: matrix & resource bundle sealed
+    uint8_t  sealedFlag;     // MD_BUILD_SEAL_FLAG when sealed
+    uint8_t  flags;          // bit0: matrix sealed, bit1: header cmds sealed
     uint8_t  reserved[6];
     uint8_t  textHashXor[32];
     uint8_t  matHashXor[32];
+    uint8_t  lcHashXor[32];
     uint8_t  hmacTag[32];
     uint64_t matrixBytes;
 };
@@ -51,13 +63,9 @@ static volatile MDBinarySealSlot g_mdBinarySeal = {
     { 0 },
     { 0 },
     { 0 },
+    { 0 },
     0ULL
 };
-
-static constexpr uint64_t kCapPartA = 0x3E51728491AB4CD2ULL;
-static constexpr uint64_t kCapPartB = 0x99929B96C573FA23ULL;
-static constexpr uint64_t kRuntimeMaskA = 0x61D48F2E9A735C1BULL;
-static constexpr uint64_t kRuntimeMaskB = 0xC4A71E39B052D86FULL;
 
 MD_SHIELD_HIDDEN volatile uint64_t g_mdCapWordA = 0;
 MD_SHIELD_HIDDEN volatile uint64_t g_mdCapWordB = 0;
@@ -65,9 +73,16 @@ MD_SHIELD_HIDDEN volatile uint8_t  g_mdSealArmed = 0;
 
 namespace {
 
+static constexpr size_t kMaxCodeWatches = 64u;
+static constexpr size_t kMinCoreWatches = 10u;
+static constexpr size_t kMinFullWatches = 20u;
+
 static std::atomic<uint64_t> g_capStateA{0};
 static std::atomic<uint64_t> g_capStateB{0};
 static std::atomic<bool>     g_matrixVerifiedOnce{false};
+static std::atomic<bool>     g_objcWatchesArmed{false};
+static std::atomic<bool>     g_laSymFreezeArmed{false};
+static uint8_t               g_laSymBaseline[32] = { 0 };
 static dispatch_source_t     g_watchdogTimer = nil;
 
 struct MDCodeWatch {
@@ -79,7 +94,8 @@ struct MDCodeWatch {
 };
 
 static pthread_mutex_t gWatchMutex = PTHREAD_MUTEX_INITIALIZER;
-static std::vector<MDCodeWatch> gCodeWatches;
+static MDCodeWatch     gCodeWatches[kMaxCodeWatches];
+static size_t          gCodeWatchCount = 0u;
 
 __attribute__((always_inline))
 static inline void MDZeroMem(void *ptr, size_t len) {
@@ -96,6 +112,104 @@ static inline bool MDConstTimeEqual(const uint8_t *a, const uint8_t *b, size_t l
 
 static inline const void *MDStripPtr(const void *p) {
     return (const void *)((uintptr_t)p & 0x0000007FFFFFFFFFULL);
+}
+
+static inline const char *MDNormVarPrefix(const char *path) {
+    if (!path) return "";
+    if (strncmp(path, "/private/var/", 13) == 0) {
+        return path + 8; // starts at "/var/"
+    }
+    return path;
+}
+
+static BOOL MDIsSystemDylibPath(const char *path) {
+    if (!path) return NO;
+    char sysPfx[16], usrPfx[16];
+    MD_OBF_CSTR("/System/", sysPfx);
+    MD_OBF_CSTR("/usr/lib/", usrPfx);
+    BOOL ok = (strncmp(path, sysPfx, strlen(sysPfx)) == 0) ||
+              (strncmp(path, usrPfx, strlen(usrPfx)) == 0);
+    MDZeroMem(sysPfx, sizeof(sysPfx));
+    MDZeroMem(usrPfx, sizeof(usrPfx));
+    return ok;
+}
+
+static BOOL MDFindMachOSection(const struct mach_header_64 *hdr,
+                               intptr_t slide,
+                               const char *segName,
+                               const char *sectName,
+                               uintptr_t *outStart,
+                               uint64_t *outSize) {
+    if (!hdr || hdr->magic != MH_MAGIC_64) return NO;
+    const uint8_t *cmdPtr = (const uint8_t *)(hdr + 1);
+    const uint8_t *cmdEnd = cmdPtr + hdr->sizeofcmds;
+    for (uint32_t i = 0; i < hdr->ncmds; i++) {
+        if (cmdPtr + sizeof(struct load_command) > cmdEnd) break;
+        const struct load_command *lc = (const struct load_command *)cmdPtr;
+        if (lc->cmdsize < sizeof(struct load_command) || cmdPtr + lc->cmdsize > cmdEnd) break;
+        if (lc->cmd == LC_SEGMENT_64) {
+            const struct segment_command_64 *seg = (const struct segment_command_64 *)cmdPtr;
+            if (strncmp(seg->segname, segName, 16) == 0) {
+                const struct section_64 *secs = (const struct section_64 *)(seg + 1);
+                for (uint32_t s = 0; s < seg->nsects; s++) {
+                    if (strncmp(secs[s].sectname, sectName, 16) == 0) {
+                        if (outStart) *outStart = (uintptr_t)secs[s].addr + (uintptr_t)slide;
+                        if (outSize)  *outSize  = secs[s].size;
+                        return YES;
+                    }
+                }
+            }
+        }
+        cmdPtr += lc->cmdsize;
+    }
+    return NO;
+}
+
+static BOOL MDVerifyLazyPtrsOK(BOOL initBaseline) {
+    const struct mach_header_64 *hdr = (const struct mach_header_64 *)_dyld_get_image_header(0);
+    if (!hdr) return NO;
+    intptr_t slide = _dyld_get_image_vmaddr_slide(0);
+
+    uintptr_t laStart = 0, stubStart = 0;
+    uint64_t laSize = 0, stubSize = 0;
+    if (!MDFindMachOSection(hdr, slide, "__DATA", "__la_symbol_ptr", &laStart, &laSize) ||
+        laStart == 0 || laSize < sizeof(uintptr_t)) {
+        return YES; // Binary has no lazy symbol table; __DATA_CONST,__got is read-only.
+    }
+    (void)MDFindMachOSection(hdr, slide, "__TEXT", "__stub_helper", &stubStart, &stubSize);
+
+    const uintptr_t *slots = (const uintptr_t *)laStart;
+    const size_t count = (size_t)(laSize / sizeof(uintptr_t));
+    BOOL allEagerResolved = YES;
+
+    for (size_t i = 0; i < count; i++) {
+        uintptr_t raw = slots[i];
+        uintptr_t ptr = (uintptr_t)MDStripPtr((const void *)raw);
+        if (ptr == 0) continue;
+        if (stubStart != 0 && ptr >= stubStart && ptr < (stubStart + (uintptr_t)stubSize)) {
+            allEagerResolved = NO;
+            continue;
+        }
+        Dl_info info{};
+        if (dladdr((const void *)ptr, &info) == 0 || !info.dli_fname) {
+            return NO;
+        }
+        if (!MDIsSystemDylibPath(info.dli_fname)) {
+            return NO;
+        }
+    }
+
+    if (initBaseline && allEagerResolved) {
+        CC_SHA256((const void *)laStart, (CC_LONG)laSize, g_laSymBaseline);
+        g_laSymFreezeArmed.store(true, std::memory_order_release);
+    } else if (g_laSymFreezeArmed.load(std::memory_order_acquire)) {
+        uint8_t liveDigest[32];
+        CC_SHA256((const void *)laStart, (CC_LONG)laSize, liveDigest);
+        BOOL match = MDConstTimeEqual(liveDigest, g_laSymBaseline, 32) ? YES : NO;
+        MDZeroMem(liveDigest, sizeof(liveDigest));
+        if (!match) return NO;
+    }
+    return YES;
 }
 
 __attribute__((noreturn))
@@ -140,10 +254,36 @@ static BOOL MDFunctionPrologueOK(const void *rawFn, const void *mainBase) {
     return YES;
 }
 
+static void MDRegisterWatchLocked(const void *ptr, BOOL isMethod, Class cls, SEL sel) {
+    if (!ptr) MDTerminateAppNow();
+    for (size_t i = 0; i < gCodeWatchCount; i++) {
+        if (gCodeWatches[i].isMethod == isMethod &&
+            (!isMethod ? (gCodeWatches[i].expectedPtr == ptr)
+                       : (gCodeWatches[i].cls == cls && gCodeWatches[i].sel == sel))) {
+            return;
+        }
+    }
+    if (gCodeWatchCount >= kMaxCodeWatches) return;
+    MDCodeWatch &w = gCodeWatches[gCodeWatchCount++];
+    w.expectedPtr = ptr;
+    CC_SHA256(ptr, 32, w.headDigest);
+    w.isMethod = isMethod;
+    w.cls = cls;
+    w.sel = sel;
+}
+
 static BOOL MDVerifyWatchedEntries(const void *mainBase) {
     pthread_mutex_lock(&gWatchMutex);
     BOOL ok = YES;
-    for (const MDCodeWatch &w : gCodeWatches) {
+    const size_t minNeeded = g_objcWatchesArmed.load(std::memory_order_acquire)
+                                 ? kMinFullWatches
+                                 : kMinCoreWatches;
+    if (gCodeWatchCount < minNeeded) {
+        pthread_mutex_unlock(&gWatchMutex);
+        return NO;
+    }
+    for (size_t i = 0; i < gCodeWatchCount; i++) {
+        const MDCodeWatch &w = gCodeWatches[i];
         const void *livePtr = w.expectedPtr;
         if (w.isMethod && w.cls && w.sel) {
             livePtr = MDStripPtr((const void *)method_getImplementation(class_getInstanceMethod(w.cls, w.sel)));
@@ -167,6 +307,61 @@ static BOOL MDVerifyWatchedEntries(const void *mainBase) {
     }
     pthread_mutex_unlock(&gWatchMutex);
     return ok;
+}
+
+static BOOL MDComputeMachOLoadCmdDigest(const uint8_t buildSalt[32], uint8_t outDigest[32]) {
+    const struct mach_header_64 *hdr = (const struct mach_header_64 *)_dyld_get_image_header(0);
+    if (!hdr || hdr->magic != MH_MAGIC_64) return NO;
+
+    CC_SHA256_CTX ctx;
+    CC_SHA256_Init(&ctx);
+    CC_SHA256_Update(&ctx, buildSalt, 32);
+
+    uint32_t hdrFields[5] = {
+        hdr->magic,
+        (uint32_t)hdr->cputype,
+        (uint32_t)hdr->cpusubtype,
+        hdr->filetype,
+        hdr->flags,
+    };
+    CC_SHA256_Update(&ctx, hdrFields, (CC_LONG)sizeof(hdrFields));
+
+    uint32_t nonSigCmds = 0;
+    uint32_t loadDylibCnt = 0;
+    const uint8_t *cmdPtr = (const uint8_t *)(hdr + 1);
+    const uint8_t *cmdEnd = cmdPtr + hdr->sizeofcmds;
+
+    for (uint32_t i = 0; i < hdr->ncmds; i++) {
+        if (cmdPtr + sizeof(struct load_command) > cmdEnd) return NO;
+        const struct load_command *lc = (const struct load_command *)cmdPtr;
+        if (lc->cmdsize < sizeof(struct load_command) || cmdPtr + lc->cmdsize > cmdEnd) return NO;
+
+        if (lc->cmd == LC_CODE_SIGNATURE || lc->cmd == LC_UUID) {
+            cmdPtr += lc->cmdsize;
+            continue;
+        }
+        if (lc->cmd == LC_SEGMENT_64) {
+            const struct segment_command_64 *seg = (const struct segment_command_64 *)cmdPtr;
+            if (strncmp(seg->segname, "__LINKEDIT", 16) == 0) {
+                cmdPtr += lc->cmdsize;
+                continue;
+            }
+        }
+
+        nonSigCmds++;
+        if (lc->cmd == LC_LOAD_DYLIB || lc->cmd == LC_LOAD_WEAK_DYLIB ||
+            lc->cmd == LC_REEXPORT_DYLIB || lc->cmd == LC_LAZY_LOAD_DYLIB ||
+            lc->cmd == LC_LOAD_UPWARD_DYLIB || lc->cmd == LC_RPATH) {
+            loadDylibCnt++;
+        }
+        CC_SHA256_Update(&ctx, cmdPtr, (CC_LONG)lc->cmdsize);
+        cmdPtr += lc->cmdsize;
+    }
+
+    uint32_t counts[2] = { nonSigCmds, loadDylibCnt };
+    CC_SHA256_Update(&ctx, counts, (CC_LONG)sizeof(counts));
+    CC_SHA256_Final(outDigest, &ctx);
+    return YES;
 }
 
 static BOOL MDComputeMultiTextDigest(const uint8_t buildSalt[32], uint8_t outDigest[32]) {
@@ -280,25 +475,29 @@ static BOOL MDComputeBundleMatrixAndTemplatesDigest(uint64_t expectedMatBytes, u
 }
 
 static BOOL MDVerifySealedArtifacts(BOOL verifyFullMatrix) {
-    if (g_mdBinarySeal.sealedFlag != 0xA5) {
+    if (g_mdBinarySeal.sealedFlag != MD_BUILD_SEAL_FLAG || (g_mdBinarySeal.flags & 0x02u) == 0) {
         return NO;
     }
 
-    uint8_t sealKey[32], buildSalt[32], dynMask[32], expectedText[32], expectedMat[32];
+    uint8_t sealKey[32], buildSalt[32], dynMask[32], expectedText[32], expectedMat[32], expectedLc[32];
     MDReconstructBuildSealMaterial(sealKey, buildSalt, dynMask);
 
     for (size_t i = 0; i < 32; i++) {
-        expectedText[i] = (uint8_t)(g_mdBinarySeal.textHashXor[i] ^ dynMask[(i + 7) & 31] ^ ((0x6Bu + i * 0x1Du) & 0xFFu));
-        expectedMat[i]  = (uint8_t)(g_mdBinarySeal.matHashXor[i]  ^ dynMask[(i + 13) & 31] ^ ((0x91u + i * 0x33u) & 0xFFu));
+        expectedText[i] = (uint8_t)(g_mdBinarySeal.textHashXor[i] ^ dynMask[(i + MD_BUILD_TEXT_ROT) & 31u] ^ ((MD_BUILD_TEXT_BIAS + i * MD_BUILD_TEXT_STEP) & 0xFFu));
+        expectedMat[i]  = (uint8_t)(g_mdBinarySeal.matHashXor[i]  ^ dynMask[(i + MD_BUILD_MAT_ROT)  & 31u] ^ ((MD_BUILD_MAT_BIAS  + i * MD_BUILD_MAT_STEP)  & 0xFFu));
+        expectedLc[i]   = (uint8_t)(g_mdBinarySeal.lcHashXor[i]   ^ dynMask[(i + MD_BUILD_LC_ROT)   & 31u] ^ ((MD_BUILD_LC_BIAS   + i * MD_BUILD_LC_STEP)   & 0xFFu));
     }
 
-    uint8_t liveText[32];
-    if (!MDComputeMultiTextDigest(buildSalt, liveText) || !MDConstTimeEqual(liveText, expectedText, 32)) {
+    uint8_t liveLc[32], liveText[32];
+    if (!MDComputeMachOLoadCmdDigest(buildSalt, liveLc) || !MDConstTimeEqual(liveLc, expectedLc, 32) ||
+        !MDComputeMultiTextDigest(buildSalt, liveText) || !MDConstTimeEqual(liveText, expectedText, 32)) {
         MDZeroMem(sealKey, sizeof(sealKey));
         MDZeroMem(buildSalt, sizeof(buildSalt));
         MDZeroMem(dynMask, sizeof(dynMask));
         MDZeroMem(expectedText, sizeof(expectedText));
         MDZeroMem(expectedMat, sizeof(expectedMat));
+        MDZeroMem(expectedLc, sizeof(expectedLc));
+        MDZeroMem(liveLc, sizeof(liveLc));
         MDZeroMem(liveText, sizeof(liveText));
         return NO;
     }
@@ -314,6 +513,8 @@ static BOOL MDVerifySealedArtifacts(BOOL verifyFullMatrix) {
                 MDZeroMem(dynMask, sizeof(dynMask));
                 MDZeroMem(expectedText, sizeof(expectedText));
                 MDZeroMem(expectedMat, sizeof(expectedMat));
+                MDZeroMem(expectedLc, sizeof(expectedLc));
+                MDZeroMem(liveLc, sizeof(liveLc));
                 MDZeroMem(liveText, sizeof(liveText));
                 MDZeroMem(liveMat, sizeof(liveMat));
                 return NO;
@@ -332,6 +533,8 @@ static BOOL MDVerifySealedArtifacts(BOOL verifyFullMatrix) {
                 MDZeroMem(dynMask, sizeof(dynMask));
                 MDZeroMem(expectedText, sizeof(expectedText));
                 MDZeroMem(expectedMat, sizeof(expectedMat));
+                MDZeroMem(expectedLc, sizeof(expectedLc));
+                MDZeroMem(liveLc, sizeof(liveLc));
                 MDZeroMem(liveText, sizeof(liveText));
                 return NO;
             }
@@ -339,10 +542,11 @@ static BOOL MDVerifySealedArtifacts(BOOL verifyFullMatrix) {
         }
     }
 
-    uint8_t msg[96];
+    uint8_t msg[128];
     memcpy(msg, buildSalt, 32);
-    memcpy(msg + 32, liveText, 32);
-    memcpy(msg + 64, liveMat, 32);
+    memcpy(msg + 32, liveLc, 32);
+    memcpy(msg + 64, liveText, 32);
+    memcpy(msg + 96, liveMat, 32);
 
     uint8_t liveHmac[32], storedHmac[32];
     CCHmac(kCCHmacAlgSHA256, sealKey, sizeof(sealKey), msg, sizeof(msg), liveHmac);
@@ -355,6 +559,8 @@ static BOOL MDVerifySealedArtifacts(BOOL verifyFullMatrix) {
     MDZeroMem(dynMask, sizeof(dynMask));
     MDZeroMem(expectedText, sizeof(expectedText));
     MDZeroMem(expectedMat, sizeof(expectedMat));
+    MDZeroMem(expectedLc, sizeof(expectedLc));
+    MDZeroMem(liveLc, sizeof(liveLc));
     MDZeroMem(liveText, sizeof(liveText));
     MDZeroMem(liveMat, sizeof(liveMat));
     MDZeroMem(msg, sizeof(msg));
@@ -372,7 +578,23 @@ static BOOL MDHasBlockedDylib(void) {
     MDZeroMem(env2, sizeof(env2));
     if (hasEnv) return YES;
 
-    char n0[16], n1[16], n2[24], n3[16], n4[20], n5[20], n6[16], n7[16], n8[16], n9[20], n10[16], n11[16], n12[16], n13[16];
+    const char *rawMainPath = _dyld_get_image_name(0);
+    const char *normMain = MDNormVarPrefix(rawMainPath);
+    char bundleDir[512] = { 0 };
+    if (normMain && normMain[0]) {
+        const char *slash = strrchr(normMain, '/');
+        if (slash && (size_t)(slash - normMain + 1) < sizeof(bundleDir)) {
+            size_t dlen = (size_t)(slash - normMain + 1);
+            memcpy(bundleDir, normMain, dlen);
+            bundleDir[dlen] = '\0';
+        }
+    }
+
+    char appFwMarker[32], appPlgMarker[24];
+    MD_OBF_CSTR(".app/Frameworks/", appFwMarker);
+    MD_OBF_CSTR(".app/PlugIns/", appPlgMarker);
+
+    char n0[16], n1[16], n2[24], n3[16], n4[20], n5[20], n6[16], n7[16], n8[16], n9[20], n10[16], n11[16], n12[16], n13[16], n14[16], n15[16];
     MD_OBF_CSTR("frida", n0);
     MD_OBF_CSTR("cycript", n1);
     MD_OBF_CSTR("sslkillswitch", n2);
@@ -387,14 +609,25 @@ static BOOL MDHasBlockedDylib(void) {
     MD_OBF_CSTR("flexing", n11);
     MD_OBF_CSTR("crack", n12);
     MD_OBF_CSTR("keybypass", n13);
-    const char *needles[14] = { n0, n1, n2, n3, n4, n5, n6, n7, n8, n9, n10, n11, n12, n13 };
+    MD_OBF_CSTR("trollfools", n14);
+    MD_OBF_CSTR("fishhook", n15);
+    const char *needles[16] = { n0, n1, n2, n3, n4, n5, n6, n7, n8, n9, n10, n11, n12, n13, n14, n15 };
 
     BOOL hit = NO;
     uint32_t count = _dyld_image_count();
     for (uint32_t i = 0; i < count && !hit; i++) {
         const char *name = _dyld_get_image_name(i);
         if (!name) continue;
-        for (int k = 0; k < 14; k++) {
+        if (i > 0) {
+            const char *normName = MDNormVarPrefix(name);
+            if ((bundleDir[0] && strncmp(normName, bundleDir, strlen(bundleDir)) == 0) ||
+                strcasestr(name, appFwMarker) != nullptr ||
+                strcasestr(name, appPlgMarker) != nullptr) {
+                hit = YES;
+                break;
+            }
+        }
+        for (int k = 0; k < 16; k++) {
             if (strcasestr(name, needles[k]) != nullptr) {
                 hit = YES;
                 break;
@@ -402,18 +635,21 @@ static BOOL MDHasBlockedDylib(void) {
         }
     }
 
+    MDZeroMem(appFwMarker, sizeof(appFwMarker));
+    MDZeroMem(appPlgMarker, sizeof(appPlgMarker));
+    MDZeroMem(bundleDir, sizeof(bundleDir));
     MDZeroMem(n0, sizeof(n0)); MDZeroMem(n1, sizeof(n1)); MDZeroMem(n2, sizeof(n2)); MDZeroMem(n3, sizeof(n3));
     MDZeroMem(n4, sizeof(n4)); MDZeroMem(n5, sizeof(n5)); MDZeroMem(n6, sizeof(n6)); MDZeroMem(n7, sizeof(n7));
     MDZeroMem(n8, sizeof(n8)); MDZeroMem(n9, sizeof(n9)); MDZeroMem(n10, sizeof(n10)); MDZeroMem(n11, sizeof(n11));
-    MDZeroMem(n12, sizeof(n12)); MDZeroMem(n13, sizeof(n13));
+    MDZeroMem(n12, sizeof(n12)); MDZeroMem(n13, sizeof(n13)); MDZeroMem(n14, sizeof(n14)); MDZeroMem(n15, sizeof(n15));
     return hit;
 }
 
 static BOOL MDShieldFastTokenOK(void) {
-    uint64_t a = g_capStateA.load(std::memory_order_acquire) ^ kRuntimeMaskA;
-    uint64_t b = ~(g_capStateB.load(std::memory_order_acquire) ^ kRuntimeMaskB);
-    uint64_t expected = (kCapPartA ^ kCapPartB);
-    return (a == expected && b == expected && g_mdSealArmed == 0xA5u) ? YES : NO;
+    uint64_t a = g_capStateA.load(std::memory_order_acquire) ^ MD_BUILD_MASK_A;
+    uint64_t b = ~(g_capStateB.load(std::memory_order_acquire) ^ MD_BUILD_MASK_B);
+    uint64_t expected = (MD_BUILD_CAP_PART_A ^ MD_BUILD_CAP_PART_B);
+    return (a == expected && b == expected && g_mdSealArmed == MD_BUILD_ARM_MAGIC) ? YES : NO;
 }
 
 } // namespace
@@ -430,23 +666,62 @@ static void MDShieldEarlyConstructorCheck(void) {
         MDTerminateAppNow();
     }
 
-    if (g_mdBinarySeal.sealedFlag != 0xA5) {
+    if (g_mdBinarySeal.sealedFlag != MD_BUILD_SEAL_FLAG || (g_mdBinarySeal.flags & 0x02u) == 0) {
         MDTerminateAppNow();
     }
 
-    uint8_t sealKey[32], buildSalt[32], dynMask[32], expectedText[32], liveText[32];
+    uint8_t sealKey[32], buildSalt[32], dynMask[32], expectedText[32], liveText[32], expectedLc[32], liveLc[32];
     MDReconstructBuildSealMaterial(sealKey, buildSalt, dynMask);
     for (size_t i = 0; i < 32; i++) {
-        expectedText[i] = (uint8_t)(g_mdBinarySeal.textHashXor[i] ^ dynMask[(i + 7) & 31] ^ ((0x6Bu + i * 0x1Du) & 0xFFu));
+        expectedText[i] = (uint8_t)(g_mdBinarySeal.textHashXor[i] ^ dynMask[(i + MD_BUILD_TEXT_ROT) & 31u] ^ ((MD_BUILD_TEXT_BIAS + i * MD_BUILD_TEXT_STEP) & 0xFFu));
+        expectedLc[i]   = (uint8_t)(g_mdBinarySeal.lcHashXor[i]   ^ dynMask[(i + MD_BUILD_LC_ROT)   & 31u] ^ ((MD_BUILD_LC_BIAS   + i * MD_BUILD_LC_STEP)   & 0xFFu));
     }
 
-    BOOL match = MDComputeMultiTextDigest(buildSalt, liveText) && MDConstTimeEqual(liveText, expectedText, 32);
+    BOOL match = MDComputeMachOLoadCmdDigest(buildSalt, liveLc) &&
+                 MDConstTimeEqual(liveLc, expectedLc, 32) &&
+                 MDComputeMultiTextDigest(buildSalt, liveText) &&
+                 MDConstTimeEqual(liveText, expectedText, 32);
+
     MDZeroMem(sealKey, sizeof(sealKey));
     MDZeroMem(buildSalt, sizeof(buildSalt));
     MDZeroMem(dynMask, sizeof(dynMask));
     MDZeroMem(expectedText, sizeof(expectedText));
     MDZeroMem(liveText, sizeof(liveText));
+    MDZeroMem(expectedLc, sizeof(expectedLc));
+    MDZeroMem(liveLc, sizeof(liveLc));
     if (!match) {
+        MDTerminateAppNow();
+    }
+
+    // Arm core native C integrity & gate watches before main() runs.
+    const void *coreFuncs[] = {
+        (const void *)&MDShieldEnvironmentIntegrityOK,
+        (const void *)&MDShieldEnforceIntegrityOrTerminate,
+        (const void *)&MDShieldVerifyLive,
+        (const void *)&MDShieldVerifyRenderTick,
+        (const void *)&MDShieldSyncWithSDK,
+        (const void *)&MDShieldStartWatchdog,
+        (const void *)&MDShieldInvalidateLease,
+        (const void *)&APIClientValidConfirmed,
+        (const void *)&APIClientPerformAuthorized,
+        (const void *)&StartESPHost,
+        (const void *)&StopESPHost,
+        (const void *)&kernelBootStart,
+        (const void *)&kernelBootStartKernelOnly,
+        (const void *)&HUDMainEntry,
+    };
+    pthread_mutex_lock(&gWatchMutex);
+    for (const void *raw : coreFuncs) {
+        const void *p = MDStripPtr(raw);
+        if (!MDFunctionPrologueOK(p, mainBase)) {
+            pthread_mutex_unlock(&gWatchMutex);
+            MDTerminateAppNow();
+        }
+        MDRegisterWatchLocked(p, NO, Nil, nullptr);
+    }
+    pthread_mutex_unlock(&gWatchMutex);
+
+    if (!MDVerifyLazyPtrsOK(YES)) {
         MDTerminateAppNow();
     }
 }
@@ -459,13 +734,8 @@ void MDShieldProtectHostFunc(const void *fn) {
     if (!MDFunctionPrologueOK(p, mainBase)) {
         MDTerminateAppNow();
     }
-    MDCodeWatch w{};
-    w.expectedPtr = p;
-    CC_SHA256(p, 32, w.headDigest);
-    w.isMethod = NO;
-
     pthread_mutex_lock(&gWatchMutex);
-    gCodeWatches.push_back(w);
+    MDRegisterWatchLocked(p, NO, Nil, nullptr);
     pthread_mutex_unlock(&gWatchMutex);
     APIClientProtectHostFunction(fn);
 }
@@ -481,17 +751,14 @@ void MDShieldProtectHostMethod(Class cls, SEL sel) {
     if (!MDFunctionPrologueOK(imp, mainBase)) {
         MDTerminateAppNow();
     }
-    MDCodeWatch w{};
-    w.expectedPtr = imp;
-    CC_SHA256(imp, 32, w.headDigest);
-    w.isMethod = YES;
-    w.cls = cls;
-    w.sel = sel;
-
     pthread_mutex_lock(&gWatchMutex);
-    gCodeWatches.push_back(w);
+    MDRegisterWatchLocked(imp, YES, cls, sel);
     pthread_mutex_unlock(&gWatchMutex);
     APIClientProtectHostMethod(cls, sel);
+}
+
+void MDShieldMarkObjCWatchesArmed(void) {
+    g_objcWatchesArmed.store(true, std::memory_order_release);
 }
 
 BOOL MDShieldEnvironmentIntegrityOK(NSString **outReason) {
@@ -510,18 +777,18 @@ BOOL MDShieldEnvironmentIntegrityOK(NSString **outReason) {
         !MDFunctionPrologueOK((const void *)&MDShieldEnforceIntegrityOrTerminate, mainBase) ||
         !MDFunctionPrologueOK((const void *)&MDShieldSyncWithSDK, mainBase) ||
         !MDVerifyWatchedEntries(mainBase)) {
-        if (outReason) *outReason = MD_OBF_STR("Phát hiện hook hàm bảo mật.");
+        if (outReason) *outReason = MD_OBF_STR("Phát hiện sửa đổi hàm kiểm tra.");
         return NO;
     }
-    if (MDHasBlockedDylib()) {
-        if (outReason) *outReason = MD_OBF_STR("Phát hiện thư viện can thiệp runtime.");
+    if (MDHasBlockedDylib() || !MDVerifyLazyPtrsOK(NO)) {
+        if (outReason) *outReason = MD_OBF_STR("Phát hiện thư viện hoặc liên kết runtime bất thường.");
         return NO;
     }
     return YES;
 }
 
-void MDShieldEnforceIntegrityOrTerminate(const char *siteTag) {
-    (void)siteTag;
+void MDShieldEnforceIntegrityOrTerminate(uint32_t siteId) {
+    (void)siteId;
     BOOL fullMatrix = !g_matrixVerifiedOnce.load(std::memory_order_acquire);
     if (!MDBrandVerifyInfoPlistIntegrity() ||
         !MDVerifySealedArtifacts(fullMatrix) ||
@@ -542,7 +809,7 @@ void MDShieldStartWatchdog(void) {
                                   (uint64_t)(0.5 * NSEC_PER_SEC));
         dispatch_source_set_event_handler(g_watchdogTimer, ^{
             @autoreleasepool {
-                MDShieldEnforceIntegrityOrTerminate("watchdog");
+                MDShieldEnforceIntegrityOrTerminate(0x9001u);
             }
         });
         dispatch_resume(g_watchdogTimer);
@@ -550,7 +817,7 @@ void MDShieldStartWatchdog(void) {
 }
 
 BOOL MDShieldSyncWithSDK(void) {
-    MDShieldEnforceIntegrityOrTerminate("sync_sdk");
+    MDShieldEnforceIntegrityOrTerminate(0x9002u);
     BOOL sdkValid = APIClientValidConfirmed() &&
                     APIClientPerformAuthorized(MD_OBF_STR("paid"), nil, nil);
     if (!sdkValid) {
@@ -558,12 +825,12 @@ BOOL MDShieldSyncWithSDK(void) {
         return NO;
     }
 
-    uint64_t expectedCap = (kCapPartA ^ kCapPartB);
-    g_capStateA.store(expectedCap ^ kRuntimeMaskA, std::memory_order_release);
-    g_capStateB.store((~expectedCap) ^ kRuntimeMaskB, std::memory_order_release);
-    g_mdCapWordA = expectedCap ^ kRuntimeMaskA;
-    g_mdCapWordB = (~expectedCap) ^ kRuntimeMaskB;
-    g_mdSealArmed = 0xA5u;
+    uint64_t expectedCap = (MD_BUILD_CAP_PART_A ^ MD_BUILD_CAP_PART_B);
+    g_capStateA.store(expectedCap ^ MD_BUILD_MASK_A, std::memory_order_release);
+    g_capStateB.store((~expectedCap) ^ MD_BUILD_MASK_B, std::memory_order_release);
+    g_mdCapWordA = expectedCap ^ MD_BUILD_MASK_A;
+    g_mdCapWordB = (~expectedCap) ^ MD_BUILD_MASK_B;
+    g_mdSealArmed = MD_BUILD_ARM_MAGIC;
     return YES;
 }
 
@@ -575,8 +842,8 @@ void MDShieldInvalidateLease(void) {
     g_mdSealArmed = 0;
 }
 
-BOOL MDShieldVerifyLive(const char *siteTag) {
-    MDShieldEnforceIntegrityOrTerminate(siteTag);
+BOOL MDShieldVerifyLive(uint32_t siteId) {
+    MDShieldEnforceIntegrityOrTerminate(siteId);
     return MDShieldSyncWithSDK();
 }
 
@@ -588,7 +855,7 @@ BOOL MDShieldVerifyRenderTick(void) {
     double prev = sLastHeavyCheck.load(std::memory_order_relaxed);
     if (now - prev >= 2.5) {
         sLastHeavyCheck.store(now, std::memory_order_relaxed);
-        return MDShieldVerifyLive("render_tick");
+        return MDShieldVerifyLive(0x9003u);
     }
     return YES;
 }

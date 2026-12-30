@@ -2,6 +2,7 @@
 #import "MDUI.h"
 #import "MDTheme.h"
 #import "ESPPrefs.h"
+#import "MDShield.h"
 #import "esp.h"
 
 #import <math.h>
@@ -362,38 +363,38 @@ typedef NS_ENUM(NSInteger, ESPSection) {
 - (NSArray<NSArray *> *)rowsInSection:(NSInteger)section {
     switch (section) {
         case ESPSectionRate:
-            return @[ @[ @"n", @"Refresh Rate", @"EspTickHz", @(30.0f), @(60.0f), @(60.0f) ] ];
+            return @[ @[ @"n", MD_OBF_STR("Refresh Rate"), MD_OBF_STR("EspTickHz"), @(30.0f), @(60.0f), @(60.0f) ] ];
 
         case ESPSectionScreen:
-            return @[ @[ @"s", @"Hide Screenshot/Recording", @"StreamerMode", @NO ] ];
+            return @[ @[ @"s", MD_OBF_STR("Hide Screenshot/Recording"), MD_OBF_STR("StreamerMode"), @NO ] ];
 
         case ESPSectionDraw:
             return @[
-                @[ @"s", @"Enable ESP",   @"EnableESP", @NO ],
-                @[ @"s", @"Line",         @"Line",      @NO ],
-                @[ @"s", @"Box",          @"Box",       @YES ],
-                @[ @"s", @"Health",       @"Health",    @YES ],
-                @[ @"s", @"Name",         @"Name",      @YES ],
-                @[ @"s", @"Distance",     @"Distance",  @YES ],
-                @[ @"s", @"Player Count", @"Count",            @YES ],
-                @[ @"l", @"ESP Distance", @"EspDistanceLimit", @(10.0f), @(500.0f), @(150.0f) ],
+                @[ @"s", MD_OBF_STR("Enable ESP"),   MD_OBF_STR("EnableESP"), @NO ],
+                @[ @"s", MD_OBF_STR("Line"),         MD_OBF_STR("Line"),      @NO ],
+                @[ @"s", MD_OBF_STR("Box"),          MD_OBF_STR("Box"),       @YES ],
+                @[ @"s", MD_OBF_STR("Health"),       MD_OBF_STR("Health"),    @YES ],
+                @[ @"s", MD_OBF_STR("Name"),         MD_OBF_STR("Name"),      @YES ],
+                @[ @"s", MD_OBF_STR("Distance"),     MD_OBF_STR("Distance"),  @YES ],
+                @[ @"s", MD_OBF_STR("Player Count"), MD_OBF_STR("Count"),            @YES ],
+                @[ @"l", MD_OBF_STR("ESP Distance"), MD_OBF_STR("EspDistanceLimit"), @(10.0f), @(500.0f), @(150.0f) ],
             ];
 
         case ESPSectionAim:
             return @[
-                @[ @"s", @"FOV Circle",        @"ShowFovCircle", @YES ],
-                @[ @"l", @"FOV Size",          @"FovSize",       @(10.0f), @(190.0f), @(120.0f) ],
-                @[ @"s", @"Aim Silent",        @"AimSilent",     @NO ],
-                @[ @"s", @"Kill Game AA",      @"KillGameAA",    @YES ],
-                @[ @"s", @"Aim Behind Wall",   @"AimBehindWall", @NO ],
-                @[ @"s", @"Ignore Knocked",    @"AimIgnoreKnock", @NO ],
-                @[ @"s", @"Line to Target",    @"AimTargetLine", @YES ],
-                @[ @"g", @"Aim Position",      @"AimPos",        @(0.0f),
+                @[ @"s", MD_OBF_STR("FOV Circle"),        MD_OBF_STR("ShowFovCircle"), @YES ],
+                @[ @"l", MD_OBF_STR("FOV Size"),          MD_OBF_STR("FovSize"),       @(10.0f), @(190.0f), @(120.0f) ],
+                @[ @"s", MD_OBF_STR("Aim Silent"),        MD_OBF_STR("AimSilent"),     @NO ],
+                @[ @"s", MD_OBF_STR("Kill Game AA"),      MD_OBF_STR("KillGameAA"),    @YES ],
+                @[ @"s", MD_OBF_STR("Aim Behind Wall"),   MD_OBF_STR("AimBehindWall"), @NO ],
+                @[ @"s", MD_OBF_STR("Ignore Knocked"),    MD_OBF_STR("AimIgnoreKnock"), @NO ],
+                @[ @"s", MD_OBF_STR("Line to Target"),    MD_OBF_STR("AimTargetLine"), @YES ],
+                @[ @"g", MD_OBF_STR("Aim Position"),      MD_OBF_STR("AimPos"),        @(0.0f),
                    @[ @"Head", @"Neck", @"Chest" ] ],
-                @[ @"l", @"Tỉ lệ Headshot",    @"HeadshotRate",  @(0.0f),  @(100.0f), @(100.0f) ],
-                @[ @"g", @"Target",            @"AimTargetMode", @(0.0f),
+                @[ @"l", MD_OBF_STR("Tỉ lệ Headshot"),    MD_OBF_STR("HeadshotRate"),  @(0.0f),  @(100.0f), @(100.0f) ],
+                @[ @"g", MD_OBF_STR("Target"),            MD_OBF_STR("AimTargetMode"), @(0.0f),
                    @[ @"Crosshair", @"Low HP", @"Closest" ] ],
-                @[ @"l", @"Aim Distance",      @"AimDistance",   @(1.0f),  @(400.0f), @(200.0f) ],
+                @[ @"l", MD_OBF_STR("Aim Distance"),      MD_OBF_STR("AimDistance"),   @(1.0f),  @(400.0f), @(200.0f) ],
             ];
     }
     return @[];
@@ -487,8 +488,8 @@ static float ESPRowClamp(float v, float lo, float hi) {
         cell.nameLabel.text = title;
         cell.slider.minimumValue = min;
         cell.slider.maximumValue = max;
-        BOOL isPct = [key isEqualToString:@"HeadshotRate"];
-        BOOL isMeters = [key isEqualToString:@"EspDistanceLimit"] || [key isEqualToString:@"AimDistance"];
+        BOOL isPct = [key isEqualToString:MD_OBF_STR("HeadshotRate")];
+        BOOL isMeters = [key isEqualToString:MD_OBF_STR("EspDistanceLimit")] || [key isEqualToString:MD_OBF_STR("AimDistance")];
         NSString *fmt = isPct ? @"%.0f%%" : (isMeters ? @"%.0fm" : @"%.0f");
         cell.slider.value = ESPRowClamp(ESPPrefsFloat(key, [row[5] floatValue]), min, max);
         cell.valueLabel.text = [NSString stringWithFormat:fmt, cell.slider.value];
@@ -545,11 +546,12 @@ static float ESPRowClamp(float v, float lo, float hi) {
 #pragma mark - Actions
 
 - (void)toggleChangedForKey:(NSString *)key isOn:(BOOL)isOn {
+    if (!MDShieldInlineCapCheck()) return;
     if (key.length == 0) return;
 
     ESPPrefsSetBoolLive(key, isOn);
 
-    if ([key isEqualToString:@"AimBehindWall"]) {
+    if ([key isEqualToString:MD_OBF_STR("AimBehindWall")]) {
         ESPSetAimBehindWallLive(isOn);
     }
 
@@ -559,15 +561,16 @@ static float ESPRowClamp(float v, float lo, float hi) {
 }
 
 - (void)segmentChanged:(UISegmentedControl *)sender {
+    if (!MDShieldInlineCapCheck()) return;
     NSString *key = sender.accessibilityIdentifier;
     if (key.length == 0) return;
 
     int idx = (int)sender.selectedSegmentIndex;
     ESPPrefsSetFloat(key, (float)idx);
 
-    if ([key isEqualToString:@"AimPos"]) {
+    if ([key isEqualToString:MD_OBF_STR("AimPos")]) {
         [[NSNotificationCenter defaultCenter]
-            postNotificationName:@"AimPosChangedNotification" object:nil];
+            postNotificationName:MD_OBF_STR("AimPosChangedNotification") object:nil];
     }
 
     ESPPrefsSync();

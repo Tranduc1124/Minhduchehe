@@ -2,11 +2,12 @@
 #import "MDUI.h"
 #import "MDTheme.h"
 #import "ESPPrefs.h"
+#import "MDShield.h"
 
 static NSArray<NSArray *> *LORows(void) {
     return @[
-        @[ @"Auto exploit on launch",      @"AutoBootOnLaunch", @NO ],
-        @[ @"Keep alive in background",    @"KeepAliveOn",      @YES ],
+        @[ MD_OBF_STR("Auto boot on launch"),         MD_OBF_STR("AutoBootOnLaunch"), @NO ],
+        @[ MD_OBF_STR("Keep alive in background"),    MD_OBF_STR("KeepAliveOn"),      @YES ],
     ];
 }
 
@@ -80,6 +81,7 @@ static NSArray<NSArray *> *LORows(void) {
 }
 
 - (void)switchChanged:(UISwitch *)sender {
+    if (!MDShieldInlineCapCheck()) return;
     NSString *key = sender.accessibilityIdentifier;
     if (key.length == 0) return;
     ESPPrefsSetBool(key, sender.isOn);

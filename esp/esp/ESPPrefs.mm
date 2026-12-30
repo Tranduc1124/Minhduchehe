@@ -1,5 +1,6 @@
 #import "ESPPrefs.h"
 #import "AimbotMaintenance.h"
+#import "../../app/sources/MDShield.h"
 #import <Foundation/Foundation.h>
 
 // Fixed suite + file so settings survive restart / reinstall of tipa better than
@@ -187,13 +188,13 @@ static void ESPPrefsLoadIfNeeded(void) {
             @"FloatingMenuBtnX", @"FloatingMenuBtnY", @"FloatingAimBtnX", @"FloatingAimBtnY",
             @"FloatingAimPosBtnX", @"FloatingAimPosBtnY", @"FloatAimBtn", @"FloatAimPosBtn", @"ShowMenuIcon", @"LockMenuIcon", @"MenuIconAutoRecovered", @"MenuIconAutoRecovered_v2", @"MenuIconForceShow_v3",
             @"App_LocalHUDState", @"App_LocalInAppHackState", @"HideMenu1",
-            @"EnableESP", @"EnableESP2", @"Box", @"BoxMode", @"Bone", @"Health", @"Name",
+            MD_OBF_STR("EnableESP"), MD_OBF_STR("EnableESP2"), @"Box", @"BoxMode", @"Bone", @"Health", @"Name",
             @"Distance", @"AimDistance", @"Line", @"EspBot", @"Weapon", @"Count", @"Alert360", @"AlertNum",
             @"EspCheckVisible",
             @"AimIgnoreBot", @"AimOnBot", @"AimIgnoreKnock",
             @"AimBehindWall",
             @"AimMaster", @"AimTypeMode", @"KillGameAA",
-            @"AimRage", @"AimLegit", @"Aimbot", @"AimAssist", @"AimSilent", @"Aim360", @"AimSphereMode",
+            @"AimRage", @"AimLegit", @"Aimbot", @"AimAssist", MD_OBF_STR("AimSilent"), @"Aim360", @"AimSphereMode",
             @"AimMode", @"TriggerMode", @"AimPos", @"AimTargetMode", @"Fov", @"AimSpeed", @"ShowFovCircle", @"FovSize",
             @"SbCountText",
             @"EspDistanceLimit", @"Norecoil", @"BrutalSpeed", @"FloatingPanelX", @"FloatingPanelY", @"MenuLastTab",
@@ -230,6 +231,10 @@ static void ESPPrefsLoadIfNeeded(void) {
 NSString *ESPPrefsPath(void) {
     ESPPrefsLoadIfNeeded();
     return gPrimaryPath ?: kLegacyPrefsPath;
+}
+
+BOOL ESPPrefsAnyESPEnabled(void) {
+    return ESPPrefsBool(MD_OBF_STR("EnableESP"), NO) || ESPPrefsBool(MD_OBF_STR("EnableESP2"), NO);
 }
 
 static BOOL IsGlobalKey(NSString *key) {

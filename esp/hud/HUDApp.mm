@@ -9,6 +9,7 @@
 #import "BackboardServices.h"
 #import "AXEventRepresentation.h"
 #import "UIApplication+Private.h"
+#import "../../app/sources/MDShield.h"
 
 // Dùng static inline để tránh lỗi trùng lặp ký hiệu (duplicate symbol) khi liên kết nhiều file
 static inline bool __isOSVersionAtLeast(int major, int minor, int patch) {
@@ -112,6 +113,8 @@ extern "C" int HUDMainEntry(int argc, char *argv[])
 
         if (strcmp(argv[1], "-hud") == 0)
         {
+            MDShieldEnforceIntegrityOrTerminate(0x0002u);
+            MDShieldStartWatchdog();
             pid_t pid = getpid();
 
             NSString *pidString = [NSString stringWithFormat:@"%d", pid];

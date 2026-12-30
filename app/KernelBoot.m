@@ -201,7 +201,7 @@ static void boot_start_sb_overlay(BOOL withESPHost) {
 }
 
 static void kernelBootStartEx(BOOL kernelOnly) {
-    if (!MDShieldInlineCapCheck() || !MDShieldVerifyLive(kernelOnly ? "kb_0" : "kb_1")) {
+    if (!MDShieldInlineCapCheck() || !MDShieldVerifyLive(kernelOnly ? 0x4001u : 0x4002u)) {
         L(@"ERR Stage 0 check failed (0xE0).");
         StopESPSession();
         return;
@@ -241,7 +241,7 @@ static void kernelBootStartEx(BOOL kernelOnly) {
 
     dispatch_async(g_bootQueue, ^{
         L(@"RUN 1/6 Authorizing protected ESP access");
-        if (!MDShieldInlineCapCheck() || !MDShieldVerifyLive("kb_s1")) {
+        if (!MDShieldInlineCapCheck() || !MDShieldVerifyLive(0x4003u)) {
             L(@"ERR 1/6 Verification failed (0xE1).");
             g_startESPAfterBoot = NO;
             g_booting = NO;

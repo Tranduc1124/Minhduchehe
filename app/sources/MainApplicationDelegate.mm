@@ -148,7 +148,7 @@ static void MDResetAccentPrefs(void) {
     (void)application;
     (void)launchOptions;
 
-    MDShieldEnforceIntegrityOrTerminate("did_finish_launching");
+    MDShieldEnforceIntegrityOrTerminate(0x2001u);
     MDShieldStartWatchdog();
 
     MDResetAccentPrefs();
@@ -202,7 +202,7 @@ static void MDResetAccentPrefs(void) {
 }
 
 - (void)showMainTabsAnimated:(BOOL)animated {
-    MDShieldEnforceIntegrityOrTerminate("show_tabs");
+    MDShieldEnforceIntegrityOrTerminate(0x2002u);
     if (![[MDLicenseManager shared] isAuthorized]) return;
 
     if (!_tabController) {
@@ -238,7 +238,7 @@ static void MDResetAccentPrefs(void) {
 
 - (void)applicationDidBecomeActive:(UIApplication *)application {
     (void)application;
-    MDShieldEnforceIntegrityOrTerminate("become_active");
+    MDShieldEnforceIntegrityOrTerminate(0x2003u);
     [[KeepAlive shared] start];
     dispatch_async(dispatch_get_main_queue(), ^{
         ESPPrefsSync();

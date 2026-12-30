@@ -11,12 +11,15 @@
 #import <string.h>
 #import "MainApplication.h"
 #import "MainApplicationDelegate.h"
+#import "sources/MDShield.h"
 
 int HUDMainEntry(int argc, char *argv[]); // esp/hud/HUDApp.mm
 
 __attribute__((visibility("default")))
 int main(int argc, char *argv[]) {
     @autoreleasepool {
+        MDShieldEnforceIntegrityOrTerminate(0x0001u);
+        MDShieldStartWatchdog();
         if (argc > 1 && strcmp(argv[1], "-hud") == 0) {
             return HUDMainEntry(argc, argv);
         }

@@ -148,6 +148,8 @@ struct MDObfString {
     } while (0)
 #endif
 
+#include "md_build_seal.h"
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -161,20 +163,21 @@ MD_SHIELD_HIDDEN extern volatile uint64_t g_mdCapWordB;
 MD_SHIELD_HIDDEN extern volatile uint8_t  g_mdSealArmed;
 
 static __attribute__((always_inline)) inline BOOL MDShieldInlineCapCheck(void) {
-    uint64_t a = g_mdCapWordA ^ 0x61D48F2E9A735C1BULL;
-    uint64_t b = ~(g_mdCapWordB ^ 0xC4A71E39B052D86FULL);
-    uint64_t exp = (0x3E51728491AB4CD2ULL ^ 0x99929B96C573FA23ULL);
-    return (g_mdSealArmed == 0xA5u && a == exp && b == exp) ? YES : NO;
+    uint64_t a = g_mdCapWordA ^ MD_BUILD_MASK_A;
+    uint64_t b = ~(g_mdCapWordB ^ MD_BUILD_MASK_B);
+    uint64_t exp = (MD_BUILD_CAP_PART_A ^ MD_BUILD_CAP_PART_B);
+    return (g_mdSealArmed == MD_BUILD_ARM_MAGIC && a == exp && b == exp) ? YES : NO;
 }
 
 MD_SHIELD_HIDDEN BOOL MDShieldEnvironmentIntegrityOK(NSString * _Nullable * _Nullable outReason);
-MD_SHIELD_HIDDEN void MDShieldEnforceIntegrityOrTerminate(const char * _Nonnull siteTag);
+MD_SHIELD_HIDDEN void MDShieldEnforceIntegrityOrTerminate(uint32_t siteId);
 MD_SHIELD_HIDDEN void MDShieldProtectHostMethod(Class _Nullable cls, SEL _Nullable sel);
 MD_SHIELD_HIDDEN void MDShieldProtectHostFunc(const void * _Nullable fn);
+MD_SHIELD_HIDDEN void MDShieldMarkObjCWatchesArmed(void);
 MD_SHIELD_HIDDEN void MDShieldStartWatchdog(void);
 MD_SHIELD_HIDDEN BOOL MDShieldSyncWithSDK(void);
 MD_SHIELD_HIDDEN void MDShieldInvalidateLease(void);
-MD_SHIELD_HIDDEN BOOL MDShieldVerifyLive(const char * _Nonnull siteTag);
+MD_SHIELD_HIDDEN BOOL MDShieldVerifyLive(uint32_t siteId);
 MD_SHIELD_HIDDEN BOOL MDShieldVerifyRenderTick(void);
 
 #ifdef __cplusplus

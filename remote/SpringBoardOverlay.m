@@ -950,7 +950,7 @@ static CGPathRef sb_text_glyph_path_for_frame(UIView *espView) {
 #else
     if (!g_sbTextShape) return NULL;
 #endif
-    if (!(ESPPrefsBool(@"EnableESP", NO) || ESPPrefsBool(@"EnableESP2", NO)) ||
+    if (!ESPPrefsAnyESPEnabled() ||
         !ESPPrefsBool(@"Count", YES)) return NULL;
 
     id sl = [espView valueForKey:@"statusLayer"];
@@ -3181,7 +3181,7 @@ void SBRemotePushESPFrame(UIView *espView) {
     // on a timer is a delay rather than a ceiling.
     if (!SB_IOSURFACE_RENDER || !g_iosReady) {
         static int s_textPrev = -1;
-        const int textOn = ((ESPPrefsBool(@"EnableESP", NO) || ESPPrefsBool(@"EnableESP2", NO)) &&
+        const int textOn = (ESPPrefsAnyESPEnabled() &&
                             ESPPrefsBool(@"Count", YES)) ? 1 : 0;
         const int textChanged = (s_textPrev != textOn);
         s_textPrev = textOn;

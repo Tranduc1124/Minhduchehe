@@ -586,15 +586,15 @@
 
     [_targetRow setValueText:targetTitle color:MDThemeMuted()];
 
-    BOOL espEnabled = ESPPrefsBool(@"EnableESP", NO);
-    NSInteger hz = (NSInteger)lroundf(ESPPrefsFloat(@"EspTickHz", 60.0f));
+    BOOL espEnabled = ESPPrefsBool(MD_OBF_STR("EnableESP"), NO);
+    NSInteger hz = (NSInteger)lroundf(ESPPrefsFloat(MD_OBF_STR("EspTickHz"), 60.0f));
     if (hz < 30) hz = 30;
     if (hz > 60) hz = 60;
     [_espAimRow setValueText:[NSString stringWithFormat:@"%@ · %ld Hz", espEnabled ? @"ON" : @"OFF", (long)hz]
                        color:(espEnabled ? MDThemeAccent() : MDThemeMuted())];
 
-    BOOL autoBoot = ESPPrefsBool(@"AutoBootOnLaunch", NO);
-    BOOL keepAlive = ESPPrefsBool(@"KeepAliveOn", YES);
+    BOOL autoBoot = ESPPrefsBool(MD_OBF_STR("AutoBootOnLaunch"), NO);
+    BOOL keepAlive = ESPPrefsBool(MD_OBF_STR("KeepAliveOn"), YES);
     NSString *launchSummary = @"Standard";
     if (autoBoot && keepAlive) launchSummary = @"AutoBoot · KeepAlive";
     else if (keepAlive) launchSummary = @"KeepAlive";
@@ -647,8 +647,8 @@
         [self stopSession];
         return;
     }
-    MDShieldEnforceIntegrityOrTerminate("gvc_0");
-    if (!MDShieldInlineCapCheck() || !MDShieldVerifyLive("gvc_0") || ![[MDLicenseManager shared] isAuthorized]) {
+    MDShieldEnforceIntegrityOrTerminate(0x3001u);
+    if (!MDShieldInlineCapCheck() || !MDShieldVerifyLive(0x3002u) || ![[MDLicenseManager shared] isAuthorized]) {
         [MDLog appendLine:MD_OBF_STR("ERR Session gate denied (0xE2).")];
         [[MDLicenseManager shared] startWithAuthorizedHandler:nil revokedHandler:nil];
         return;
@@ -694,8 +694,8 @@ static NSString *const kMDGameSessionKey = @"App_LocalHUDState";
 }
 
 - (void)startHUDForRequest:(NSInteger)requestSerial {
-    MDShieldEnforceIntegrityOrTerminate("gvc_1");
-    if (!MDShieldInlineCapCheck() || !MDShieldVerifyLive("gvc_1") || ![[MDLicenseManager shared] isAuthorized]) {
+    MDShieldEnforceIntegrityOrTerminate(0x3003u);
+    if (!MDShieldInlineCapCheck() || !MDShieldVerifyLive(0x3004u) || ![[MDLicenseManager shared] isAuthorized]) {
         _pendingHUDEnableUntil = 0;
         [MDLog appendLine:MD_OBF_STR("ERR Session gate denied (0xE3).")];
         [self stopSession];

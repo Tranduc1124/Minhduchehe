@@ -6,7 +6,7 @@
 
 #import <UIKit/UIKit.h>
 
-NSString * const MDLicenseDidChangeNotification = @"MDLicenseDidChangeNotification";
+NSString * const MDLicenseDidChangeNotification = @"md.ev.lc";
 
 @interface MDLicenseManager ()
 @property (nonatomic, copy, nullable) NSString *currentKey;
@@ -30,7 +30,7 @@ NSString * const MDLicenseDidChangeNotification = @"MDLicenseDidChangeNotificati
 }
 
 - (void)ensureConfigured {
-    MDShieldEnforceIntegrityOrTerminate("lic_cfg");
+    MDShieldEnforceIntegrityOrTerminate(0x1001u);
     if (_sdkConfigured) return;
     _sdkConfigured = YES;
 
@@ -41,9 +41,13 @@ NSString * const MDLicenseDidChangeNotification = @"MDLicenseDidChangeNotificati
     MDShieldProtectHostFunc((const void *)&MDShieldVerifyLive);
     MDShieldProtectHostFunc((const void *)&MDShieldVerifyRenderTick);
     MDShieldProtectHostFunc((const void *)&MDShieldSyncWithSDK);
+    MDShieldProtectHostMethod(self.class, @selector(ensureConfigured));
     MDShieldProtectHostMethod(self.class, @selector(isAuthorized));
+    MDShieldProtectHostMethod(self.class, @selector(startWithAuthorizedHandler:revokedHandler:));
     Class appDelCls = NSClassFromString(MD_OBF_STR("MainApplicationDelegate"));
     if (appDelCls) {
+        MDShieldProtectHostMethod(appDelCls, NSSelectorFromString(MD_OBF_STR("application:didFinishLaunchingWithOptions:")));
+        MDShieldProtectHostMethod(appDelCls, NSSelectorFromString(MD_OBF_STR("applicationDidBecomeActive:")));
         MDShieldProtectHostMethod(appDelCls, NSSelectorFromString(MD_OBF_STR("showMainTabsAnimated:")));
         MDShieldProtectHostMethod(appDelCls, NSSelectorFromString(MD_OBF_STR("showGateBackdrop")));
     }
@@ -56,11 +60,34 @@ NSString * const MDLicenseDidChangeNotification = @"MDLicenseDidChangeNotificati
     Class espCls = NSClassFromString(MD_OBF_STR("ESP_View"));
     if (espCls) {
         MDShieldProtectHostMethod(espCls, NSSelectorFromString(MD_OBF_STR("updateFrame")));
+        MDShieldProtectHostMethod(espCls, NSSelectorFromString(MD_OBF_STR("renderESPWithBuffers:viewWidth:viewHeight:matrixVpWidth:matrixVpHeight:screenCenter:")));
     }
+    Class aimCls = NSClassFromString(MD_OBF_STR("ESPAimViewController"));
+    if (aimCls) {
+        MDShieldProtectHostMethod(aimCls, NSSelectorFromString(MD_OBF_STR("toggleChangedForKey:isOn:")));
+    }
+    Class setCls = NSClassFromString(MD_OBF_STR("SettingsViewController"));
+    if (setCls) {
+        MDShieldProtectHostMethod(setCls, NSSelectorFromString(MD_OBF_STR("stopESP")));
+    }
+    Class loCls = NSClassFromString(MD_OBF_STR("LaunchOptionsViewController"));
+    if (loCls) {
+        MDShieldProtectHostMethod(loCls, NSSelectorFromString(MD_OBF_STR("switchChanged:")));
+    }
+    Class mmCls = NSClassFromString(MD_OBF_STR("ModMenuViewController"));
+    if (mmCls) {
+        MDShieldProtectHostMethod(mmCls, NSSelectorFromString(MD_OBF_STR("viewDidLoad")));
+        MDShieldProtectHostMethod(mmCls, NSSelectorFromString(MD_OBF_STR("switchChanged:")));
+    }
+    Class hudDelCls = NSClassFromString(MD_OBF_STR("HUDMainApplicationDelegate"));
+    if (hudDelCls) {
+        MDShieldProtectHostMethod(hudDelCls, NSSelectorFromString(MD_OBF_STR("application:didFinishLaunchingWithOptions:")));
+    }
+    MDShieldMarkObjCWatchesArmed();
 }
 
 - (BOOL)isAuthorized {
-    return MDShieldVerifyLive("license_manager_auth");
+    return MDShieldVerifyLive(0x1002u);
 }
 
 - (void)refreshMetadataFromSDK {
@@ -78,24 +105,24 @@ NSString * const MDLicenseDidChangeNotification = @"MDLicenseDidChangeNotificati
     NSString *life = APIClientRenderTemplate(MD_OBF_STR("%tserver_is_lifetime%"));
     NSString *maxDev = APIClientRenderTemplate(MD_OBF_STR("%tserver_max_devices%"));
 
-    _currentKey = k.length > 0 ? k : @"VALID";
-    _remainingCached = rem.length > 0 ? rem : @"Đã kích hoạt";
-    _isLifetime = [[life lowercaseString] isEqualToString:@"true"];
+    _currentKey = k.length > 0 ? k : MD_OBF_STR("VALID");
+    _remainingCached = rem.length > 0 ? rem : MD_OBF_STR("Đã kích hoạt");
+    _isLifetime = [[life lowercaseString] isEqualToString:MD_OBF_STR("true")];
     _maxDevices = maxDev.integerValue;
 
     [[NSNotificationCenter defaultCenter] postNotificationName:MDLicenseDidChangeNotification object:self];
 }
 
 - (NSString *)remainingDisplayString {
-    if (!self.isAuthorized) return @"Chưa kích hoạt";
+    if (!self.isAuthorized) return MD_OBF_STR("Chưa kích hoạt");
     if (_remainingCached.length > 0) return _remainingCached;
     NSString *live = APIClientRenderTemplate(MD_OBF_STR("%tserver_timekeyt%"));
     if (live.length > 0) return live;
-    return _isLifetime ? @"Vĩnh viễn" : @"Đang hoạt động";
+    return _isLifetime ? MD_OBF_STR("Vĩnh viễn") : MD_OBF_STR("Đang hoạt động");
 }
 
 - (NSString *)maskedCurrentKey {
-    if (_currentKey.length == 0) return @"Chưa có Key";
+    if (_currentKey.length == 0) return MD_OBF_STR("Chưa có Key");
     if (_currentKey.length <= 10 || [_currentKey containsString:@"*"]) return _currentKey;
     NSString *head = [_currentKey substringToIndex:6];
     NSString *tail = [_currentKey substringFromIndex:_currentKey.length - 4];
@@ -124,7 +151,7 @@ NSString * const MDLicenseDidChangeNotification = @"MDLicenseDidChangeNotificati
             if (!self) return;
             if (MDShieldSyncWithSDK()) {
                 [self refreshMetadataFromSDK];
-                [MDLog appendLine:[NSString stringWithFormat:@"OK License verified (%@).", [self remainingDisplayString]]];
+                [MDLog appendLine:[NSString stringWithFormat:MD_OBF_STR("OK Session active (%@)."), [self remainingDisplayString]]];
                 if (self.pendingAuthBlock) self.pendingAuthBlock();
             }
         }, ^{
@@ -134,12 +161,12 @@ NSString * const MDLicenseDidChangeNotification = @"MDLicenseDidChangeNotificati
         __strong __typeof(weakSelf) self = weakSelf;
         if (!self) return;
         [self clearAuthorizationState];
-        if (self.pendingRevokeBlock) self.pendingRevokeBlock(@"Key đã hết hạn hoặc bị thu hồi.");
+        if (self.pendingRevokeBlock) self.pendingRevokeBlock(MD_OBF_STR("Key đã hết hạn hoặc bị thu hồi."));
     }, ^(NSDictionary *result) {
         NSString *status = [result[MD_OBF_STR("status")] isKindOfClass:[NSString class]] ? result[MD_OBF_STR("status")] : @"";
         NSString *errCode = [result[MD_OBF_STR("errorCode")] isKindOfClass:[NSString class]] ? result[MD_OBF_STR("errorCode")] : @"";
         if ([status isEqualToString:MD_OBF_STR("UNSAFE_ENVIRONMENT")] && [errCode isEqualToString:MD_OBF_STR("tamper_detected")]) {
-            MDShieldEnforceIntegrityOrTerminate("sdk_terminal_tamper");
+            MDShieldEnforceIntegrityOrTerminate(0x1003u);
         }
     });
 }

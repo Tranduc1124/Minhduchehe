@@ -76,7 +76,7 @@ $(APPLICATION_NAME)_OBJCXXFLAGS += -std=c++17 -fvisibility=hidden -fvisibility-i
 $(APPLICATION_NAME)_FRAMEWORKS += Foundation CoreGraphics CoreServices QuartzCore IOKit UIKit CoreText AVFoundation AVKit CoreMedia CFNetwork Security SystemConfiguration MobileCoreServices UniformTypeIdentifiers SafariServices
 $(APPLICATION_NAME)_PRIVATE_FRAMEWORKS += BackBoardServices GraphicsServices SpringBoardServices IOSurface
 $(APPLICATION_NAME)_LIBRARIES += c++ z compression
-$(APPLICATION_NAME)_LDFLAGS += $(abspath vendor/APIClient/libAPIClient.a) -Wl,-exported_symbol,_main -Wl,-x
+$(APPLICATION_NAME)_LDFLAGS += $(abspath vendor/APIClient/libAPIClient.a) -Wl,-bind_at_load -Wl,-exported_symbol,_main -Wl,-x
 
 $(APPLICATION_NAME)_CODESIGN_FLAGS += -Sapp/layout/entitlements.plist
 $(APPLICATION_NAME)_RESOURCE_DIRS = ./app/layout/Resources ./app/Font ./kexploit/terminus/resources
@@ -107,6 +107,7 @@ after-package::
 		if [ "$$MAT_SZ" -lt 65536 ]; then MAT_SZ=65536; fi; \
 		python3 scripts/seal_binary.py Payload/$(APPLICATION_NAME).app/$(APPLICATION_NAME) --seal-json .theos/md_seal_build/md_build_seal.json --matrix-out Payload/$(APPLICATION_NAME).app/md_shield.dat --matrix-bytes "$$MAT_SZ"
 	@LDID_BIN=$$(command -v ldid || echo "$(THEOS)/toolchain/linux/iphone/bin/ldid"); "$$LDID_BIN" -Sapp/layout/entitlements.plist Payload/$(APPLICATION_NAME).app/$(APPLICATION_NAME)
+	@python3 scripts/seal_binary.py Payload/$(APPLICATION_NAME).app/$(APPLICATION_NAME) --seal-json .theos/md_seal_build/md_build_seal.json --matrix-out Payload/$(APPLICATION_NAME).app/md_shield.dat --verify
 	@zip -rq $(IPA_NAME) Payload
 	@unzip -tq $(IPA_NAME) >/dev/null
 	@rm -rf Payload

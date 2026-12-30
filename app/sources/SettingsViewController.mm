@@ -132,7 +132,7 @@ typedef NS_ENUM(NSInteger, SettingsSection) {
                      showsChevron:YES
                          tappable:YES];
             } else if (row == 1) {
-                BOOL espOn = ESPPrefsBool(@"EnableESP", NO);
+                BOOL espOn = ESPPrefsBool(MD_OBF_STR("EnableESP"), NO);
                 [cell applyIconNamed:@"slider.horizontal.3" color:MDThemeTeal()];
                 [cell applyTitle:@"ESP & Aim"
                          subtitle:nil

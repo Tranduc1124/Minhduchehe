@@ -3674,8 +3674,8 @@ void ESPSyncFromPrefs(void) {
     if (fovSize < 5.0f)  fovSize = 120.0f;
     if (fovSize > 190.0f) fovSize = 190.0f;
 
-    isESP      = ESPPrefsBool(@"EnableESP", NO);
-    isESP2     = ESPPrefsBool(@"EnableESP2", NO);
+    isESP      = ESPPrefsBool(MD_OBF_STR("EnableESP"), NO);
+    isESP2     = ESPPrefsBool(MD_OBF_STR("EnableESP2"), NO);
     isBox      = ESPPrefsBool(@"Box", YES);
     boxMode    = (int)ESPPrefsFloat(@"BoxMode", 0.0f);
     isBone     = ESPPrefsBool(@"Bone", YES);
@@ -3735,7 +3735,7 @@ void ESPSyncFromPrefs(void) {
     // Silent / magic bullet — independent of Aimbot (works alone or together).
     // Approach from AimSilent.h: high-freq thread rewrites AimingInfo direction.
     bool wasSilent = isAimSilent;
-    isAimSilent = ESPPrefsBool(@"AimSilent", NO);
+    isAimSilent = ESPPrefsBool(MD_OBF_STR("AimSilent"), NO);
     isAimTargetLine = ESPPrefsBool(@"AimTargetLine", YES);
     if (wasSilent && !isAimSilent) {
         SilentAimStop();

@@ -46,15 +46,15 @@ static UIWindow *g_espHostWindow = nil;
 @end
 
 int StartESPHost(void) {
-    MDShieldEnforceIntegrityOrTerminate("dh_0");
-    if (!MDShieldInlineCapCheck() || !MDShieldVerifyLive("dh_0") || !APIClientValidConfirmed() ||
+    MDShieldEnforceIntegrityOrTerminate(0x5001u);
+    if (!MDShieldInlineCapCheck() || !MDShieldVerifyLive(0x5002u) || !APIClientValidConfirmed() ||
         !APIClientPerformAuthorized(MD_OBF_STR("paid"), nil, nil)) {
         return -1;
     }
     dispatch_async(dispatch_get_main_queue(), ^{
         if (g_espHostWindow) return;
-        MDShieldEnforceIntegrityOrTerminate("dh_1");
-        if (!MDShieldInlineCapCheck() || !MDShieldVerifyLive("dh_1") || !APIClientValidConfirmed()) return;
+        MDShieldEnforceIntegrityOrTerminate(0x5003u);
+        if (!MDShieldInlineCapCheck() || !MDShieldVerifyLive(0x5004u) || !APIClientValidConfirmed()) return;
 
         [[KeepAlive shared] start];
         ESPPrefsSync();
