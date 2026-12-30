@@ -3,7 +3,6 @@
 #import "ESPAimViewController.h"
 #import "LaunchOptionsViewController.h"
 #import "MainApplicationDelegate.h"
-#import "LicenseViewController.h"
 #import "MDLicenseManager.h"
 #import "MDBrand.h"
 #import "MDShield.h"
@@ -84,7 +83,7 @@ typedef NS_ENUM(NSInteger, SettingsSection) {
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
     switch (section) {
-        case SectionLicense: return 2;
+        case SectionLicense: return 1;
         case SectionTweaks:  return 3;
         case SectionSession: return MDBrandShowContact() ? 2 : 1;
         case SectionAbout:   return 4;
@@ -94,7 +93,7 @@ typedef NS_ENUM(NSInteger, SettingsSection) {
 
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
     switch (section) {
-        case SectionLicense: return @"LICENSE & DEVICE";
+        case SectionLicense: return @"LICENSE";
         case SectionTweaks:  return @"CONFIGURATION";
         case SectionSession: return @"SESSION";
         case SectionAbout:   return @"ABOUT";
@@ -111,25 +110,16 @@ typedef NS_ENUM(NSInteger, SettingsSection) {
     switch (indexPath.section) {
         case SectionLicense: {
             MDLicenseManager *lic = [MDLicenseManager shared];
-            if (row == 0) {
-                [cell applyIconNamed:@"key.fill" color:MDThemeAccent()];
-                [cell applyTitle:@"License Key"
-                         subtitle:[NSString stringWithFormat:@"%@ · Chạm để đổi", [lic remainingDisplayString]]
-                            value:[lic maskedCurrentKey]
-                     showsChevron:YES
-                         tappable:YES];
-            } else {
-                NSString *uuid = lic.deviceUUID ?: @"";
-                NSString *shortUuid = (uuid.length > 14)
-                    ? [NSString stringWithFormat:@"%@...%@", [uuid substringToIndex:8], [uuid substringFromIndex:uuid.length - 4]]
-                    : uuid;
-                [cell applyIconNamed:@"cpu" color:MDThemePurple()];
-                [cell applyTitle:@"Device UUID"
-                         subtitle:@"Chạm để copy UUID"
-                            value:shortUuid
-                     showsChevron:NO
-                         tappable:YES];
-            }
+            NSString *rem = [lic remainingDisplayString];
+            NSString *sub = (lic.maxDevices > 0)
+                ? [NSString stringWithFormat:@"%@ · %ld thiết bị", rem, (long)lic.maxDevices]
+                : rem;
+            [cell applyIconNamed:@"key.fill" color:MDThemeAccent()];
+            [cell applyTitle:@"License"
+                     subtitle:sub
+                        value:[lic maskedCurrentKey]
+                 showsChevron:NO
+                     tappable:NO];
             break;
         }
 
@@ -222,17 +212,6 @@ typedef NS_ENUM(NSInteger, SettingsSection) {
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
     switch (indexPath.section) {
         case SectionLicense:
-            if (indexPath.row == 0) {
-                [self confirmSwitchKey];
-            } else {
-                NSString *uuid = [MDLicenseManager shared].deviceUUID ?: @"";
-                [UIPasteboard generalPasteboard].string = uuid;
-                UIAlertController *a = [UIAlertController alertControllerWithTitle:@"Đã copy UUID"
-                                                                           message:uuid
-                                                                    preferredStyle:UIAlertControllerStyleAlert];
-                [a addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
-                [self presentViewController:a animated:YES completion:nil];
-            }
             break;
         case SectionTweaks:
             if (indexPath.row == 0) {
@@ -257,20 +236,6 @@ typedef NS_ENUM(NSInteger, SettingsSection) {
 
 - (void)push:(UIViewController *)vc {
     [self.navigationController pushViewController:vc animated:YES];
-}
-
-- (void)confirmSwitchKey {
-    LicenseViewController *licVC = [[LicenseViewController alloc] init];
-    licVC.allowManualDismiss = YES;
-    licVC.modalPresentationStyle = UIModalPresentationPageSheet;
-    __weak LicenseViewController *weakLic = licVC;
-    __weak __typeof(self) weakSelf = self;
-    licVC.onAuthorized = ^{
-        [weakLic dismissViewControllerAnimated:YES completion:^{
-            [weakSelf.tableView reloadData];
-        }];
-    };
-    [self presentViewController:licVC animated:YES completion:nil];
 }
 
 #pragma mark - Stop ESP

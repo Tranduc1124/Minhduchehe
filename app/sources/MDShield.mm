@@ -3,13 +3,12 @@
 #import "MDBrand.h"
 #import "APIClient.h"
 
-#import <CommonCrypto/CommonCryptor.h>
 #import <CommonCrypto/CommonDigest.h>
 #import <CommonCrypto/CommonHMAC.h>
 #import <QuartzCore/QuartzCore.h>
-#import <Security/Security.h>
 
 #include <atomic>
+#include <dirent.h>
 #include <dlfcn.h>
 #include <mach-o/dyld.h>
 #include <mach-o/loader.h>
@@ -17,23 +16,26 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/stat.h>
-#include <sys/sysctl.h>
 #include <unistd.h>
 #include <vector>
+#include <string>
+#include <algorithm>
 
-#pragma mark - Sealed Mach-O Integrity Slot (__DATA,__mdseal)
+#pragma mark - Sealed Multi-Section Integrity Slot (__DATA,__mdseal)
 
 struct __attribute__((packed)) MDBinarySealSlot {
     uint8_t  magic[16];
     uint8_t  sealedFlag;     // 0xA5 when sealed by scripts/seal_binary.py
-    uint8_t  flags;          // bit0: matrix blob sealed
+    uint8_t  flags;          // bit0: matrix & resource bundle sealed
     uint8_t  reserved[6];
-    uint8_t  sealKeyXor[32]; // per-build random key ^ kSealKeyMask
-    uint8_t  textHashXor[32];// SHA256(__TEXT,__text || __cstring || __const) ^ kTextMask
-    uint8_t  matHashXor[32]; // SHA256(md_shield.dat) ^ kMatMask
-    uint8_t  hmacTag[32];    // HMAC-SHA256(sealKey, textHash || matHash)
-    uint64_t matrixBytes;    // expected byte size of md_shield.dat
+    uint8_t  buildSaltXor[32];
+    uint8_t  sealKeyXor[32];
+    uint8_t  textHashXor[32];
+    uint8_t  matHashXor[32];
+    uint8_t  hmacTag[32];
+    uint64_t matrixBytes;
 };
 
 __attribute__((used, section("__DATA,__mdseal")))
@@ -49,20 +51,8 @@ static volatile MDBinarySealSlot g_mdBinarySeal = {
     { 0 },
     { 0 },
     { 0 },
+    { 0 },
     0ULL
-};
-
-static const uint8_t kSecShardA[64] = {
-    0xEA, 0xEB, 0x54, 0xBC, 0xBD, 0x79, 0x6E, 0x69, 0x42, 0xE5, 0x1F, 0x49, 0xC2, 0x93, 0x5A, 0xF7,
-    0x6D, 0x44, 0x1A, 0xD7, 0x08, 0xF1, 0x30, 0xCC, 0xB8, 0x49, 0x3F, 0x4F, 0x5C, 0x25, 0xA6, 0xF7,
-    0x2C, 0xE3, 0xD7, 0xAC, 0x1E, 0xDA, 0xA2, 0xAF, 0xBD, 0xD9, 0x55, 0x5C, 0x48, 0x27, 0x10, 0xAE,
-    0x2E, 0xED, 0x56, 0xD6, 0xD7, 0x3D, 0x61, 0x89, 0x5C, 0x8B, 0x81, 0x12, 0xB8, 0xC9, 0x95, 0x02
-};
-static const uint8_t kSecShardB[64] = {
-    0x86, 0x0F, 0x82, 0x58, 0x87, 0x73, 0x53, 0xD5, 0xC5, 0x0E, 0x73, 0x4A, 0x94, 0x2D, 0xD5, 0x27,
-    0x50, 0x45, 0x4D, 0x3C, 0x83, 0x22, 0x0C, 0xC2, 0xB9, 0xA2, 0xE6, 0xC8, 0x2F, 0x7D, 0xF0, 0x57,
-    0xA2, 0x34, 0xF7, 0xA8, 0x40, 0x71, 0x78, 0x73, 0x9E, 0x84, 0x0E, 0xF8, 0xED, 0xFA, 0x67, 0xD6,
-    0x21, 0x43, 0xA4, 0x0D, 0xFD, 0x49, 0x3B, 0x29, 0xA0, 0x01, 0xA8, 0x64, 0xFE, 0x37, 0x64, 0xC4
 };
 
 static constexpr uint64_t kCapPartA = 0x3E51728491AB4CD2ULL;
@@ -94,12 +84,6 @@ static inline bool MDConstTimeEqual(const uint8_t *a, const uint8_t *b, size_t l
     return diff == 0;
 }
 
-static void MDReconstructLocalSecret(uint8_t out64[64]) {
-    for (size_t i = 0; i < 64; i++) {
-        out64[i] = (uint8_t)(kSecShardA[i] ^ kSecShardB[i] ^ ((0x5Cu + i * 0x2Bu) & 0xFFu));
-    }
-}
-
 __attribute__((noreturn))
 static void MDTerminateAppNow(void) {
     g_capStateA.store(0, std::memory_order_release);
@@ -115,19 +99,39 @@ static void MDTerminateAppNow(void) {
     __builtin_trap();
 }
 
-static BOOL MDComputeTextDigest(uint8_t outDigest[32]) {
+static void MDUnmaskBuildSaltAndDynMask(uint8_t outSalt[32], uint8_t outDynMask[32]) {
+    for (size_t i = 0; i < 32; i++) {
+        outSalt[i] = (uint8_t)(g_mdBinarySeal.buildSaltXor[i] ^ ((0x5Au + i * 0x17u) & 0xFFu));
+    }
+    char prefix[24];
+    MD_OBF_CSTR("MD-SEAL-MASK-V4:", prefix);
+    CC_SHA256_CTX ctx;
+    CC_SHA256_Init(&ctx);
+    CC_SHA256_Update(&ctx, prefix, (CC_LONG)strlen(prefix));
+    CC_SHA256_Update(&ctx, outSalt, 32);
+    CC_SHA256_Final(outDynMask, &ctx);
+    MDZeroMem(prefix, sizeof(prefix));
+}
+
+static BOOL MDComputeMultiTextDigest(const uint8_t buildSalt[32], uint8_t outDigest[32]) {
     const struct mach_header_64 *hdr = (const struct mach_header_64 *)_dyld_get_image_header(0);
     if (!hdr || hdr->magic != MH_MAGIC_64) return NO;
     intptr_t slide = _dyld_get_image_vmaddr_slide(0);
 
-    const uint8_t *cmdPtr = (const uint8_t *)(hdr + 1);
-    const uint8_t *textAddr = nullptr;
-    uint64_t textSize = 0;
-    const uint8_t *cstrAddr = nullptr;
-    uint64_t cstrSize = 0;
-    const uint8_t *constAddr = nullptr;
-    uint64_t constSize = 0;
+    static const char *kSectNames[7] = {
+        "__text",
+        "__cstring",
+        "__const",
+        "__ustring",
+        "__objc_methname",
+        "__objc_classname",
+        "__objc_methtype",
+    };
 
+    const uint8_t *addrs[7] = { nullptr };
+    uint64_t sizes[7] = { 0 };
+
+    const uint8_t *cmdPtr = (const uint8_t *)(hdr + 1);
     for (uint32_t i = 0; i < hdr->ncmds; i++) {
         const struct load_command *lc = (const struct load_command *)cmdPtr;
         if (lc->cmd == LC_SEGMENT_64) {
@@ -135,15 +139,12 @@ static BOOL MDComputeTextDigest(uint8_t outDigest[32]) {
             if (strncmp(seg->segname, "__TEXT", 6) == 0) {
                 const struct section_64 *secs = (const struct section_64 *)(seg + 1);
                 for (uint32_t s = 0; s < seg->nsects; s++) {
-                    if (strncmp(secs[s].sectname, "__text", 16) == 0) {
-                        textAddr = (const uint8_t *)((uintptr_t)secs[s].addr + (uintptr_t)slide);
-                        textSize = secs[s].size;
-                    } else if (strncmp(secs[s].sectname, "__cstring", 16) == 0) {
-                        cstrAddr = (const uint8_t *)((uintptr_t)secs[s].addr + (uintptr_t)slide);
-                        cstrSize = secs[s].size;
-                    } else if (strncmp(secs[s].sectname, "__const", 16) == 0) {
-                        constAddr = (const uint8_t *)((uintptr_t)secs[s].addr + (uintptr_t)slide);
-                        constSize = secs[s].size;
+                    for (int k = 0; k < 7; k++) {
+                        if (strncmp(secs[s].sectname, kSectNames[k], 16) == 0) {
+                            addrs[k] = (const uint8_t *)((uintptr_t)secs[s].addr + (uintptr_t)slide);
+                            sizes[k] = secs[s].size;
+                            break;
+                        }
                     }
                 }
             }
@@ -151,17 +152,74 @@ static BOOL MDComputeTextDigest(uint8_t outDigest[32]) {
         cmdPtr += lc->cmdsize;
     }
 
-    if (!textAddr || textSize == 0) return NO;
+    if (!addrs[0] || sizes[0] == 0) return NO;
 
     CC_SHA256_CTX ctx;
     CC_SHA256_Init(&ctx);
-    CC_SHA256_Update(&ctx, textAddr, (CC_LONG)textSize);
-    if (cstrAddr && cstrSize > 0) {
-        CC_SHA256_Update(&ctx, cstrAddr, (CC_LONG)cstrSize);
+    CC_SHA256_Update(&ctx, buildSalt, 32);
+    for (int k = 0; k < 7; k++) {
+        if (addrs[k] && sizes[k] > 0) {
+            CC_SHA256_Update(&ctx, addrs[k], (CC_LONG)sizes[k]);
+        }
     }
-    if (constAddr && constSize > 0) {
-        CC_SHA256_Update(&ctx, constAddr, (CC_LONG)constSize);
+    CC_SHA256_Final(outDigest, &ctx);
+    return YES;
+}
+
+static BOOL MDComputeBundleMatrixAndTemplatesDigest(uint64_t expectedMatBytes, uint8_t outDigest[32]) {
+    NSString *bundlePath = [[NSBundle mainBundle] bundlePath];
+    if (bundlePath.length == 0) return NO;
+
+    char matName[32];
+    MD_OBF_CSTR("md_shield.dat", matName);
+    NSString *matPath = [bundlePath stringByAppendingPathComponent:[NSString stringWithUTF8String:matName]];
+    MDZeroMem(matName, sizeof(matName));
+
+    struct stat st{};
+    if (stat(matPath.UTF8String, &st) != 0 || (uint64_t)st.st_size != expectedMatBytes) {
+        return NO;
     }
+
+    NSData *matData = [NSData dataWithContentsOfFile:matPath
+                                             options:NSDataReadingMappedIfSafe
+                                               error:nil];
+    if (!matData || matData.length != (NSUInteger)expectedMatBytes) {
+        return NO;
+    }
+
+    CC_SHA256_CTX ctx;
+    CC_SHA256_Init(&ctx);
+    CC_SHA256_Update(&ctx, matData.bytes, (CC_LONG)matData.length);
+
+    // Fold bundled .hwx templates in sorted filename order.
+    const char *dirUtf8 = bundlePath.UTF8String;
+    if (!dirUtf8) return NO;
+    DIR *dp = opendir(dirUtf8);
+    if (!dp) return NO;
+
+    std::vector<std::string> hwxFiles;
+    struct dirent *ent = nullptr;
+    while ((ent = readdir(dp)) != nullptr) {
+        const char *fn = ent->d_name;
+        size_t len = strlen(fn);
+        if (len > 4 && strcmp(fn + len - 4, ".hwx") == 0) {
+            hwxFiles.emplace_back(fn);
+        }
+    }
+    closedir(dp);
+    std::sort(hwxFiles.begin(), hwxFiles.end());
+
+    for (const std::string &fn : hwxFiles) {
+        std::string full = std::string(dirUtf8) + "/" + fn;
+        NSData *hd = [NSData dataWithContentsOfFile:[NSString stringWithUTF8String:full.c_str()]
+                                            options:NSDataReadingMappedIfSafe
+                                              error:nil];
+        if (!hd) return NO;
+        CC_SHA256_Update(&ctx, fn.data(), (CC_LONG)fn.size());
+        CC_SHA256_Update(&ctx, ":", 1);
+        CC_SHA256_Update(&ctx, hd.bytes, (CC_LONG)hd.length);
+    }
+
     CC_SHA256_Final(outDigest, &ctx);
     return YES;
 }
@@ -171,19 +229,19 @@ static BOOL MDVerifySealedArtifacts(BOOL verifyFullMatrix) {
         return NO;
     }
 
-    uint8_t liveText[32];
-    if (!MDComputeTextDigest(liveText)) {
-        return NO;
-    }
+    uint8_t buildSalt[32], dynMask[32], sealKey[32], expectedText[32], expectedMat[32];
+    MDUnmaskBuildSaltAndDynMask(buildSalt, dynMask);
 
-    uint8_t sealKey[32], expectedText[32], expectedMat[32], liveMat[32];
     for (size_t i = 0; i < 32; i++) {
-        sealKey[i]      = (uint8_t)(g_mdBinarySeal.sealKeyXor[i]  ^ ((0x39u + i * 0x25u) & 0xFFu));
-        expectedText[i] = (uint8_t)(g_mdBinarySeal.textHashXor[i] ^ ((0x6Bu + i * 0x1Du) & 0xFFu));
-        expectedMat[i]  = (uint8_t)(g_mdBinarySeal.matHashXor[i]  ^ ((0x91u + i * 0x33u) & 0xFFu));
+        sealKey[i]      = (uint8_t)(g_mdBinarySeal.sealKeyXor[i]  ^ dynMask[i] ^ ((0x39u + i * 0x25u) & 0xFFu));
+        expectedText[i] = (uint8_t)(g_mdBinarySeal.textHashXor[i] ^ dynMask[(i + 7) & 31] ^ ((0x6Bu + i * 0x1Du) & 0xFFu));
+        expectedMat[i]  = (uint8_t)(g_mdBinarySeal.matHashXor[i]  ^ dynMask[(i + 13) & 31] ^ ((0x91u + i * 0x33u) & 0xFFu));
     }
 
-    if (!MDConstTimeEqual(liveText, expectedText, 32)) {
+    uint8_t liveText[32];
+    if (!MDComputeMultiTextDigest(buildSalt, liveText) || !MDConstTimeEqual(liveText, expectedText, 32)) {
+        MDZeroMem(buildSalt, sizeof(buildSalt));
+        MDZeroMem(dynMask, sizeof(dynMask));
         MDZeroMem(sealKey, sizeof(sealKey));
         MDZeroMem(expectedText, sizeof(expectedText));
         MDZeroMem(expectedMat, sizeof(expectedMat));
@@ -191,32 +249,14 @@ static BOOL MDVerifySealedArtifacts(BOOL verifyFullMatrix) {
         return NO;
     }
 
+    uint8_t liveMat[32] = { 0 };
     BOOL hasMatrix = ((g_mdBinarySeal.flags & 0x01u) != 0);
     if (hasMatrix) {
-        NSString *matPath = [[[NSBundle mainBundle] bundlePath]
-                             stringByAppendingPathComponent:MD_OBF_STR("md_shield.dat")];
-        struct stat st{};
-        if (stat(matPath.UTF8String, &st) != 0 ||
-            (uint64_t)st.st_size != g_mdBinarySeal.matrixBytes) {
-            MDZeroMem(sealKey, sizeof(sealKey));
-            MDZeroMem(expectedText, sizeof(expectedText));
-            MDZeroMem(expectedMat, sizeof(expectedMat));
-            MDZeroMem(liveText, sizeof(liveText));
-            return NO;
-        }
         if (verifyFullMatrix || !g_matrixVerifiedOnce.load(std::memory_order_acquire)) {
-            NSData *matData = [NSData dataWithContentsOfFile:matPath
-                                                     options:NSDataReadingMappedIfSafe
-                                                       error:nil];
-            if (!matData || matData.length != (NSUInteger)g_mdBinarySeal.matrixBytes) {
-                MDZeroMem(sealKey, sizeof(sealKey));
-                MDZeroMem(expectedText, sizeof(expectedText));
-                MDZeroMem(expectedMat, sizeof(expectedMat));
-                MDZeroMem(liveText, sizeof(liveText));
-                return NO;
-            }
-            CC_SHA256(matData.bytes, (CC_LONG)matData.length, liveMat);
-            if (!MDConstTimeEqual(liveMat, expectedMat, 32)) {
+            if (!MDComputeBundleMatrixAndTemplatesDigest(g_mdBinarySeal.matrixBytes, liveMat) ||
+                !MDConstTimeEqual(liveMat, expectedMat, 32)) {
+                MDZeroMem(buildSalt, sizeof(buildSalt));
+                MDZeroMem(dynMask, sizeof(dynMask));
                 MDZeroMem(sealKey, sizeof(sealKey));
                 MDZeroMem(expectedText, sizeof(expectedText));
                 MDZeroMem(expectedMat, sizeof(expectedMat));
@@ -226,23 +266,38 @@ static BOOL MDVerifySealedArtifacts(BOOL verifyFullMatrix) {
             }
             g_matrixVerifiedOnce.store(true, std::memory_order_release);
         } else {
+            char matName[32];
+            MD_OBF_CSTR("md_shield.dat", matName);
+            NSString *matPath = [[[NSBundle mainBundle] bundlePath]
+                                 stringByAppendingPathComponent:[NSString stringWithUTF8String:matName]];
+            MDZeroMem(matName, sizeof(matName));
+            struct stat st{};
+            if (stat(matPath.UTF8String, &st) != 0 || (uint64_t)st.st_size != g_mdBinarySeal.matrixBytes) {
+                MDZeroMem(buildSalt, sizeof(buildSalt));
+                MDZeroMem(dynMask, sizeof(dynMask));
+                MDZeroMem(sealKey, sizeof(sealKey));
+                MDZeroMem(expectedText, sizeof(expectedText));
+                MDZeroMem(expectedMat, sizeof(expectedMat));
+                MDZeroMem(liveText, sizeof(liveText));
+                return NO;
+            }
             memcpy(liveMat, expectedMat, 32);
         }
-    } else {
-        memset(liveMat, 0, 32);
     }
 
-    uint8_t msg[64];
-    memcpy(msg, liveText, 32);
-    memcpy(msg + 32, liveMat, 32);
+    uint8_t msg[96];
+    memcpy(msg, buildSalt, 32);
+    memcpy(msg + 32, liveText, 32);
+    memcpy(msg + 64, liveMat, 32);
 
-    uint8_t liveHmac[32];
+    uint8_t liveHmac[32], storedHmac[32];
     CCHmac(kCCHmacAlgSHA256, sealKey, sizeof(sealKey), msg, sizeof(msg), liveHmac);
-    uint8_t storedHmac[32];
     for (size_t i = 0; i < 32; i++) storedHmac[i] = g_mdBinarySeal.hmacTag[i];
 
     BOOL ok = MDConstTimeEqual(liveHmac, storedHmac, 32) ? YES : NO;
 
+    MDZeroMem(buildSalt, sizeof(buildSalt));
+    MDZeroMem(dynMask, sizeof(dynMask));
     MDZeroMem(sealKey, sizeof(sealKey));
     MDZeroMem(expectedText, sizeof(expectedText));
     MDZeroMem(expectedMat, sizeof(expectedMat));
@@ -287,44 +342,51 @@ static BOOL MDFunctionPrologueOK(const void *rawFn, const void *mainBase) {
     return YES;
 }
 
+// Pure-C injection guard safe inside constructors and background threads.
 static BOOL MDHasBlockedDylib(void) {
-    if (getenv([MD_OBF_STR("DYLD_INSERT_LIBRARIES") UTF8String]) != nullptr) {
-        return YES;
-    }
-    if (getenv([MD_OBF_STR("DYLD_FORCE_FLAT_NAMESPACE") UTF8String]) != nullptr) {
-        return YES;
-    }
+    char env1[32], env2[32];
+    MD_OBF_CSTR("DYLD_INSERT_LIBRARIES", env1);
+    MD_OBF_CSTR("DYLD_FORCE_FLAT_NAMESPACE", env2);
+    BOOL hasEnv = (getenv(env1) != nullptr) || (getenv(env2) != nullptr);
+    MDZeroMem(env1, sizeof(env1));
+    MDZeroMem(env2, sizeof(env2));
+    if (hasEnv) return YES;
 
-    NSArray<NSString *> *blocked = @[
-        MD_OBF_STR("frida"),
-        MD_OBF_STR("cycript"),
-        MD_OBF_STR("sslkillswitch"),
-        MD_OBF_STR("libflex"),
-        MD_OBF_STR("flexloader"),
-        MD_OBF_STR("revealserver"),
-        MD_OBF_STR("igamegod"),
-        MD_OBF_STR("h5gg"),
-        MD_OBF_STR("satella"),
-        MD_OBF_STR("localiapstore"),
-        MD_OBF_STR("libdobby"),
-        MD_OBF_STR("flexing"),
-        MD_OBF_STR("crack"),
-        MD_OBF_STR("keybypass"),
-    ];
+    char n0[16], n1[16], n2[24], n3[16], n4[20], n5[20], n6[16], n7[16], n8[16], n9[20], n10[16], n11[16], n12[16], n13[16];
+    MD_OBF_CSTR("frida", n0);
+    MD_OBF_CSTR("cycript", n1);
+    MD_OBF_CSTR("sslkillswitch", n2);
+    MD_OBF_CSTR("libflex", n3);
+    MD_OBF_CSTR("flexloader", n4);
+    MD_OBF_CSTR("revealserver", n5);
+    MD_OBF_CSTR("igamegod", n6);
+    MD_OBF_CSTR("h5gg", n7);
+    MD_OBF_CSTR("satella", n8);
+    MD_OBF_CSTR("localiapstore", n9);
+    MD_OBF_CSTR("libdobby", n10);
+    MD_OBF_CSTR("flexing", n11);
+    MD_OBF_CSTR("crack", n12);
+    MD_OBF_CSTR("keybypass", n13);
+    const char *needles[14] = { n0, n1, n2, n3, n4, n5, n6, n7, n8, n9, n10, n11, n12, n13 };
 
+    BOOL hit = NO;
     uint32_t count = _dyld_image_count();
-    for (uint32_t i = 0; i < count; i++) {
+    for (uint32_t i = 0; i < count && !hit; i++) {
         const char *name = _dyld_get_image_name(i);
         if (!name) continue;
-        NSString *lower = [[NSString stringWithUTF8String:name] lowercaseString];
-        if (!lower.length) continue;
-        for (NSString *needle in blocked) {
-            if ([lower containsString:needle]) {
-                return YES;
+        for (int k = 0; k < 14; k++) {
+            if (strcasestr(name, needles[k]) != nullptr) {
+                hit = YES;
+                break;
             }
         }
     }
-    return NO;
+
+    MDZeroMem(n0, sizeof(n0)); MDZeroMem(n1, sizeof(n1)); MDZeroMem(n2, sizeof(n2)); MDZeroMem(n3, sizeof(n3));
+    MDZeroMem(n4, sizeof(n4)); MDZeroMem(n5, sizeof(n5)); MDZeroMem(n6, sizeof(n6)); MDZeroMem(n7, sizeof(n7));
+    MDZeroMem(n8, sizeof(n8)); MDZeroMem(n9, sizeof(n9)); MDZeroMem(n10, sizeof(n10)); MDZeroMem(n11, sizeof(n11));
+    MDZeroMem(n12, sizeof(n12)); MDZeroMem(n13, sizeof(n13));
+    return hit;
 }
 
 static BOOL MDShieldFastTokenOK(void) {
@@ -336,7 +398,7 @@ static BOOL MDShieldFastTokenOK(void) {
 
 } // namespace
 
-// Early binary & prologue self-check at process load before Cocoa startup.
+// Pure-C constructor seal verification before Cocoa initialization.
 __attribute__((constructor(101)))
 static void MDShieldEarlyConstructorCheck(void) {
     const void *mainBase = _dyld_get_image_header(0);
@@ -344,20 +406,26 @@ static void MDShieldEarlyConstructorCheck(void) {
         !MDFunctionPrologueOK((const void *)&MDShieldVerifyLive, mainBase) ||
         !MDFunctionPrologueOK((const void *)&MDShieldVerifyRenderTick, mainBase) ||
         !MDFunctionPrologueOK((const void *)&MDShieldEnforceIntegrityOrTerminate, mainBase) ||
+        !MDFunctionPrologueOK((const void *)&MDShieldSyncWithSDK, mainBase) ||
         MDHasBlockedDylib()) {
         MDTerminateAppNow();
     }
-    uint8_t liveText[32];
-    if (g_mdBinarySeal.sealedFlag != 0xA5 || !MDComputeTextDigest(liveText)) {
+
+    if (g_mdBinarySeal.sealedFlag != 0xA5) {
         MDTerminateAppNow();
     }
-    uint8_t expectedText[32];
+
+    uint8_t buildSalt[32], dynMask[32], expectedText[32], liveText[32];
+    MDUnmaskBuildSaltAndDynMask(buildSalt, dynMask);
     for (size_t i = 0; i < 32; i++) {
-        expectedText[i] = (uint8_t)(g_mdBinarySeal.textHashXor[i] ^ ((0x6Bu + i * 0x1Du) & 0xFFu));
+        expectedText[i] = (uint8_t)(g_mdBinarySeal.textHashXor[i] ^ dynMask[(i + 7) & 31] ^ ((0x6Bu + i * 0x1Du) & 0xFFu));
     }
-    BOOL match = MDConstTimeEqual(liveText, expectedText, 32) ? YES : NO;
-    MDZeroMem(liveText, sizeof(liveText));
+
+    BOOL match = MDComputeMultiTextDigest(buildSalt, liveText) && MDConstTimeEqual(liveText, expectedText, 32);
+    MDZeroMem(buildSalt, sizeof(buildSalt));
+    MDZeroMem(dynMask, sizeof(dynMask));
     MDZeroMem(expectedText, sizeof(expectedText));
+    MDZeroMem(liveText, sizeof(liveText));
     if (!match) {
         MDTerminateAppNow();
     }
@@ -435,94 +503,6 @@ BOOL MDShieldSyncWithSDK(void) {
     g_mdCapWordB = (~expectedCap) ^ kRuntimeMaskB;
     g_mdSealArmed = 0xA5u;
     return YES;
-}
-
-static void MDDeriveLocalKeys(NSString *hwSeed, uint8_t outEnc[32], uint8_t outMac[32]) {
-    uint8_t sec[64];
-    MDReconstructLocalSecret(sec);
-    NSString *s1 = [NSString stringWithFormat:@"%@:%@", MD_OBF_STR("MD-LOC-ENC"), hwSeed ?: @""];
-    NSString *s2 = [NSString stringWithFormat:@"%@:%@", MD_OBF_STR("MD-LOC-MAC"), hwSeed ?: @""];
-    NSData *d1 = [s1 dataUsingEncoding:NSUTF8StringEncoding];
-    NSData *d2 = [s2 dataUsingEncoding:NSUTF8StringEncoding];
-
-    CC_SHA256_CTX c1;
-    CC_SHA256_Init(&c1);
-    CC_SHA256_Update(&c1, sec, sizeof(sec));
-    CC_SHA256_Update(&c1, d1.bytes, (CC_LONG)d1.length);
-    CC_SHA256_Final(outEnc, &c1);
-
-    CC_SHA256_CTX c2;
-    CC_SHA256_Init(&c2);
-    CC_SHA256_Update(&c2, sec, sizeof(sec));
-    CC_SHA256_Update(&c2, d2.bytes, (CC_LONG)d2.length);
-    CC_SHA256_Final(outMac, &c2);
-
-    MDZeroMem(sec, sizeof(sec));
-}
-
-NSData *MDShieldEncryptLocalBlob(NSData *plain, NSString *hwSeed) {
-    if (!plain.length || !hwSeed.length) return nil;
-    uint8_t encKey[32], macKey[32], iv[16];
-    MDDeriveLocalKeys(hwSeed, encKey, macKey);
-    if (SecRandomCopyBytes(kSecRandomDefault, sizeof(iv), iv) != errSecSuccess) {
-        for (size_t i = 0; i < sizeof(iv); i++) iv[i] = (uint8_t)arc4random_uniform(256);
-    }
-
-    std::vector<uint8_t> ct(plain.length + kCCBlockSizeAES128);
-    size_t ctLen = 0;
-    CCCryptorStatus st = CCCrypt(kCCEncrypt, kCCAlgorithmAES, kCCOptionPKCS7Padding,
-                                 encKey, sizeof(encKey), iv,
-                                 plain.bytes, plain.length,
-                                 ct.data(), ct.size(), &ctLen);
-    MDZeroMem(encKey, sizeof(encKey));
-    if (st != kCCSuccess || ctLen == 0) {
-        MDZeroMem(macKey, sizeof(macKey));
-        return nil;
-    }
-
-    NSMutableData *out = [NSMutableData dataWithCapacity:4 + 16 + ctLen + 32];
-    const uint8_t hdr[4] = { 'M', 'D', 'L', '2' };
-    [out appendBytes:hdr length:4];
-    [out appendBytes:iv length:16];
-    [out appendBytes:ct.data() length:ctLen];
-
-    uint8_t mac[CC_SHA256_DIGEST_LENGTH];
-    CCHmac(kCCHmacAlgSHA256, macKey, sizeof(macKey), out.bytes, out.length, mac);
-    MDZeroMem(macKey, sizeof(macKey));
-    [out appendBytes:mac length:sizeof(mac)];
-    return out;
-}
-
-NSData *MDShieldDecryptLocalBlob(NSData *blob, NSString *hwSeed) {
-    if (blob.length < 4 + 16 + 16 + 32 || !hwSeed.length) return nil;
-    const uint8_t *b = (const uint8_t *)blob.bytes;
-    if (b[0] != 'M' || b[1] != 'D' || b[2] != 'L' || b[3] != '2') return nil;
-
-    size_t bodyLen = blob.length - 32;
-    size_t ctLen = bodyLen - 20;
-    if (ctLen < 16 || (ctLen % 16) != 0) return nil;
-
-    uint8_t encKey[32], macKey[32], expectedMac[32];
-    MDDeriveLocalKeys(hwSeed, encKey, macKey);
-    CCHmac(kCCHmacAlgSHA256, macKey, sizeof(macKey), b, bodyLen, expectedMac);
-    MDZeroMem(macKey, sizeof(macKey));
-    if (!MDConstTimeEqual(expectedMac, b + bodyLen, 32)) {
-        MDZeroMem(encKey, sizeof(encKey));
-        return nil;
-    }
-
-    std::vector<uint8_t> pt(ctLen + kCCBlockSizeAES128);
-    size_t ptLen = 0;
-    CCCryptorStatus st = CCCrypt(kCCDecrypt, kCCAlgorithmAES, kCCOptionPKCS7Padding,
-                                 encKey, sizeof(encKey), b + 4,
-                                 b + 20, ctLen,
-                                 pt.data(), pt.size(), &ptLen);
-    MDZeroMem(encKey, sizeof(encKey));
-    if (st != kCCSuccess || ptLen == 0) return nil;
-
-    NSData *res = [NSData dataWithBytes:pt.data() length:ptLen];
-    MDZeroMem(pt.data(), pt.size());
-    return res;
 }
 
 void MDShieldInvalidateLease(void) {

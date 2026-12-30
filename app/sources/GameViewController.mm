@@ -650,12 +650,7 @@
     MDShieldEnforceIntegrityOrTerminate("gvc_0");
     if (!MDShieldInlineCapCheck() || !MDShieldVerifyLive("gvc_0") || ![[MDLicenseManager shared] isAuthorized]) {
         [MDLog appendLine:@"ERR Session gate denied (0xE2)."];
-        [[MDLicenseManager shared] startWithAuthorizedHandler:^{
-            id<UIApplicationDelegate> del = [UIApplication sharedApplication].delegate;
-            if ([del respondsToSelector:@selector(showMainTabsAnimated:)]) {
-                [(MainApplicationDelegate *)del showMainTabsAnimated:YES];
-            }
-        } revokedHandler:nil];
+        [[MDLicenseManager shared] startWithAuthorizedHandler:nil revokedHandler:nil];
         return;
     }
     APIClientPerformAuthorized(MD_OBF_STR("paid"), ^{

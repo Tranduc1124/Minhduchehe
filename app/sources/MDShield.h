@@ -103,6 +103,15 @@ struct MDObfString {
         return out;
     }
 
+    __attribute__((always_inline)) inline void decodeC(char * _Nonnull outBuf, size_t cap) const {
+        std::string s = decode();
+        size_t n = (cap > 0) ? (s.size() < cap - 1 ? s.size() : cap - 1) : 0;
+        for (size_t i = 0; i < n; i++) outBuf[i] = s[i];
+        if (cap > 0) outBuf[n] = '\0';
+        volatile char *p = const_cast<char *>(s.data());
+        for (size_t i = 0; i < s.size(); i++) p[i] = 0;
+    }
+
     __attribute__((always_inline)) inline NSString * _Nonnull ns() const {
         std::string s = decode();
         NSString *res = [[NSString alloc] initWithBytes:s.data()
@@ -126,6 +135,17 @@ struct MDObfString {
             sizeof(lit))> _s(lit); \
         return _s.ns(); \
     }())
+
+#define MD_OBF_CSTR(lit, buf) \
+    do { \
+        constexpr ::MDPolyObf::MDObfString<sizeof(lit), ::MDPolyObf::deriveSeed( \
+            static_cast<uint64_t>(__LINE__), \
+            static_cast<uint64_t>(__COUNTER__), \
+            ::MDPolyObf::hashLiteral(__TIME__), \
+            ::MDPolyObf::hashLiteral(__FILE__), \
+            sizeof(lit))> _s(lit); \
+        _s.decodeC((buf), sizeof(buf)); \
+    } while (0)
 #endif
 
 #ifdef __cplusplus
@@ -136,7 +156,6 @@ extern "C" {
 #define MD_SHIELD_HIDDEN __attribute__((visibility("hidden")))
 #endif
 
-// Split runtime capability words armed only when both integrity seal & SDK lease hold.
 MD_SHIELD_HIDDEN extern volatile uint64_t g_mdCapWordA;
 MD_SHIELD_HIDDEN extern volatile uint64_t g_mdCapWordB;
 MD_SHIELD_HIDDEN extern volatile uint8_t  g_mdSealArmed;
@@ -152,8 +171,6 @@ MD_SHIELD_HIDDEN BOOL MDShieldEnvironmentIntegrityOK(NSString * _Nullable * _Nul
 MD_SHIELD_HIDDEN void MDShieldEnforceIntegrityOrTerminate(const char * _Nonnull siteTag);
 MD_SHIELD_HIDDEN void MDShieldStartWatchdog(void);
 MD_SHIELD_HIDDEN BOOL MDShieldSyncWithSDK(void);
-MD_SHIELD_HIDDEN NSData * _Nullable MDShieldEncryptLocalBlob(NSData * _Nonnull plain, NSString * _Nonnull hwSeed);
-MD_SHIELD_HIDDEN NSData * _Nullable MDShieldDecryptLocalBlob(NSData * _Nonnull blob, NSString * _Nonnull hwSeed);
 MD_SHIELD_HIDDEN void MDShieldInvalidateLease(void);
 MD_SHIELD_HIDDEN BOOL MDShieldVerifyLive(const char * _Nonnull siteTag);
 MD_SHIELD_HIDDEN BOOL MDShieldVerifyRenderTick(void);

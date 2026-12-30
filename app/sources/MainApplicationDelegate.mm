@@ -3,9 +3,8 @@
 #import "GameViewController.h"
 #import "LogViewController.h"
 #import "SettingsViewController.h"
-#import "LicenseViewController.h"
 #import "MDLicenseManager.h"
-#import "MDDeviceUUID.h"
+#import "MDBrand.h"
 #import "MDShield.h"
 #import "MDTheme.h"
 #import "MDUI.h"
@@ -19,22 +18,80 @@
 #import "SpringBoardOverlay.h"
 #import "../KernelBoot.h"
 
+@interface MDGateBackdropViewController : UIViewController
+@end
+
+@implementation MDGateBackdropViewController
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.view.backgroundColor = MDThemeBg();
+
+    UIView *badge = [[UIView alloc] init];
+    badge.backgroundColor = MDThemeAccentSoft(0.14f);
+    badge.layer.cornerRadius = 18.0f;
+    badge.layer.borderWidth = 1.0f;
+    badge.layer.borderColor = MDThemeAccentSoft(0.28f).CGColor;
+    badge.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.view addSubview:badge];
+
+    UIImageView *icon = [[UIImageView alloc] initWithImage:MDUISymbol(@"shield.lefthalf.filled", 28.0f, UIFontWeightSemibold)];
+    icon.tintColor = MDThemeAccent();
+    icon.contentMode = UIViewContentModeScaleAspectFit;
+    icon.translatesAutoresizingMaskIntoConstraints = NO;
+    [badge addSubview:icon];
+
+    UILabel *title = [[UILabel alloc] init];
+    title.text = MDBrandDisplayName();
+    title.font = MDThemeFont(20.0f, UIFontWeightBold);
+    title.textColor = MDThemeText();
+    title.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.view addSubview:title];
+
+    UIActivityIndicatorView *spin = [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleMedium];
+    spin.color = MDThemeMuted();
+    [spin startAnimating];
+    spin.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.view addSubview:spin];
+
+    [NSLayoutConstraint activateConstraints:@[
+        [badge.centerXAnchor constraintEqualToAnchor:self.view.centerXAnchor],
+        [badge.centerYAnchor constraintEqualToAnchor:self.view.centerYAnchor constant:-28.0f],
+        [badge.widthAnchor constraintEqualToConstant:62.0f],
+        [badge.heightAnchor constraintEqualToConstant:62.0f],
+
+        [icon.centerXAnchor constraintEqualToAnchor:badge.centerXAnchor],
+        [icon.centerYAnchor constraintEqualToAnchor:badge.centerYAnchor],
+        [icon.widthAnchor constraintEqualToConstant:28.0f],
+        [icon.heightAnchor constraintEqualToConstant:28.0f],
+
+        [title.topAnchor constraintEqualToAnchor:badge.bottomAnchor constant:12.0f],
+        [title.centerXAnchor constraintEqualToAnchor:self.view.centerXAnchor],
+
+        [spin.topAnchor constraintEqualToAnchor:title.bottomAnchor constant:12.0f],
+        [spin.centerXAnchor constraintEqualToAnchor:self.view.centerXAnchor],
+    ]];
+}
+
+@end
+
 static void MDResetAccentPrefs(void) {
-    if (ESPPrefsFloat(@"AppAccentMode", 0.0f) == 0.0f &&
-        ESPPrefsFloat(@"AppAccentColorR", -1.0f) < 0.0f &&
-        ESPPrefsFloat(@"AppAccentColorG", -1.0f) < 0.0f &&
-        ESPPrefsFloat(@"AppAccentColorB", -1.0f) < 0.0f) {
+    if (ESPPrefsFloat(MD_OBF_STR("AppAccentMode"), 0.0f) == 0.0f &&
+        ESPPrefsFloat(MD_OBF_STR("AppAccentColorR"), -1.0f) < 0.0f &&
+        ESPPrefsFloat(MD_OBF_STR("AppAccentColorG"), -1.0f) < 0.0f &&
+        ESPPrefsFloat(MD_OBF_STR("AppAccentColorB"), -1.0f) < 0.0f) {
         return;
     }
-    ESPPrefsSetFloat(@"AppAccentMode", 0.0f);
-    ESPPrefsSetFloat(@"AppAccentColorR", kMDThemeDefaultAccentR);
-    ESPPrefsSetFloat(@"AppAccentColorG", kMDThemeDefaultAccentG);
-    ESPPrefsSetFloat(@"AppAccentColorB", kMDThemeDefaultAccentB);
+    ESPPrefsSetFloat(MD_OBF_STR("AppAccentMode"), 0.0f);
+    ESPPrefsSetFloat(MD_OBF_STR("AppAccentColorR"), kMDThemeDefaultAccentR);
+    ESPPrefsSetFloat(MD_OBF_STR("AppAccentColorG"), kMDThemeDefaultAccentG);
+    ESPPrefsSetFloat(MD_OBF_STR("AppAccentColorB"), kMDThemeDefaultAccentB);
     ESPPrefsSync();
 }
 
 @implementation MainApplicationDelegate {
     UITabBarController *_tabController;
+    MDGateBackdropViewController *_backdropVC;
     BOOL _didRunAutoBoot;
 }
 
@@ -104,8 +161,8 @@ static void MDResetAccentPrefs(void) {
     [MDLog attachKernelBoot];
 
     SetHUDEnabled(NO);
-    if (!ESPRealSessionRunning() && ESPPrefsBool(@"App_LocalHUDState", NO)) {
-        ESPPrefsSetBool(@"App_LocalHUDState", NO);
+    if (!ESPRealSessionRunning() && ESPPrefsBool(MD_OBF_STR("App_LocalHUDState"), NO)) {
+        ESPPrefsSetBool(MD_OBF_STR("App_LocalHUDState"), NO);
         ESPPrefsSync();
     }
 
@@ -114,7 +171,7 @@ static void MDResetAccentPrefs(void) {
                                                  name:MDThemeDidChangeNotification
                                                object:nil];
 
-    [self showLicenseScreenWithReason:nil autoVerify:NO];
+    [self showGateBackdrop];
     [self.window makeKeyAndVisible];
 
     __weak __typeof(self) weakSelf = self;
@@ -126,13 +183,22 @@ static void MDResetAccentPrefs(void) {
         __strong __typeof(weakSelf) self = weakSelf;
         if (!self) return;
         StopESPSession();
-        ESPPrefsSetBool(@"App_LocalHUDState", NO);
+        ESPPrefsSetBool(MD_OBF_STR("App_LocalHUDState"), NO);
         ESPPrefsSync();
         [MDLog appendLine:[NSString stringWithFormat:@"ERR License revoked: %@", reason]];
-        [self showLicenseScreenWithReason:reason autoVerify:NO];
+        [self showGateBackdrop];
     }];
 
     return YES;
+}
+
+- (void)showGateBackdrop {
+    if (!_backdropVC) {
+        _backdropVC = [[MDGateBackdropViewController alloc] init];
+    }
+    if (self.window.rootViewController != _backdropVC) {
+        self.window.rootViewController = _backdropVC;
+    }
 }
 
 - (void)showMainTabsAnimated:(BOOL)animated {
@@ -157,39 +223,10 @@ static void MDResetAccentPrefs(void) {
         swap();
     }
 
-    if (!_didRunAutoBoot && ESPPrefsBool(@"AutoBootOnLaunch", NO)) {
+    if (!_didRunAutoBoot && ESPPrefsBool(MD_OBF_STR("AutoBootOnLaunch"), NO)) {
         _didRunAutoBoot = YES;
         [MDLog appendLine:@"RUN Preparing the exploit at launch."];
         kernelBootStartKernelOnly();
-    }
-}
-
-- (void)showLicenseScreenWithReason:(NSString *)reason autoVerify:(BOOL)autoVerify {
-    LicenseViewController *licVC = [[LicenseViewController alloc] init];
-    licVC.autoCheckingSavedKey = autoVerify;
-    licVC.allowManualDismiss = NO;
-    if (reason.length > 0) {
-        licVC.initialStatusMessage = reason;
-        licVC.initialStatusIsError = YES;
-    }
-
-    __weak __typeof(self) weakSelf = self;
-    licVC.onAuthorized = ^{
-        __strong __typeof(weakSelf) self = weakSelf;
-        if (!self) return;
-        [self showMainTabsAnimated:YES];
-    };
-
-    if (self.window.rootViewController && self.window.rootViewController != licVC) {
-        [UIView transitionWithView:self.window
-                          duration:0.25
-                           options:UIViewAnimationOptionTransitionCrossDissolve
-                        animations:^{
-            self.window.rootViewController = licVC;
-        }
-                        completion:nil];
-    } else {
-        self.window.rootViewController = licVC;
     }
 }
 
