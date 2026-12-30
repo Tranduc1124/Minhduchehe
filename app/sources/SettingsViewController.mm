@@ -39,6 +39,10 @@ typedef NS_ENUM(NSInteger, SettingsSection) {
 
 @interface SettingsViewController () <UITableViewDataSource, UITableViewDelegate>
 @property (nonatomic, strong) UITableView *tableView;
+@property (nonatomic, strong) UIView *brandHeaderCard;
+@property (nonatomic, strong) UIView *brandIconWrap;
+@property (nonatomic, strong) MDAdaptiveAuraView *brandAuraView;
+@property (nonatomic, strong) UILabel *themeBadgeLabel;
 @end
 
 @implementation SettingsViewController
@@ -55,10 +59,11 @@ typedef NS_ENUM(NSInteger, SettingsSection) {
     _tableView.delegate = self;
     _tableView.separatorStyle = UITableViewCellSeparatorStyleSingleLine;
     _tableView.separatorColor = MDThemeLine();
-    _tableView.separatorInset = UIEdgeInsetsMake(0.0f, 60.0f, 0.0f, 16.0f);
+    _tableView.separatorInset = UIEdgeInsetsMake(0.0f, 62.0f, 0.0f, 16.0f);
     _tableView.rowHeight = UITableViewAutomaticDimension;
     _tableView.estimatedRowHeight = 58.0f;
     [_tableView registerClass:[MDIconRowCell class] forCellReuseIdentifier:@"row"];
+    _tableView.tableHeaderView = [self buildBrandHeaderView];
     _tableView.translatesAutoresizingMaskIntoConstraints = NO;
     [self.view addSubview:_tableView];
 
@@ -71,9 +76,143 @@ typedef NS_ENUM(NSInteger, SettingsSection) {
     ]];
 }
 
+- (UIView *)buildBrandHeaderView {
+    UIView *container = [[UIView alloc] initWithFrame:CGRectMake(0.0f, 0.0f, 360.0f, 114.0f)];
+    container.backgroundColor = [UIColor clearColor];
+
+    _brandHeaderCard = [[UIView alloc] init];
+    _brandHeaderCard.backgroundColor = MDThemePanel();
+    _brandHeaderCard.layer.cornerRadius = 20.0f;
+    _brandHeaderCard.layer.borderWidth = 1.0f;
+    _brandHeaderCard.clipsToBounds = YES;
+    _brandHeaderCard.translatesAutoresizingMaskIntoConstraints = NO;
+    [container addSubview:_brandHeaderCard];
+
+    _brandAuraView = [[MDAdaptiveAuraView alloc] initWithFrame:CGRectZero];
+    _brandAuraView.alpha = 0.28f;
+    _brandAuraView.translatesAutoresizingMaskIntoConstraints = NO;
+    [_brandHeaderCard addSubview:_brandAuraView];
+
+    _brandIconWrap = [[UIView alloc] init];
+    _brandIconWrap.backgroundColor = MDThemePanel2();
+    _brandIconWrap.layer.cornerRadius = 15.0f;
+    _brandIconWrap.layer.borderWidth = 1.0f;
+    _brandIconWrap.translatesAutoresizingMaskIntoConstraints = NO;
+    [_brandHeaderCard addSubview:_brandIconWrap];
+
+    UIImageView *iconImg = [[UIImageView alloc] initWithImage:(MDUIImageNamed(@"icon") ?: MDUISymbol(@"sparkles", 24.0f, UIFontWeightSemibold))];
+    iconImg.contentMode = UIViewContentModeScaleAspectFill;
+    iconImg.layer.cornerRadius = 14.0f;
+    iconImg.clipsToBounds = YES;
+    iconImg.tintColor = MDThemeAccent();
+    iconImg.translatesAutoresizingMaskIntoConstraints = NO;
+    [_brandIconWrap addSubview:iconImg];
+
+    UIImage *wm = MDUIImageNamed(@"md_wordmark");
+    UIView *titleEl = nil;
+    if (wm) {
+        UIImageView *wmImg = [[UIImageView alloc] initWithImage:wm];
+        wmImg.contentMode = UIViewContentModeScaleAspectFit;
+        wmImg.translatesAutoresizingMaskIntoConstraints = NO;
+        [_brandHeaderCard addSubview:wmImg];
+        titleEl = wmImg;
+        [NSLayoutConstraint activateConstraints:@[
+            [wmImg.widthAnchor constraintEqualToConstant:114.0f],
+            [wmImg.heightAnchor constraintEqualToConstant:23.0f],
+        ]];
+    } else {
+        UILabel *lbl = [[UILabel alloc] init];
+        lbl.text = MDBrandDisplayName();
+        lbl.font = MDThemeFont(18.0f, UIFontWeightBold);
+        lbl.textColor = MDThemeText();
+        lbl.translatesAutoresizingMaskIntoConstraints = NO;
+        [_brandHeaderCard addSubview:lbl];
+        titleEl = lbl;
+    }
+
+    NSDictionary *info = [NSBundle mainBundle].infoDictionary ?: @{};
+    NSString *ver = info[@"CFBundleShortVersionString"] ?: @"1.3.9";
+    UILabel *subLabel = [[UILabel alloc] init];
+    subLabel.text = [NSString stringWithFormat:@"%@ · v%@", MDBrandFooterLeft(), ver];
+    subLabel.font = MDThemeFont(12.5f, UIFontWeightMedium);
+    subLabel.textColor = MDThemeMuted();
+    subLabel.translatesAutoresizingMaskIntoConstraints = NO;
+    [_brandHeaderCard addSubview:subLabel];
+
+    UIView *badgePill = [[UIView alloc] init];
+    badgePill.backgroundColor = MDThemeAccentSoft(0.14f);
+    badgePill.layer.cornerRadius = 9.0f;
+    badgePill.translatesAutoresizingMaskIntoConstraints = NO;
+    [_brandHeaderCard addSubview:badgePill];
+
+    _themeBadgeLabel = [[UILabel alloc] init];
+    _themeBadgeLabel.font = MDThemeFont(10.5f, UIFontWeightBold);
+    _themeBadgeLabel.textColor = MDThemeAccent();
+    _themeBadgeLabel.translatesAutoresizingMaskIntoConstraints = NO;
+    [badgePill addSubview:_themeBadgeLabel];
+
+    [NSLayoutConstraint activateConstraints:@[
+        [_brandHeaderCard.topAnchor constraintEqualToAnchor:container.topAnchor constant:14.0f],
+        [_brandHeaderCard.leadingAnchor constraintEqualToAnchor:container.leadingAnchor constant:20.0f],
+        [_brandHeaderCard.trailingAnchor constraintEqualToAnchor:container.trailingAnchor constant:-20.0f],
+        [_brandHeaderCard.bottomAnchor constraintEqualToAnchor:container.bottomAnchor constant:-4.0f],
+
+        [_brandAuraView.leadingAnchor constraintEqualToAnchor:_brandHeaderCard.leadingAnchor],
+        [_brandAuraView.trailingAnchor constraintEqualToAnchor:_brandHeaderCard.trailingAnchor],
+        [_brandAuraView.bottomAnchor constraintEqualToAnchor:_brandHeaderCard.bottomAnchor],
+        [_brandAuraView.heightAnchor constraintEqualToConstant:68.0f],
+
+        [_brandIconWrap.leadingAnchor constraintEqualToAnchor:_brandHeaderCard.leadingAnchor constant:16.0f],
+        [_brandIconWrap.centerYAnchor constraintEqualToAnchor:_brandHeaderCard.centerYAnchor],
+        [_brandIconWrap.widthAnchor constraintEqualToConstant:58.0f],
+        [_brandIconWrap.heightAnchor constraintEqualToConstant:58.0f],
+
+        [iconImg.topAnchor constraintEqualToAnchor:_brandIconWrap.topAnchor constant:1.0f],
+        [iconImg.leadingAnchor constraintEqualToAnchor:_brandIconWrap.leadingAnchor constant:1.0f],
+        [iconImg.trailingAnchor constraintEqualToAnchor:_brandIconWrap.trailingAnchor constant:-1.0f],
+        [iconImg.bottomAnchor constraintEqualToAnchor:_brandIconWrap.bottomAnchor constant:-1.0f],
+
+        [titleEl.topAnchor constraintEqualToAnchor:_brandIconWrap.topAnchor constant:6.0f],
+        [titleEl.leadingAnchor constraintEqualToAnchor:_brandIconWrap.trailingAnchor constant:14.0f],
+
+        [subLabel.topAnchor constraintEqualToAnchor:titleEl.bottomAnchor constant:5.0f],
+        [subLabel.leadingAnchor constraintEqualToAnchor:titleEl.leadingAnchor],
+        [subLabel.trailingAnchor constraintLessThanOrEqualToAnchor:_brandHeaderCard.trailingAnchor constant:-14.0f],
+
+        [badgePill.trailingAnchor constraintEqualToAnchor:_brandHeaderCard.trailingAnchor constant:-14.0f],
+        [badgePill.centerYAnchor constraintEqualToAnchor:titleEl.centerYAnchor],
+        [badgePill.heightAnchor constraintEqualToConstant:20.0f],
+
+        [_themeBadgeLabel.leadingAnchor constraintEqualToAnchor:badgePill.leadingAnchor constant:8.0f],
+        [_themeBadgeLabel.trailingAnchor constraintEqualToAnchor:badgePill.trailingAnchor constant:-8.0f],
+        [_themeBadgeLabel.centerYAnchor constraintEqualToAnchor:badgePill.centerYAnchor],
+    ]];
+
+    [self syncHeaderVisuals];
+    return container;
+}
+
+- (void)syncHeaderVisuals {
+    BOOL isDark = NO;
+    if (@available(iOS 13.0, *)) {
+        isDark = (self.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark);
+    }
+    CGColorRef lineCG = [MDThemeLine() resolvedColorWithTraitCollection:self.traitCollection].CGColor;
+    _brandHeaderCard.layer.borderColor = lineCG;
+    _brandIconWrap.layer.borderColor = lineCG;
+    _brandAuraView.alpha = isDark ? 0.34f : 0.24f;
+    _themeBadgeLabel.text = isDark ? @"DARK" : @"LIGHT";
+}
+
+- (void)traitCollectionDidChange:(UITraitCollection *)previousTraitCollection {
+    [super traitCollectionDidChange:previousTraitCollection];
+    [self syncHeaderVisuals];
+}
+
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
     MDUIApplyNavigationBarStyle(self.navigationController.navigationBar);
+    [self syncHeaderVisuals];
     [_tableView reloadData];
 }
 
@@ -86,7 +225,7 @@ typedef NS_ENUM(NSInteger, SettingsSection) {
         case SectionLicense: return 1;
         case SectionTweaks:  return 3;
         case SectionSession: return MDBrandShowContact() ? 2 : 1;
-        case SectionAbout:   return 4;
+        case SectionAbout:   return 5;
         default: return 0;
     }
 }
@@ -133,14 +272,14 @@ typedef NS_ENUM(NSInteger, SettingsSection) {
                          tappable:YES];
             } else if (row == 1) {
                 BOOL espOn = ESPPrefsBool(MD_OBF_STR("EnableESP"), NO);
-                [cell applyIconNamed:@"slider.horizontal.3" color:MDThemeTeal()];
+                [cell applyIconNamed:@"slider.horizontal.3" color:MDThemeAccent()];
                 [cell applyTitle:@"ESP & Aim"
                          subtitle:nil
                             value:(espOn ? @"ON" : @"OFF")
                      showsChevron:YES
                          tappable:YES];
             } else {
-                [cell applyIconNamed:@"bolt.fill" color:MDThemeBlue()];
+                [cell applyIconNamed:@"bolt.fill" color:MDThemePurple()];
                 [cell applyTitle:@"Launch Options"
                          subtitle:nil
                             value:nil
@@ -169,6 +308,17 @@ typedef NS_ENUM(NSInteger, SettingsSection) {
         case SectionAbout: {
             NSDictionary *info = [NSBundle mainBundle].infoDictionary ?: @{};
             if (row == 0) {
+                BOOL isDark = NO;
+                if (@available(iOS 13.0, *)) {
+                    isDark = (self.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark);
+                }
+                [cell applyIconNamed:(isDark ? @"moon.stars.fill" : @"sun.max.fill") color:MDThemeAccent()];
+                [cell applyTitle:@"Appearance"
+                         subtitle:@"Follows iOS system setting"
+                            value:(isDark ? @"Dark" : @"Light")
+                     showsChevron:NO
+                         tappable:NO];
+            } else if (row == 1) {
                 NSString *ver = info[@"CFBundleShortVersionString"] ?: @"—";
                 NSString *bld = info[@"CFBundleVersion"] ?: @"—";
                 [cell applyIconNamed:@"number" color:MDThemeBlue()];
@@ -177,14 +327,14 @@ typedef NS_ENUM(NSInteger, SettingsSection) {
                             value:[NSString stringWithFormat:@"%@ (%@)", ver, bld]
                      showsChevron:NO
                          tappable:NO];
-            } else if (row == 1) {
+            } else if (row == 2) {
                 [cell applyIconNamed:@"shippingbox.fill" color:MDThemeMuted()];
                 [cell applyTitle:@"Bundle"
                          subtitle:nil
                             value:(info[@"CFBundleIdentifier"] ?: @"—")
                      showsChevron:NO
                          tappable:NO];
-            } else if (row == 2) {
+            } else if (row == 3) {
                 [cell applyIconNamed:@"checkmark.seal.fill" color:MDThemeGreen()];
                 [cell applyTitle:@"Supported"
                          subtitle:@"iPhone: iOS 17.0–18.7.1, 26.0–26.0.1, 27.0.1–27.2.1"

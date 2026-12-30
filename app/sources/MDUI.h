@@ -1,11 +1,8 @@
 #import <UIKit/UIKit.h>
 
-// Shared chrome for the app's three tabs: SF Symbol helpers, the inset-grouped
-// row cell used on the Game and Settings tabs, and the navigation bar skin.
-//
-// Icons are SF Symbols on purpose. The old menu chrome drew Font Awesome
-// codepoints, but the repo ships no .ttf at all, so every one of those glyphs
-// rendered as a tofu box.
+// Shared UIKit chrome: SF Symbols, bundle image helpers, adaptive Rose-Chrome
+// brand title view, adaptive fluid aura view, chrome gradient CTA button, and
+// refined inset-grouped icon row cells.
 
 #ifdef __cplusplus
 extern "C" {
@@ -13,29 +10,32 @@ extern "C" {
 
 NS_ASSUME_NONNULL_BEGIN
 
-// Template SF Symbol. Null on iOS < 13 or for an unknown name, which is why
-// every call site falls back rather than asserting.
 UIImage *_Nullable MDUISymbol(NSString *symbolName, CGFloat pointSize, UIFontWeight weight);
-
-// Bundle image, falling back to a path lookup because the bundled game icons
-// are .webp and UIImage's imageNamed: does not always decode those. Null when
-// the name resolves to neither.
 UIImage *_Nullable MDUIImageNamed(NSString *baseName);
-
 UIFont *MDUIMonoFont(CGFloat size, UIFontWeight weight);
 
-// Standard navigation bar: opaque card background, hairline bottom, centred
-// title, no large title.
+// Standard adaptive frosted navigation bar matching Rose-Chrome & Alabaster/Obsidian.
 void MDUIApplyNavigationBarStyle(UINavigationBar *navBar);
 
-// Tile + title + optional subtitle + optional value + optional chevron.
-//
-// The cell lays itself out with Auto Layout and sizes to its content. An
-// earlier version positioned subviews in layoutSubviews and asked the
-// delegate for a height computed against a hardcoded 280pt width, which
-// clipped long subtitles and overlapped rows at any other width. Callers
-// should now leave rowHeight on UITableViewAutomaticDimension and not
-// implement heightForRowAtIndexPath:.
+// Navigation bar title view displaying the metallic rose-chrome wordmark.
+UIView *MDUIBrandTitleView(void);
+
+// Adaptive fluid rose-obsidian wave artwork (swaps md_aura_light / md_aura_dark live).
+@interface MDAdaptiveAuraView : UIImageView
+@end
+
+// Metallic Rose-Chrome gradient CTA button with subtle specular top border & spring press.
+typedef NS_ENUM(NSInteger, MDChromeButtonTone) {
+    MDChromeButtonToneAccent = 0,
+    MDChromeButtonToneDanger,
+    MDChromeButtonToneNeutral,
+};
+
+@interface MDChromeButton : UIButton
+@property (nonatomic, assign) MDChromeButtonTone chromeTone;
+- (void)applyTone:(MDChromeButtonTone)tone;
+@end
+
 @interface MDIconRowCell : UITableViewCell
 
 @property (nonatomic, strong) UIView *iconTile;
@@ -45,8 +45,6 @@ void MDUIApplyNavigationBarStyle(UINavigationBar *navBar);
 @property (nonatomic, strong) UILabel *valueLabel;
 @property (nonatomic, strong) UIImageView *chevronView;
 
-// Shows a rounded square of `color` with a white SF Symbol in it. Passing a
-// nil name leaves the tile as a plain colour block.
 - (void)applyIconNamed:(nullable NSString *)symbolName color:(nullable UIColor *)color;
 
 - (void)applyTitle:(NSString *)title

@@ -312,7 +312,7 @@
     } forState:UIControlStateNormal];
     [_segment setTitleTextAttributes:@{
         NSFontAttributeName: MDThemeFont(13.0f, UIFontWeightSemibold),
-        NSForegroundColorAttributeName: MDThemeText()
+        NSForegroundColorAttributeName: MDThemeAccent()
     } forState:UIControlStateSelected];
 }
 

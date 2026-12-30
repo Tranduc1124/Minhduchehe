@@ -32,23 +32,25 @@
 - (void)setValueText:(NSString *)value color:(nullable UIColor *)color;
 @end
 
-@implementation MDQuickRowButton
+@implementation MDQuickRowButton {
+    UIColor *_accentColor;
+}
 
 - (instancetype)initWithIcon:(NSString *)symbol color:(UIColor *)color title:(NSString *)title {
     self = [super initWithFrame:CGRectZero];
     if (!self) return nil;
 
     self.backgroundColor = [UIColor clearColor];
+    _accentColor = color ?: MDThemeAccent();
 
     _iconTile = [[UIView alloc] init];
-    _iconTile.backgroundColor = color ?: MDThemePanel2();
-    _iconTile.layer.cornerRadius = 8.0f;
+    _iconTile.layer.cornerRadius = 10.0f;
+    _iconTile.layer.borderWidth = 1.0f;
     _iconTile.userInteractionEnabled = NO;
     _iconTile.translatesAutoresizingMaskIntoConstraints = NO;
     [self addSubview:_iconTile];
 
-    _iconView = [[UIImageView alloc] initWithImage:MDUISymbol(symbol, 14.5f, UIFontWeightSemibold)];
-    _iconView.tintColor = [UIColor whiteColor];
+    _iconView = [[UIImageView alloc] initWithImage:MDUISymbol(symbol, 15.0f, UIFontWeightSemibold)];
     _iconView.contentMode = UIViewContentModeScaleAspectFit;
     _iconView.userInteractionEnabled = NO;
     _iconView.translatesAutoresizingMaskIntoConstraints = NO;
@@ -78,17 +80,17 @@
     [self addSubview:_chevronView];
 
     [NSLayoutConstraint activateConstraints:@[
-        [self.heightAnchor constraintGreaterThanOrEqualToConstant:54.0f],
+        [self.heightAnchor constraintGreaterThanOrEqualToConstant:58.0f],
 
         [_iconTile.leadingAnchor constraintEqualToAnchor:self.leadingAnchor constant:16.0f],
         [_iconTile.centerYAnchor constraintEqualToAnchor:self.centerYAnchor],
-        [_iconTile.widthAnchor constraintEqualToConstant:30.0f],
-        [_iconTile.heightAnchor constraintEqualToConstant:30.0f],
+        [_iconTile.widthAnchor constraintEqualToConstant:34.0f],
+        [_iconTile.heightAnchor constraintEqualToConstant:34.0f],
 
         [_iconView.centerXAnchor constraintEqualToAnchor:_iconTile.centerXAnchor],
         [_iconView.centerYAnchor constraintEqualToAnchor:_iconTile.centerYAnchor],
-        [_iconView.widthAnchor constraintEqualToConstant:15.5f],
-        [_iconView.heightAnchor constraintEqualToConstant:15.5f],
+        [_iconView.widthAnchor constraintEqualToConstant:16.5f],
+        [_iconView.heightAnchor constraintEqualToConstant:16.5f],
 
         [_titleLabel.leadingAnchor constraintEqualToAnchor:_iconTile.trailingAnchor constant:12.0f],
         [_titleLabel.centerYAnchor constraintEqualToAnchor:self.centerYAnchor],
@@ -102,7 +104,20 @@
         [_titleLabel.trailingAnchor constraintLessThanOrEqualToAnchor:_valueLabel.leadingAnchor constant:-8.0f],
     ]];
 
+    [self syncTileVisuals];
     return self;
+}
+
+- (void)syncTileVisuals {
+    UIColor *resolved = [_accentColor resolvedColorWithTraitCollection:self.traitCollection];
+    _iconTile.backgroundColor = [resolved colorWithAlphaComponent:0.14f];
+    _iconTile.layer.borderColor = [resolved colorWithAlphaComponent:0.24f].CGColor;
+    _iconView.tintColor = resolved;
+}
+
+- (void)traitCollectionDidChange:(UITraitCollection *)previousTraitCollection {
+    [super traitCollectionDidChange:previousTraitCollection];
+    [self syncTileVisuals];
 }
 
 - (void)setValueText:(NSString *)value color:(UIColor *)color {
@@ -119,23 +134,32 @@
 
 @interface GameViewController ()
 @property (nonatomic, strong) UIScrollView *scrollView;
+@property (nonatomic, strong) UIView *heroCard;
+@property (nonatomic, strong) UIView *heroClipContainer;
+@property (nonatomic, strong) MDAdaptiveAuraView *heroAuraView;
 @property (nonatomic, strong) UIView *statusPill;
 @property (nonatomic, strong) UIView *statusDot;
 @property (nonatomic, strong) UILabel *statusPillLabel;
 @property (nonatomic, strong) UILabel *metaBadgeLabel;
-@property (nonatomic, strong) UIView *heroIconWrap;
-@property (nonatomic, strong) UIImageView *heroIconView;
+@property (nonatomic, strong) UIView *brandIconWrap;
+@property (nonatomic, strong) UIImageView *brandIconImg;
+@property (nonatomic, strong) UIView *stateBadge;
+@property (nonatomic, strong) UIImageView *stateBadgeIcon;
 @property (nonatomic, strong) UILabel *heroTitleLabel;
 @property (nonatomic, strong) UILabel *heroSubtitleLabel;
+@property (nonatomic, strong) UIView *targetTile;
+@property (nonatomic, strong) UIView *licenseTile;
 @property (nonatomic, strong) UILabel *targetValueLabel;
 @property (nonatomic, strong) UILabel *licenseValueLabel;
-@property (nonatomic, strong) UIButton *primaryBtn;
+@property (nonatomic, strong) MDChromeButton *primaryBtn;
 @property (nonatomic, strong) UIActivityIndicatorView *primarySpinner;
 
+@property (nonatomic, strong) UIView *cfgCard;
 @property (nonatomic, strong) MDQuickRowButton *targetRow;
 @property (nonatomic, strong) MDQuickRowButton *espAimRow;
 @property (nonatomic, strong) MDQuickRowButton *launchRow;
 
+@property (nonatomic, strong) UIColor *currentStateColor;
 @property (nonatomic, strong) NSTimer *pollTimer;
 @property (nonatomic, assign) NSInteger hudRequestSerial;
 @property (nonatomic, assign) CFTimeInterval pendingHUDEnableUntil;
@@ -146,13 +170,15 @@
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.navigationItem.title = MDBrandDisplayName();
+    self.navigationItem.titleView = MDUIBrandTitleView();
     self.view.backgroundColor = MDThemeBg();
     MDUIApplyNavigationBarStyle(self.navigationController.navigationBar);
 
     _hudRequestSerial = 0;
     _pendingHUDEnableUntil = 0;
+    _currentStateColor = MDThemeMuted();
 
-    UIBarButtonItem *logBtn = [[UIBarButtonItem alloc] initWithImage:MDUISymbol(@"terminal", 17.0f, UIFontWeightMedium)
+    UIBarButtonItem *logBtn = [[UIBarButtonItem alloc] initWithImage:MDUISymbol(@"terminal", 17.0f, UIFontWeightSemibold)
                                                                style:UIBarButtonItemStylePlain
                                                               target:self
                                                               action:@selector(openLogSheet)];
@@ -183,6 +209,11 @@
     [super viewWillDisappear:animated];
     [_pollTimer invalidate];
     _pollTimer = nil;
+}
+
+- (void)traitCollectionDidChange:(UITraitCollection *)previousTraitCollection {
+    [super traitCollectionDidChange:previousTraitCollection];
+    [self syncDynamicLayers];
 }
 
 - (void)appBecameActive {
@@ -217,23 +248,34 @@
         [content.widthAnchor constraintEqualToAnchor:_scrollView.frameLayoutGuide.widthAnchor],
     ]];
 
-    // 1. Hero Session Card
-    UIView *heroCard = [[UIView alloc] init];
-    heroCard.backgroundColor = MDThemePanel();
-    heroCard.layer.cornerRadius = 18.0f;
-    heroCard.layer.borderWidth = 1.0f;
-    heroCard.layer.borderColor = MDThemeLine().CGColor;
-    heroCard.layer.shadowColor = [UIColor blackColor].CGColor;
-    heroCard.layer.shadowOpacity = 0.04f;
-    heroCard.layer.shadowRadius = 10.0f;
-    heroCard.layer.shadowOffset = CGSizeMake(0.0f, 4.0f);
-    heroCard.translatesAutoresizingMaskIntoConstraints = NO;
-    [content addSubview:heroCard];
+    // 1. Hero Session Card (outer shadow shell + clipped glass inner card with fluid rose-obsidian aura)
+    _heroCard = [[UIView alloc] init];
+    _heroCard.backgroundColor = MDThemePanel();
+    _heroCard.layer.cornerRadius = 22.0f;
+    _heroCard.layer.borderWidth = 1.0f;
+    _heroCard.layer.shadowRadius = 18.0f;
+    _heroCard.layer.shadowOffset = CGSizeMake(0.0f, 8.0f);
+    _heroCard.translatesAutoresizingMaskIntoConstraints = NO;
+    [content addSubview:_heroCard];
+
+    _heroClipContainer = [[UIView alloc] init];
+    _heroClipContainer.backgroundColor = [UIColor clearColor];
+    _heroClipContainer.layer.cornerRadius = 22.0f;
+    _heroClipContainer.clipsToBounds = YES;
+    _heroClipContainer.userInteractionEnabled = NO;
+    _heroClipContainer.translatesAutoresizingMaskIntoConstraints = NO;
+    [_heroCard addSubview:_heroClipContainer];
+
+    _heroAuraView = [[MDAdaptiveAuraView alloc] initWithFrame:CGRectZero];
+    _heroAuraView.alpha = 0.24f;
+    _heroAuraView.translatesAutoresizingMaskIntoConstraints = NO;
+    [_heroClipContainer addSubview:_heroAuraView];
 
     _statusPill = [[UIView alloc] init];
-    _statusPill.layer.cornerRadius = 11.0f;
+    _statusPill.layer.cornerRadius = 12.0f;
+    _statusPill.layer.borderWidth = 1.0f;
     _statusPill.translatesAutoresizingMaskIntoConstraints = NO;
-    [heroCard addSubview:_statusPill];
+    [_heroCard addSubview:_statusPill];
 
     _statusDot = [[UIView alloc] init];
     _statusDot.layer.cornerRadius = 3.5f;
@@ -241,95 +283,115 @@
     [_statusPill addSubview:_statusDot];
 
     _statusPillLabel = [[UILabel alloc] init];
-    _statusPillLabel.font = MDThemeFont(11.5f, UIFontWeightBold);
+    _statusPillLabel.font = MDThemeFont(11.0f, UIFontWeightBold);
     _statusPillLabel.translatesAutoresizingMaskIntoConstraints = NO;
     [_statusPill addSubview:_statusPillLabel];
 
     _metaBadgeLabel = [[UILabel alloc] init];
-    _metaBadgeLabel.font = MDUIMonoFont(11.5f, UIFontWeightMedium);
+    _metaBadgeLabel.font = MDUIMonoFont(11.0f, UIFontWeightMedium);
     _metaBadgeLabel.textColor = MDThemeMuted();
     _metaBadgeLabel.textAlignment = NSTextAlignmentRight;
     _metaBadgeLabel.translatesAutoresizingMaskIntoConstraints = NO;
-    [heroCard addSubview:_metaBadgeLabel];
+    [_heroCard addSubview:_metaBadgeLabel];
 
-    _heroIconWrap = [[UIView alloc] init];
-    _heroIconWrap.layer.cornerRadius = 13.0f;
-    _heroIconWrap.translatesAutoresizingMaskIntoConstraints = NO;
-    [heroCard addSubview:_heroIconWrap];
+    // App Logo Squircle + Corner State Badge
+    _brandIconWrap = [[UIView alloc] init];
+    _brandIconWrap.backgroundColor = MDThemePanel2();
+    _brandIconWrap.layer.cornerRadius = 15.0f;
+    _brandIconWrap.layer.borderWidth = 1.0f;
+    _brandIconWrap.translatesAutoresizingMaskIntoConstraints = NO;
+    [_heroCard addSubview:_brandIconWrap];
 
-    _heroIconView = [[UIImageView alloc] init];
-    _heroIconView.contentMode = UIViewContentModeScaleAspectFit;
-    _heroIconView.translatesAutoresizingMaskIntoConstraints = NO;
-    [_heroIconWrap addSubview:_heroIconView];
+    _brandIconImg = [[UIImageView alloc] initWithImage:(MDUIImageNamed(@"icon") ?: MDUISymbol(@"sparkles", 24.0f, UIFontWeightSemibold))];
+    _brandIconImg.contentMode = UIViewContentModeScaleAspectFill;
+    _brandIconImg.layer.cornerRadius = 14.0f;
+    _brandIconImg.clipsToBounds = YES;
+    _brandIconImg.tintColor = MDThemeAccent();
+    _brandIconImg.translatesAutoresizingMaskIntoConstraints = NO;
+    [_brandIconWrap addSubview:_brandIconImg];
+
+    _stateBadge = [[UIView alloc] init];
+    _stateBadge.layer.cornerRadius = 10.0f;
+    _stateBadge.layer.borderWidth = 2.0f;
+    _stateBadge.translatesAutoresizingMaskIntoConstraints = NO;
+    [_heroCard addSubview:_stateBadge];
+
+    _stateBadgeIcon = [[UIImageView alloc] init];
+    _stateBadgeIcon.contentMode = UIViewContentModeScaleAspectFit;
+    _stateBadgeIcon.tintColor = [UIColor whiteColor];
+    _stateBadgeIcon.translatesAutoresizingMaskIntoConstraints = NO;
+    [_stateBadge addSubview:_stateBadgeIcon];
 
     _heroTitleLabel = [[UILabel alloc] init];
-    _heroTitleLabel.font = MDThemeFont(20.0f, UIFontWeightBold);
+    _heroTitleLabel.font = MDThemeFont(21.0f, UIFontWeightBold);
     _heroTitleLabel.textColor = MDThemeText();
     _heroTitleLabel.translatesAutoresizingMaskIntoConstraints = NO;
-    [heroCard addSubview:_heroTitleLabel];
+    [_heroCard addSubview:_heroTitleLabel];
 
     _heroSubtitleLabel = [[UILabel alloc] init];
     _heroSubtitleLabel.font = MDThemeFont(13.0f, UIFontWeightRegular);
     _heroSubtitleLabel.textColor = MDThemeMuted();
     _heroSubtitleLabel.numberOfLines = 2;
     _heroSubtitleLabel.translatesAutoresizingMaskIntoConstraints = NO;
-    [heroCard addSubview:_heroSubtitleLabel];
+    [_heroCard addSubview:_heroSubtitleLabel];
 
-    UIView *heroDivider = [[UIView alloc] init];
-    heroDivider.backgroundColor = MDThemeLine();
-    heroDivider.translatesAutoresizingMaskIntoConstraints = NO;
-    [heroCard addSubview:heroDivider];
-
-    UIView *metaStrip = [[UIView alloc] init];
-    metaStrip.backgroundColor = MDThemeBg();
-    metaStrip.layer.cornerRadius = 11.0f;
-    metaStrip.translatesAutoresizingMaskIntoConstraints = NO;
-    [heroCard addSubview:metaStrip];
+    // Bento Metric Tiles: TARGET | LICENSE
+    _targetTile = [[UIView alloc] init];
+    _targetTile.backgroundColor = [MDThemePanel2() colorWithAlphaComponent:0.82f];
+    _targetTile.layer.cornerRadius = 13.0f;
+    _targetTile.layer.borderWidth = 1.0f;
+    _targetTile.translatesAutoresizingMaskIntoConstraints = NO;
+    [_heroCard addSubview:_targetTile];
 
     UILabel *targetHdr = [[UILabel alloc] init];
     targetHdr.text = @"TARGET";
     targetHdr.font = MDThemeFont(10.0f, UIFontWeightBold);
     targetHdr.textColor = MDThemeMuted();
     targetHdr.translatesAutoresizingMaskIntoConstraints = NO;
-    [metaStrip addSubview:targetHdr];
+    [_targetTile addSubview:targetHdr];
 
     _targetValueLabel = [[UILabel alloc] init];
     _targetValueLabel.font = MDThemeFont(13.5f, UIFontWeightSemibold);
     _targetValueLabel.textColor = MDThemeText();
+    _targetValueLabel.adjustsFontSizeToFitWidth = YES;
+    _targetValueLabel.minimumScaleFactor = 0.8f;
     _targetValueLabel.translatesAutoresizingMaskIntoConstraints = NO;
-    [metaStrip addSubview:_targetValueLabel];
+    [_targetTile addSubview:_targetValueLabel];
 
-    UIView *stripDivider = [[UIView alloc] init];
-    stripDivider.backgroundColor = MDThemeLine();
-    stripDivider.translatesAutoresizingMaskIntoConstraints = NO;
-    [metaStrip addSubview:stripDivider];
+    _licenseTile = [[UIView alloc] init];
+    _licenseTile.backgroundColor = [MDThemePanel2() colorWithAlphaComponent:0.82f];
+    _licenseTile.layer.cornerRadius = 13.0f;
+    _licenseTile.layer.borderWidth = 1.0f;
+    _licenseTile.translatesAutoresizingMaskIntoConstraints = NO;
+    [_heroCard addSubview:_licenseTile];
 
     UILabel *licHdr = [[UILabel alloc] init];
     licHdr.text = @"LICENSE";
     licHdr.font = MDThemeFont(10.0f, UIFontWeightBold);
     licHdr.textColor = MDThemeMuted();
     licHdr.translatesAutoresizingMaskIntoConstraints = NO;
-    [metaStrip addSubview:licHdr];
+    [_licenseTile addSubview:licHdr];
 
     _licenseValueLabel = [[UILabel alloc] init];
     _licenseValueLabel.font = MDThemeFont(13.5f, UIFontWeightSemibold);
-    _licenseValueLabel.textColor = MDThemeText();
+    _licenseValueLabel.textColor = MDThemeAccent();
+    _licenseValueLabel.adjustsFontSizeToFitWidth = YES;
+    _licenseValueLabel.minimumScaleFactor = 0.8f;
     _licenseValueLabel.translatesAutoresizingMaskIntoConstraints = NO;
-    [metaStrip addSubview:_licenseValueLabel];
+    [_licenseTile addSubview:_licenseValueLabel];
 
-    _primaryBtn = [UIButton buttonWithType:UIButtonTypeSystem];
-    _primaryBtn.titleLabel.font = MDThemeFont(16.0f, UIFontWeightBold);
-    _primaryBtn.layer.cornerRadius = 13.0f;
+    // Primary Rose-Chrome Gradient Action Button
+    _primaryBtn = [[MDChromeButton alloc] initWithFrame:CGRectZero];
     [_primaryBtn addTarget:self action:@selector(actionTapped) forControlEvents:UIControlEventTouchUpInside];
     _primaryBtn.translatesAutoresizingMaskIntoConstraints = NO;
-    [heroCard addSubview:_primaryBtn];
+    [_heroCard addSubview:_primaryBtn];
 
     _primarySpinner = [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleMedium];
     _primarySpinner.hidesWhenStopped = YES;
     _primarySpinner.translatesAutoresizingMaskIntoConstraints = NO;
     [_primaryBtn addSubview:_primarySpinner];
 
-    // 2. Quick Config Card
+    // 2. Quick Setup Card
     UILabel *cfgHeader = [[UILabel alloc] init];
     cfgHeader.text = @"QUICK SETUP";
     cfgHeader.font = MDThemeFont(11.5f, UIFontWeightBold);
@@ -337,149 +399,192 @@
     cfgHeader.translatesAutoresizingMaskIntoConstraints = NO;
     [content addSubview:cfgHeader];
 
-    UIView *cfgCard = [[UIView alloc] init];
-    cfgCard.backgroundColor = MDThemePanel();
-    cfgCard.layer.cornerRadius = 16.0f;
-    cfgCard.layer.borderWidth = 1.0f;
-    cfgCard.layer.borderColor = MDThemeLine().CGColor;
-    cfgCard.clipsToBounds = YES;
-    cfgCard.translatesAutoresizingMaskIntoConstraints = NO;
-    [content addSubview:cfgCard];
+    _cfgCard = [[UIView alloc] init];
+    _cfgCard.backgroundColor = MDThemePanel();
+    _cfgCard.layer.cornerRadius = 18.0f;
+    _cfgCard.layer.borderWidth = 1.0f;
+    _cfgCard.clipsToBounds = YES;
+    _cfgCard.translatesAutoresizingMaskIntoConstraints = NO;
+    [content addSubview:_cfgCard];
 
     _targetRow = [[MDQuickRowButton alloc] initWithIcon:@"flame.fill" color:MDThemeOrange() title:@"Target Game"];
     [_targetRow addTarget:self action:@selector(openTargetPicker) forControlEvents:UIControlEventTouchUpInside];
     _targetRow.translatesAutoresizingMaskIntoConstraints = NO;
-    [cfgCard addSubview:_targetRow];
+    [_cfgCard addSubview:_targetRow];
 
     UIView *sep1 = [[UIView alloc] init];
     sep1.backgroundColor = MDThemeLine();
     sep1.translatesAutoresizingMaskIntoConstraints = NO;
-    [cfgCard addSubview:sep1];
+    [_cfgCard addSubview:sep1];
 
     _espAimRow = [[MDQuickRowButton alloc] initWithIcon:@"slider.horizontal.3" color:MDThemeAccent() title:@"ESP & Aim"];
     [_espAimRow addTarget:self action:@selector(openESPAim) forControlEvents:UIControlEventTouchUpInside];
     _espAimRow.translatesAutoresizingMaskIntoConstraints = NO;
-    [cfgCard addSubview:_espAimRow];
+    [_cfgCard addSubview:_espAimRow];
 
     UIView *sep2 = [[UIView alloc] init];
     sep2.backgroundColor = MDThemeLine();
     sep2.translatesAutoresizingMaskIntoConstraints = NO;
-    [cfgCard addSubview:sep2];
+    [_cfgCard addSubview:sep2];
 
-    _launchRow = [[MDQuickRowButton alloc] initWithIcon:@"bolt.fill" color:MDThemeBlue() title:@"Launch Options"];
+    _launchRow = [[MDQuickRowButton alloc] initWithIcon:@"bolt.fill" color:MDThemePurple() title:@"Launch Options"];
     [_launchRow addTarget:self action:@selector(openLaunchOptions) forControlEvents:UIControlEventTouchUpInside];
     _launchRow.translatesAutoresizingMaskIntoConstraints = NO;
-    [cfgCard addSubview:_launchRow];
+    [_cfgCard addSubview:_launchRow];
 
     [NSLayoutConstraint activateConstraints:@[
-        [heroCard.topAnchor constraintEqualToAnchor:content.topAnchor constant:16.0f],
-        [heroCard.leadingAnchor constraintEqualToAnchor:content.leadingAnchor constant:16.0f],
-        [heroCard.trailingAnchor constraintEqualToAnchor:content.trailingAnchor constant:-16.0f],
+        [_heroCard.topAnchor constraintEqualToAnchor:content.topAnchor constant:16.0f],
+        [_heroCard.leadingAnchor constraintEqualToAnchor:content.leadingAnchor constant:16.0f],
+        [_heroCard.trailingAnchor constraintEqualToAnchor:content.trailingAnchor constant:-16.0f],
 
-        [_statusPill.topAnchor constraintEqualToAnchor:heroCard.topAnchor constant:16.0f],
-        [_statusPill.leadingAnchor constraintEqualToAnchor:heroCard.leadingAnchor constant:16.0f],
-        [_statusPill.heightAnchor constraintEqualToConstant:22.0f],
+        [_heroClipContainer.topAnchor constraintEqualToAnchor:_heroCard.topAnchor],
+        [_heroClipContainer.leadingAnchor constraintEqualToAnchor:_heroCard.leadingAnchor],
+        [_heroClipContainer.trailingAnchor constraintEqualToAnchor:_heroCard.trailingAnchor],
+        [_heroClipContainer.bottomAnchor constraintEqualToAnchor:_heroCard.bottomAnchor],
 
-        [_statusDot.leadingAnchor constraintEqualToAnchor:_statusPill.leadingAnchor constant:8.0f],
+        [_heroAuraView.leadingAnchor constraintEqualToAnchor:_heroClipContainer.leadingAnchor],
+        [_heroAuraView.trailingAnchor constraintEqualToAnchor:_heroClipContainer.trailingAnchor],
+        [_heroAuraView.bottomAnchor constraintEqualToAnchor:_heroClipContainer.bottomAnchor],
+        [_heroAuraView.heightAnchor constraintEqualToConstant:155.0f],
+
+        [_statusPill.topAnchor constraintEqualToAnchor:_heroCard.topAnchor constant:16.0f],
+        [_statusPill.leadingAnchor constraintEqualToAnchor:_heroCard.leadingAnchor constant:16.0f],
+        [_statusPill.heightAnchor constraintEqualToConstant:24.0f],
+
+        [_statusDot.leadingAnchor constraintEqualToAnchor:_statusPill.leadingAnchor constant:9.0f],
         [_statusDot.centerYAnchor constraintEqualToAnchor:_statusPill.centerYAnchor],
         [_statusDot.widthAnchor constraintEqualToConstant:7.0f],
         [_statusDot.heightAnchor constraintEqualToConstant:7.0f],
 
         [_statusPillLabel.leadingAnchor constraintEqualToAnchor:_statusDot.trailingAnchor constant:6.0f],
-        [_statusPillLabel.trailingAnchor constraintEqualToAnchor:_statusPill.trailingAnchor constant:-9.0f],
+        [_statusPillLabel.trailingAnchor constraintEqualToAnchor:_statusPill.trailingAnchor constant:-10.0f],
         [_statusPillLabel.centerYAnchor constraintEqualToAnchor:_statusPill.centerYAnchor],
 
-        [_metaBadgeLabel.trailingAnchor constraintEqualToAnchor:heroCard.trailingAnchor constant:-16.0f],
+        [_metaBadgeLabel.trailingAnchor constraintEqualToAnchor:_heroCard.trailingAnchor constant:-16.0f],
         [_metaBadgeLabel.centerYAnchor constraintEqualToAnchor:_statusPill.centerYAnchor],
 
-        [_heroIconWrap.topAnchor constraintEqualToAnchor:_statusPill.bottomAnchor constant:16.0f],
-        [_heroIconWrap.leadingAnchor constraintEqualToAnchor:heroCard.leadingAnchor constant:16.0f],
-        [_heroIconWrap.widthAnchor constraintEqualToConstant:46.0f],
-        [_heroIconWrap.heightAnchor constraintEqualToConstant:46.0f],
+        [_brandIconWrap.topAnchor constraintEqualToAnchor:_statusPill.bottomAnchor constant:16.0f],
+        [_brandIconWrap.leadingAnchor constraintEqualToAnchor:_heroCard.leadingAnchor constant:16.0f],
+        [_brandIconWrap.widthAnchor constraintEqualToConstant:54.0f],
+        [_brandIconWrap.heightAnchor constraintEqualToConstant:54.0f],
 
-        [_heroIconView.centerXAnchor constraintEqualToAnchor:_heroIconWrap.centerXAnchor],
-        [_heroIconView.centerYAnchor constraintEqualToAnchor:_heroIconWrap.centerYAnchor],
-        [_heroIconView.widthAnchor constraintEqualToConstant:22.0f],
-        [_heroIconView.heightAnchor constraintEqualToConstant:22.0f],
+        [_brandIconImg.topAnchor constraintEqualToAnchor:_brandIconWrap.topAnchor constant:1.0f],
+        [_brandIconImg.leadingAnchor constraintEqualToAnchor:_brandIconWrap.leadingAnchor constant:1.0f],
+        [_brandIconImg.trailingAnchor constraintEqualToAnchor:_brandIconWrap.trailingAnchor constant:-1.0f],
+        [_brandIconImg.bottomAnchor constraintEqualToAnchor:_brandIconWrap.bottomAnchor constant:-1.0f],
 
-        [_heroTitleLabel.topAnchor constraintEqualToAnchor:_heroIconWrap.topAnchor constant:1.0f],
-        [_heroTitleLabel.leadingAnchor constraintEqualToAnchor:_heroIconWrap.trailingAnchor constant:12.0f],
-        [_heroTitleLabel.trailingAnchor constraintEqualToAnchor:heroCard.trailingAnchor constant:-16.0f],
+        [_stateBadge.trailingAnchor constraintEqualToAnchor:_brandIconWrap.trailingAnchor constant:4.0f],
+        [_stateBadge.bottomAnchor constraintEqualToAnchor:_brandIconWrap.bottomAnchor constant:4.0f],
+        [_stateBadge.widthAnchor constraintEqualToConstant:20.0f],
+        [_stateBadge.heightAnchor constraintEqualToConstant:20.0f],
 
-        [_heroSubtitleLabel.topAnchor constraintEqualToAnchor:_heroTitleLabel.bottomAnchor constant:2.0f],
+        [_stateBadgeIcon.centerXAnchor constraintEqualToAnchor:_stateBadge.centerXAnchor],
+        [_stateBadgeIcon.centerYAnchor constraintEqualToAnchor:_stateBadge.centerYAnchor],
+        [_stateBadgeIcon.widthAnchor constraintEqualToConstant:10.5f],
+        [_stateBadgeIcon.heightAnchor constraintEqualToConstant:10.5f],
+
+        [_heroTitleLabel.topAnchor constraintEqualToAnchor:_brandIconWrap.topAnchor constant:2.0f],
+        [_heroTitleLabel.leadingAnchor constraintEqualToAnchor:_brandIconWrap.trailingAnchor constant:14.0f],
+        [_heroTitleLabel.trailingAnchor constraintEqualToAnchor:_heroCard.trailingAnchor constant:-16.0f],
+
+        [_heroSubtitleLabel.topAnchor constraintEqualToAnchor:_heroTitleLabel.bottomAnchor constant:3.0f],
         [_heroSubtitleLabel.leadingAnchor constraintEqualToAnchor:_heroTitleLabel.leadingAnchor],
-        [_heroSubtitleLabel.trailingAnchor constraintEqualToAnchor:heroCard.trailingAnchor constant:-16.0f],
+        [_heroSubtitleLabel.trailingAnchor constraintEqualToAnchor:_heroCard.trailingAnchor constant:-16.0f],
 
-        [heroDivider.topAnchor constraintGreaterThanOrEqualToAnchor:_heroIconWrap.bottomAnchor constant:16.0f],
-        [heroDivider.topAnchor constraintGreaterThanOrEqualToAnchor:_heroSubtitleLabel.bottomAnchor constant:14.0f],
-        [heroDivider.leadingAnchor constraintEqualToAnchor:heroCard.leadingAnchor constant:16.0f],
-        [heroDivider.trailingAnchor constraintEqualToAnchor:heroCard.trailingAnchor constant:-16.0f],
-        [heroDivider.heightAnchor constraintEqualToConstant:1.0f],
+        [_targetTile.topAnchor constraintGreaterThanOrEqualToAnchor:_brandIconWrap.bottomAnchor constant:18.0f],
+        [_targetTile.topAnchor constraintGreaterThanOrEqualToAnchor:_heroSubtitleLabel.bottomAnchor constant:16.0f],
+        [_targetTile.leadingAnchor constraintEqualToAnchor:_heroCard.leadingAnchor constant:16.0f],
 
-        [metaStrip.topAnchor constraintEqualToAnchor:heroDivider.bottomAnchor constant:14.0f],
-        [metaStrip.leadingAnchor constraintEqualToAnchor:heroCard.leadingAnchor constant:16.0f],
-        [metaStrip.trailingAnchor constraintEqualToAnchor:heroCard.trailingAnchor constant:-16.0f],
+        [_licenseTile.topAnchor constraintEqualToAnchor:_targetTile.topAnchor],
+        [_licenseTile.leadingAnchor constraintEqualToAnchor:_targetTile.trailingAnchor constant:10.0f],
+        [_licenseTile.trailingAnchor constraintEqualToAnchor:_heroCard.trailingAnchor constant:-16.0f],
+        [_licenseTile.widthAnchor constraintEqualToAnchor:_targetTile.widthAnchor],
+        [_licenseTile.bottomAnchor constraintEqualToAnchor:_targetTile.bottomAnchor],
 
-        [stripDivider.centerXAnchor constraintEqualToAnchor:metaStrip.centerXAnchor],
-        [stripDivider.topAnchor constraintEqualToAnchor:metaStrip.topAnchor constant:10.0f],
-        [stripDivider.bottomAnchor constraintEqualToAnchor:metaStrip.bottomAnchor constant:-10.0f],
-        [stripDivider.widthAnchor constraintEqualToConstant:1.0f],
+        [targetHdr.topAnchor constraintEqualToAnchor:_targetTile.topAnchor constant:10.0f],
+        [targetHdr.leadingAnchor constraintEqualToAnchor:_targetTile.leadingAnchor constant:12.0f],
+        [targetHdr.trailingAnchor constraintEqualToAnchor:_targetTile.trailingAnchor constant:-10.0f],
 
-        [targetHdr.topAnchor constraintEqualToAnchor:metaStrip.topAnchor constant:10.0f],
-        [targetHdr.leadingAnchor constraintEqualToAnchor:metaStrip.leadingAnchor constant:12.0f],
-
-        [_targetValueLabel.topAnchor constraintEqualToAnchor:targetHdr.bottomAnchor constant:2.0f],
+        [_targetValueLabel.topAnchor constraintEqualToAnchor:targetHdr.bottomAnchor constant:3.0f],
         [_targetValueLabel.leadingAnchor constraintEqualToAnchor:targetHdr.leadingAnchor],
-        [_targetValueLabel.trailingAnchor constraintLessThanOrEqualToAnchor:stripDivider.leadingAnchor constant:-10.0f],
-        [_targetValueLabel.bottomAnchor constraintEqualToAnchor:metaStrip.bottomAnchor constant:-10.0f],
+        [_targetValueLabel.trailingAnchor constraintEqualToAnchor:_targetTile.trailingAnchor constant:-10.0f],
+        [_targetValueLabel.bottomAnchor constraintEqualToAnchor:_targetTile.bottomAnchor constant:-10.0f],
 
-        [licHdr.topAnchor constraintEqualToAnchor:metaStrip.topAnchor constant:10.0f],
-        [licHdr.leadingAnchor constraintEqualToAnchor:stripDivider.trailingAnchor constant:12.0f],
+        [licHdr.topAnchor constraintEqualToAnchor:_licenseTile.topAnchor constant:10.0f],
+        [licHdr.leadingAnchor constraintEqualToAnchor:_licenseTile.leadingAnchor constant:12.0f],
+        [licHdr.trailingAnchor constraintEqualToAnchor:_licenseTile.trailingAnchor constant:-10.0f],
 
-        [_licenseValueLabel.topAnchor constraintEqualToAnchor:licHdr.bottomAnchor constant:2.0f],
+        [_licenseValueLabel.topAnchor constraintEqualToAnchor:licHdr.bottomAnchor constant:3.0f],
         [_licenseValueLabel.leadingAnchor constraintEqualToAnchor:licHdr.leadingAnchor],
-        [_licenseValueLabel.trailingAnchor constraintLessThanOrEqualToAnchor:metaStrip.trailingAnchor constant:-12.0f],
+        [_licenseValueLabel.trailingAnchor constraintEqualToAnchor:_licenseTile.trailingAnchor constant:-10.0f],
+        [_licenseValueLabel.bottomAnchor constraintEqualToAnchor:_licenseTile.bottomAnchor constant:-10.0f],
 
-        [_primaryBtn.topAnchor constraintEqualToAnchor:metaStrip.bottomAnchor constant:14.0f],
-        [_primaryBtn.leadingAnchor constraintEqualToAnchor:heroCard.leadingAnchor constant:16.0f],
-        [_primaryBtn.trailingAnchor constraintEqualToAnchor:heroCard.trailingAnchor constant:-16.0f],
-        [_primaryBtn.heightAnchor constraintEqualToConstant:50.0f],
-        [_primaryBtn.bottomAnchor constraintEqualToAnchor:heroCard.bottomAnchor constant:-16.0f],
+        [_primaryBtn.topAnchor constraintEqualToAnchor:_targetTile.bottomAnchor constant:14.0f],
+        [_primaryBtn.leadingAnchor constraintEqualToAnchor:_heroCard.leadingAnchor constant:16.0f],
+        [_primaryBtn.trailingAnchor constraintEqualToAnchor:_heroCard.trailingAnchor constant:-16.0f],
+        [_primaryBtn.heightAnchor constraintEqualToConstant:52.0f],
+        [_primaryBtn.bottomAnchor constraintEqualToAnchor:_heroCard.bottomAnchor constant:-16.0f],
 
         [_primarySpinner.trailingAnchor constraintEqualToAnchor:_primaryBtn.trailingAnchor constant:-16.0f],
         [_primarySpinner.centerYAnchor constraintEqualToAnchor:_primaryBtn.centerYAnchor],
 
-        [cfgHeader.topAnchor constraintEqualToAnchor:heroCard.bottomAnchor constant:22.0f],
+        [cfgHeader.topAnchor constraintEqualToAnchor:_heroCard.bottomAnchor constant:24.0f],
         [cfgHeader.leadingAnchor constraintEqualToAnchor:content.leadingAnchor constant:20.0f],
 
-        [cfgCard.topAnchor constraintEqualToAnchor:cfgHeader.bottomAnchor constant:8.0f],
-        [cfgCard.leadingAnchor constraintEqualToAnchor:content.leadingAnchor constant:16.0f],
-        [cfgCard.trailingAnchor constraintEqualToAnchor:content.trailingAnchor constant:-16.0f],
-        [cfgCard.bottomAnchor constraintEqualToAnchor:content.bottomAnchor constant:-24.0f],
+        [_cfgCard.topAnchor constraintEqualToAnchor:cfgHeader.bottomAnchor constant:8.0f],
+        [_cfgCard.leadingAnchor constraintEqualToAnchor:content.leadingAnchor constant:16.0f],
+        [_cfgCard.trailingAnchor constraintEqualToAnchor:content.trailingAnchor constant:-16.0f],
+        [_cfgCard.bottomAnchor constraintEqualToAnchor:content.bottomAnchor constant:-28.0f],
 
-        [_targetRow.topAnchor constraintEqualToAnchor:cfgCard.topAnchor],
-        [_targetRow.leadingAnchor constraintEqualToAnchor:cfgCard.leadingAnchor],
-        [_targetRow.trailingAnchor constraintEqualToAnchor:cfgCard.trailingAnchor],
+        [_targetRow.topAnchor constraintEqualToAnchor:_cfgCard.topAnchor],
+        [_targetRow.leadingAnchor constraintEqualToAnchor:_cfgCard.leadingAnchor],
+        [_targetRow.trailingAnchor constraintEqualToAnchor:_cfgCard.trailingAnchor],
 
         [sep1.topAnchor constraintEqualToAnchor:_targetRow.bottomAnchor],
-        [sep1.leadingAnchor constraintEqualToAnchor:cfgCard.leadingAnchor constant:58.0f],
-        [sep1.trailingAnchor constraintEqualToAnchor:cfgCard.trailingAnchor constant:-16.0f],
+        [sep1.leadingAnchor constraintEqualToAnchor:_cfgCard.leadingAnchor constant:62.0f],
+        [sep1.trailingAnchor constraintEqualToAnchor:_cfgCard.trailingAnchor constant:-16.0f],
         [sep1.heightAnchor constraintEqualToConstant:1.0f],
 
         [_espAimRow.topAnchor constraintEqualToAnchor:sep1.bottomAnchor],
-        [_espAimRow.leadingAnchor constraintEqualToAnchor:cfgCard.leadingAnchor],
-        [_espAimRow.trailingAnchor constraintEqualToAnchor:cfgCard.trailingAnchor],
+        [_espAimRow.leadingAnchor constraintEqualToAnchor:_cfgCard.leadingAnchor],
+        [_espAimRow.trailingAnchor constraintEqualToAnchor:_cfgCard.trailingAnchor],
 
         [sep2.topAnchor constraintEqualToAnchor:_espAimRow.bottomAnchor],
-        [sep2.leadingAnchor constraintEqualToAnchor:cfgCard.leadingAnchor constant:58.0f],
-        [sep2.trailingAnchor constraintEqualToAnchor:cfgCard.trailingAnchor constant:-16.0f],
+        [sep2.leadingAnchor constraintEqualToAnchor:_cfgCard.leadingAnchor constant:62.0f],
+        [sep2.trailingAnchor constraintEqualToAnchor:_cfgCard.trailingAnchor constant:-16.0f],
         [sep2.heightAnchor constraintEqualToConstant:1.0f],
 
         [_launchRow.topAnchor constraintEqualToAnchor:sep2.bottomAnchor],
-        [_launchRow.leadingAnchor constraintEqualToAnchor:cfgCard.leadingAnchor],
-        [_launchRow.trailingAnchor constraintEqualToAnchor:cfgCard.trailingAnchor],
-        [_launchRow.bottomAnchor constraintEqualToAnchor:cfgCard.bottomAnchor],
+        [_launchRow.leadingAnchor constraintEqualToAnchor:_cfgCard.leadingAnchor],
+        [_launchRow.trailingAnchor constraintEqualToAnchor:_cfgCard.trailingAnchor],
+        [_launchRow.bottomAnchor constraintEqualToAnchor:_cfgCard.bottomAnchor],
     ]];
+
+    [self syncDynamicLayers];
+}
+
+- (void)syncDynamicLayers {
+    BOOL isDark = NO;
+    if (@available(iOS 13.0, *)) {
+        isDark = (self.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark);
+    }
+    CGColorRef lineCG = [MDThemeLine() resolvedColorWithTraitCollection:self.traitCollection].CGColor;
+    CGColorRef panelCG = [MDThemePanel() resolvedColorWithTraitCollection:self.traitCollection].CGColor;
+    UIColor *stResolved = [(_currentStateColor ?: MDThemeMuted()) resolvedColorWithTraitCollection:self.traitCollection];
+
+    _heroCard.layer.borderColor = lineCG;
+    _heroCard.layer.shadowColor = isDark ? [MDThemeAccent() resolvedColorWithTraitCollection:self.traitCollection].CGColor
+                                         : [UIColor blackColor].CGColor;
+    _heroCard.layer.shadowOpacity = isDark ? 0.14f : 0.06f;
+    _heroAuraView.alpha = isDark ? 0.34f : 0.22f;
+
+    _brandIconWrap.layer.borderColor = lineCG;
+    _stateBadge.layer.borderColor = panelCG;
+    _statusPill.layer.borderColor = [stResolved colorWithAlphaComponent:0.25f].CGColor;
+
+    _targetTile.layer.borderColor = lineCG;
+    _licenseTile.layer.borderColor = lineCG;
+    _cfgCard.layer.borderColor = lineCG;
 }
 
 #pragma mark - Polling & State
@@ -513,67 +618,55 @@
 
     if (starting) {
         [self applyPill:@"STARTING" color:MDThemeOrange()];
-        [self applyHeroIcon:@"hourglass" color:MDThemeOrange()];
+        [self applyStateBadge:@"hourglass" color:MDThemeOrange()];
         _heroTitleLabel.text = @"Starting…";
         _heroSubtitleLabel.text = MD_OBF_STR("Waiting for first SpringBoard overlay frame.");
 
         _primaryBtn.enabled = YES;
-        _primaryBtn.backgroundColor = MDThemePanel2();
-        [_primaryBtn setTitleColor:MDThemeText() forState:UIControlStateNormal];
+        [_primaryBtn applyTone:MDChromeButtonToneNeutral];
         [_primaryBtn setTitle:MD_OBF_STR("Cancel Start") forState:UIControlStateNormal];
-        _primaryBtn.layer.borderWidth = 1.0f;
-        _primaryBtn.layer.borderColor = MDThemeLine().CGColor;
         [_primarySpinner startAnimating];
         _primarySpinner.color = MDThemeMuted();
     } else if (hudOn) {
         [self applyPill:@"LIVE" color:MDThemeGreen()];
-        [self applyHeroIcon:@"waveform.path.ecg" color:MDThemeGreen()];
+        [self applyStateBadge:@"waveform.path.ecg" color:MDThemeGreen()];
         _heroTitleLabel.text = MD_OBF_STR("Session Active");
         _heroSubtitleLabel.text = MD_OBF_STR("Overlay attached and running in background.");
 
         _primaryBtn.enabled = YES;
-        _primaryBtn.backgroundColor = MDThemeRed();
-        [_primaryBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+        [_primaryBtn applyTone:MDChromeButtonToneDanger];
         [_primaryBtn setTitle:MD_OBF_STR("Stop ESP") forState:UIControlStateNormal];
-        _primaryBtn.layer.borderWidth = 0.0f;
         [_primarySpinner stopAnimating];
     } else if (pending) {
         [self applyPill:MD_OBF_STR("BOOTING") color:MDThemeOrange()];
-        [self applyHeroIcon:@"hourglass" color:MDThemeOrange()];
+        [self applyStateBadge:@"hourglass" color:MDThemeOrange()];
         _heroTitleLabel.text = MD_OBF_STR("Initializing…");
         _heroSubtitleLabel.text = MD_OBF_STR("Preparing kernel session. This takes a moment.");
 
         _primaryBtn.enabled = NO;
-        _primaryBtn.backgroundColor = MDThemePanel2();
-        [_primaryBtn setTitleColor:MDThemeMuted() forState:UIControlStateNormal];
+        [_primaryBtn applyTone:MDChromeButtonToneNeutral];
         [_primaryBtn setTitle:MD_OBF_STR("Starting…") forState:UIControlStateNormal];
-        _primaryBtn.layer.borderWidth = 1.0f;
-        _primaryBtn.layer.borderColor = MDThemeLine().CGColor;
         [_primarySpinner startAnimating];
         _primarySpinner.color = MDThemeMuted();
     } else if (kernelOnly) {
         [self applyPill:@"READY" color:MDThemeTeal()];
-        [self applyHeroIcon:@"checkmark.circle.fill" color:MDThemeTeal()];
+        [self applyStateBadge:@"checkmark" color:MDThemeTeal()];
         _heroTitleLabel.text = MD_OBF_STR("Kernel Ready");
         _heroSubtitleLabel.text = MD_OBF_STR("Kernel r/w active. Tap below to start overlay.");
 
         _primaryBtn.enabled = YES;
-        _primaryBtn.backgroundColor = MDThemeAccent();
-        [_primaryBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+        [_primaryBtn applyTone:MDChromeButtonToneAccent];
         [_primaryBtn setTitle:MD_OBF_STR("Start ESP") forState:UIControlStateNormal];
-        _primaryBtn.layer.borderWidth = 0.0f;
         [_primarySpinner stopAnimating];
     } else {
-        [self applyPill:@"INACTIVE" color:MDThemeMuted()];
-        [self applyHeroIcon:@"power" color:MDThemeMuted()];
-        _heroTitleLabel.text = MD_OBF_STR("Session Off");
-        _heroSubtitleLabel.text = @"Tap Activate to initialize exploit & overlay.";
+        [self applyPill:@"STANDBY" color:MDThemeAccent()];
+        [self applyStateBadge:@"power" color:MDThemeAccent()];
+        _heroTitleLabel.text = MD_OBF_STR("Ready to Launch");
+        _heroSubtitleLabel.text = @"Tap Activate to initialize session & overlay.";
 
         _primaryBtn.enabled = YES;
-        _primaryBtn.backgroundColor = MDThemeAccent();
-        [_primaryBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+        [_primaryBtn applyTone:MDChromeButtonToneAccent];
         [_primaryBtn setTitle:@"Activate" forState:UIControlStateNormal];
-        _primaryBtn.layer.borderWidth = 0.0f;
         [_primarySpinner stopAnimating];
     }
 
@@ -600,19 +693,21 @@
     else if (keepAlive) launchSummary = MD_OBF_STR("KeepAlive");
     else if (autoBoot) launchSummary = MD_OBF_STR("AutoBoot");
     [_launchRow setValueText:launchSummary color:MDThemeMuted()];
+
+    [self syncDynamicLayers];
 }
 
 - (void)applyPill:(NSString *)text color:(UIColor *)color {
+    _currentStateColor = color;
     _statusPillLabel.text = text;
     _statusPillLabel.textColor = color;
     _statusDot.backgroundColor = color;
-    _statusPill.backgroundColor = [color colorWithAlphaComponent:0.12f];
+    _statusPill.backgroundColor = [color colorWithAlphaComponent:0.13f];
 }
 
-- (void)applyHeroIcon:(NSString *)symbol color:(UIColor *)color {
-    _heroIconWrap.backgroundColor = [color colorWithAlphaComponent:0.12f];
-    _heroIconView.image = MDUISymbol(symbol, 21.0f, UIFontWeightSemibold);
-    _heroIconView.tintColor = color;
+- (void)applyStateBadge:(NSString *)symbol color:(UIColor *)color {
+    _stateBadge.backgroundColor = color;
+    _stateBadgeIcon.image = MDUISymbol(symbol, 10.0f, UIFontWeightBold);
 }
 
 #pragma mark - Navigation
@@ -635,7 +730,7 @@
     if (@available(iOS 15.0, *)) {
         vc.sheetPresentationController.detents = @[ UISheetPresentationControllerDetent.largeDetent ];
         vc.sheetPresentationController.prefersGrabberVisible = NO;
-        vc.sheetPresentationController.preferredCornerRadius = 12.0f;
+        vc.sheetPresentationController.preferredCornerRadius = 16.0f;
     }
     [self presentViewController:vc animated:YES completion:nil];
 }
@@ -683,7 +778,7 @@
     if (@available(iOS 15.0, *)) {
         vc.sheetPresentationController.detents = @[ UISheetPresentationControllerDetent.largeDetent ];
         vc.sheetPresentationController.prefersGrabberVisible = NO;
-        vc.sheetPresentationController.preferredCornerRadius = 12.0f;
+        vc.sheetPresentationController.preferredCornerRadius = 16.0f;
     }
 
     [self presentViewController:vc animated:YES completion:^{

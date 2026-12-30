@@ -7,8 +7,15 @@
 
 @interface MDLogView ()
 @property (nonatomic, strong) UIView *headerCard;
-@property (nonatomic, strong) UIView *divider;
+@property (nonatomic, strong) MDAdaptiveAuraView *headerAura;
+@property (nonatomic, strong) UIImageView *headerIcon;
+@property (nonatomic, strong) UIImageView *headerWordmark;
+@property (nonatomic, strong) UILabel *headerTitleFallback;
+@property (nonatomic, strong) UILabel *headerMeta1;
+@property (nonatomic, strong) UILabel *headerMeta2;
+@property (nonatomic, strong) UIView *consoleCard;
 @property (nonatomic, strong) UITextView *console;
+@property (nonatomic, copy) NSString *lastRenderedText;
 @end
 
 @implementation MDLogView
@@ -16,13 +23,38 @@
 - (instancetype)initWithFrame:(CGRect)frame {
     self = [super initWithFrame:frame];
     if (!self) return nil;
-    self.backgroundColor = [UIColor colorWithRed:0.043f green:0.055f blue:0.086f alpha:1.0f];
+    self.backgroundColor = MDThemeBg();
 
     _headerCard = [[UIView alloc] initWithFrame:CGRectZero];
-    _headerCard.backgroundColor = [UIColor colorWithRed:0.071f green:0.086f blue:0.137f alpha:1.0f];
-    _headerCard.layer.cornerRadius = 14.0f;
+    _headerCard.backgroundColor = MDThemeConsoleCard();
+    _headerCard.layer.cornerRadius = 16.0f;
+    _headerCard.layer.borderWidth = 1.0f;
     _headerCard.clipsToBounds = YES;
     [self addSubview:_headerCard];
+
+    _headerAura = [[MDAdaptiveAuraView alloc] initWithFrame:CGRectZero];
+    _headerAura.alpha = 0.24f;
+    [_headerCard addSubview:_headerAura];
+
+    _headerIcon = [[UIImageView alloc] initWithImage:(MDUIImageNamed(@"icon") ?: MDUISymbol(@"terminal.fill", 20.0f, UIFontWeightSemibold))];
+    _headerIcon.contentMode = UIViewContentModeScaleAspectFill;
+    _headerIcon.layer.cornerRadius = 11.0f;
+    _headerIcon.clipsToBounds = YES;
+    _headerIcon.tintColor = MDThemeAccent();
+    [_headerCard addSubview:_headerIcon];
+
+    UIImage *wm = MDUIImageNamed(@"md_wordmark");
+    if (wm) {
+        _headerWordmark = [[UIImageView alloc] initWithImage:wm];
+        _headerWordmark.contentMode = UIViewContentModeScaleAspectFit;
+        [_headerCard addSubview:_headerWordmark];
+    } else {
+        _headerTitleFallback = [[UILabel alloc] initWithFrame:CGRectZero];
+        _headerTitleFallback.text = MDBrandDisplayName();
+        _headerTitleFallback.font = MDUIMonoFont(15.0f, UIFontWeightBold);
+        _headerTitleFallback.textColor = MDThemeText();
+        [_headerCard addSubview:_headerTitleFallback];
+    }
 
     NSString *version = @"—";
     NSString *build = @"0";
@@ -34,45 +66,45 @@
     struct utsname u;
     if (uname(&u) == 0) model = [NSString stringWithCString:u.machine encoding:NSUTF8StringEncoding];
 
-    NSArray<NSString *> *lines = @[
-        MDBrandDisplayName(),
-        [NSString stringWithFormat:@"External for Free Fire | Version: %@ (%@)", version, build],
-        [NSString stringWithFormat:@"%@ • iOS %@", model, [[UIDevice currentDevice] systemVersion]],
-    ];
-    CGFloat fontSizes[] = { 15.0f, 11.0f, 11.0f };
-    CGFloat y = 12.0f;
-    for (NSUInteger i = 0; i < lines.count; i++) {
-        UILabel *l = [[UILabel alloc] initWithFrame:CGRectZero];
-        l.text = lines[i];
-        l.font = MDUIMonoFont(fontSizes[i], UIFontWeightBold);
-        l.textColor = [UIColor whiteColor];
-        l.textAlignment = NSTextAlignmentCenter;
-        l.adjustsFontSizeToFitWidth = YES;
-        l.minimumScaleFactor = 0.7f;
-        l.frame = CGRectMake(12.0f, y, 0.0f, i == 0 ? 20.0f : 15.0f); // width set in layoutSubviews
-        [_headerCard addSubview:l];
-        y += (i == 0 ? 24.0f : 17.0f);
-    }
+    _headerMeta1 = [[UILabel alloc] initWithFrame:CGRectZero];
+    _headerMeta1.text = [NSString stringWithFormat:@"External · v%@ (%@)", version, build];
+    _headerMeta1.font = MDUIMonoFont(11.0f, UIFontWeightSemibold);
+    _headerMeta1.textColor = MDThemeText();
+    _headerMeta1.adjustsFontSizeToFitWidth = YES;
+    _headerMeta1.minimumScaleFactor = 0.75f;
+    [_headerCard addSubview:_headerMeta1];
 
-    _divider = [[UIView alloc] initWithFrame:CGRectZero];
-    _divider.backgroundColor = [UIColor colorWithWhite:1.0f alpha:0.08f];
-    [self addSubview:_divider];
+    _headerMeta2 = [[UILabel alloc] initWithFrame:CGRectZero];
+    _headerMeta2.text = [NSString stringWithFormat:@"%@ • iOS %@", model, [[UIDevice currentDevice] systemVersion]];
+    _headerMeta2.font = MDUIMonoFont(11.0f, UIFontWeightRegular);
+    _headerMeta2.textColor = MDThemeMuted();
+    _headerMeta2.adjustsFontSizeToFitWidth = YES;
+    _headerMeta2.minimumScaleFactor = 0.75f;
+    [_headerCard addSubview:_headerMeta2];
+
+    _consoleCard = [[UIView alloc] initWithFrame:CGRectZero];
+    _consoleCard.backgroundColor = MDThemeConsoleBg();
+    _consoleCard.layer.cornerRadius = 16.0f;
+    _consoleCard.layer.borderWidth = 1.0f;
+    _consoleCard.clipsToBounds = YES;
+    [self addSubview:_consoleCard];
 
     _console = [[UITextView alloc] initWithFrame:CGRectZero];
     _console.editable = NO;
     _console.scrollEnabled = YES;
     _console.backgroundColor = [UIColor clearColor];
     _console.font = MDUIMonoFont(10.5f, UIFontWeightRegular);
-    _console.textColor = [UIColor colorWithRed:0.84f green:0.88f blue:0.94f alpha:1.0f];
-    _console.textContainerInset = UIEdgeInsetsMake(8.0f, 12.0f, 12.0f, 12.0f);
+    _console.textColor = MDThemeText();
+    _console.textContainerInset = UIEdgeInsetsMake(12.0f, 12.0f, 14.0f, 12.0f);
     _console.textContainer.lineFragmentPadding = 0.0f;
     _console.alwaysBounceVertical = YES;
-    [self addSubview:_console];
+    [_consoleCard addSubview:_console];
 
     [[NSNotificationCenter defaultCenter] addObserver:self
                                              selector:@selector(logChanged)
                                                  name:MDLogDidAppendNotification
                                                object:nil];
+    [self syncLayerColors];
     [self refresh];
     return self;
 }
@@ -81,34 +113,67 @@
     [[NSNotificationCenter defaultCenter] removeObserver:self];
 }
 
+- (void)syncLayerColors {
+    BOOL isDark = NO;
+    if (@available(iOS 13.0, *)) {
+        isDark = (self.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark);
+    }
+    CGColorRef lineCG = [MDThemeLine() resolvedColorWithTraitCollection:self.traitCollection].CGColor;
+    _headerCard.layer.borderColor = lineCG;
+    _consoleCard.layer.borderColor = lineCG;
+    _headerAura.alpha = isDark ? 0.32f : 0.22f;
+}
+
+- (void)traitCollectionDidChange:(UITraitCollection *)previousTraitCollection {
+    [super traitCollectionDidChange:previousTraitCollection];
+    [self syncLayerColors];
+    // Re-colorize console lines for the newly active Light/Dark palette.
+    _lastRenderedText = nil;
+    [self refresh];
+}
+
 - (void)logChanged {
     [self refresh];
 }
 
 - (void)refresh {
     NSString *t = [MDLog text];
-    if ([_console.text isEqualToString:t]) return;
+    if (_lastRenderedText && [_lastRenderedText isEqualToString:t]) return;
+    _lastRenderedText = [t copy];
     _console.attributedText = [self colourisedText:t];
     [self scrollToBottom];
 }
 
-// KernelBoot tags every line with its stage: RUN, KRW, DONE, OK, WARN, ERR.
-// Colouring by that first word is what makes the boot readable at a glance,
-// and it is the only structure the lines have — there is no level field.
-- (UIColor *)colourForLine:(NSString *)line {
+- (UIColor *)colourForLine:(NSString *)line isDark:(BOOL)isDark {
     NSString *head = [[line componentsSeparatedByString:@" "] firstObject] ?: @"";
-    if ([head isEqualToString:@"RUN"])     return [UIColor colorWithRed:1.00f green:0.84f blue:0.04f alpha:1.0f];
-    if ([head isEqualToString:@"KRW"])     return [UIColor colorWithRed:1.00f green:0.42f blue:0.55f alpha:1.0f];
-    if ([head isEqualToString:@"DONE"])    return [UIColor colorWithRed:0.31f green:0.83f blue:1.00f alpha:1.0f];
-    if ([head isEqualToString:@"CLEANUP"]) return [UIColor colorWithRed:0.85f green:0.85f blue:0.90f alpha:1.0f];
-    if ([head isEqualToString:@"OK"])      return [UIColor colorWithRed:0.30f green:0.85f blue:0.50f alpha:1.0f];
-    if ([head isEqualToString:@"WARN"])    return [UIColor colorWithRed:1.00f green:0.62f blue:0.04f alpha:1.0f];
-    if ([head isEqualToString:@"ERR"])     return [UIColor colorWithRed:1.00f green:0.29f blue:0.24f alpha:1.0f];
-    if ([line hasPrefix:@"["])             return [UIColor colorWithRed:0.62f green:0.68f blue:0.78f alpha:1.0f];
-    return [UIColor colorWithRed:0.84f green:0.88f blue:0.94f alpha:1.0f];
+    if (isDark) {
+        if ([head isEqualToString:@"RUN"])     return [UIColor colorWithRed:1.00f green:0.84f blue:0.24f alpha:1.0f];
+        if ([head isEqualToString:@"KRW"])     return [UIColor colorWithRed:0.97f green:0.57f blue:0.73f alpha:1.0f];
+        if ([head isEqualToString:@"DONE"])    return [UIColor colorWithRed:0.36f green:0.84f blue:1.00f alpha:1.0f];
+        if ([head isEqualToString:@"CLEANUP"]) return [UIColor colorWithRed:0.82f green:0.79f blue:0.86f alpha:1.0f];
+        if ([head isEqualToString:@"OK"])      return [UIColor colorWithRed:0.26f green:0.87f blue:0.56f alpha:1.0f];
+        if ([head isEqualToString:@"WARN"])    return [UIColor colorWithRed:1.00f green:0.65f blue:0.23f alpha:1.0f];
+        if ([head isEqualToString:@"ERR"])     return [UIColor colorWithRed:1.00f green:0.36f blue:0.44f alpha:1.0f];
+        if ([line hasPrefix:@"["])             return [UIColor colorWithRed:0.66f green:0.61f blue:0.70f alpha:1.0f];
+        return [UIColor colorWithRed:0.91f green:0.88f blue:0.91f alpha:1.0f];
+    } else {
+        if ([head isEqualToString:@"RUN"])     return [UIColor colorWithRed:0.72f green:0.44f blue:0.00f alpha:1.0f];
+        if ([head isEqualToString:@"KRW"])     return [UIColor colorWithRed:0.80f green:0.22f blue:0.46f alpha:1.0f];
+        if ([head isEqualToString:@"DONE"])    return [UIColor colorWithRed:0.05f green:0.50f blue:0.64f alpha:1.0f];
+        if ([head isEqualToString:@"CLEANUP"]) return [UIColor colorWithRed:0.40f green:0.36f blue:0.42f alpha:1.0f];
+        if ([head isEqualToString:@"OK"])      return [UIColor colorWithRed:0.07f green:0.54f blue:0.34f alpha:1.0f];
+        if ([head isEqualToString:@"WARN"])    return [UIColor colorWithRed:0.78f green:0.40f blue:0.00f alpha:1.0f];
+        if ([head isEqualToString:@"ERR"])     return [UIColor colorWithRed:0.82f green:0.16f blue:0.28f alpha:1.0f];
+        if ([line hasPrefix:@"["])             return [UIColor colorWithRed:0.46f green:0.41f blue:0.46f alpha:1.0f];
+        return [UIColor colorWithRed:0.12f green:0.10f blue:0.14f alpha:1.0f];
+    }
 }
 
 - (NSAttributedString *)colourisedText:(NSString *)text {
+    BOOL isDark = NO;
+    if (@available(iOS 13.0, *)) {
+        isDark = (self.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark);
+    }
     UIFont *font = MDUIMonoFont(10.5f, UIFontWeightRegular);
     NSMutableAttributedString *out = [[NSMutableAttributedString alloc] init];
     __block BOOL isFirst = YES;
@@ -120,8 +185,6 @@
             [out appendAttributedString:[[NSAttributedString alloc] initWithString:@"\n"]];
         }
         isFirst = NO;
-        // substringRange includes the newline; drop it so the added \n is the
-        // only break and the text view does not double-space.
         NSRange lineRange = substringRange;
         if (lineRange.length > 0 && [text characterAtIndex:NSMaxRange(lineRange) - 1] == '\n') {
             lineRange.length -= 1;
@@ -129,7 +192,7 @@
         NSString *line = [text substringWithRange:lineRange];
         [out appendAttributedString:[[NSAttributedString alloc]
             initWithString:line
-                attributes:@{ NSForegroundColorAttributeName: [self colourForLine:line],
+                attributes:@{ NSForegroundColorAttributeName: [self colourForLine:line isDark:isDark],
                               NSFontAttributeName: font }]];
     }];
     return out;
@@ -146,21 +209,29 @@
     CGFloat w = CGRectGetWidth(self.bounds);
     CGFloat h = CGRectGetHeight(self.bounds);
     CGFloat inset = 16.0f;
+    CGFloat cardW = MAX(0.0f, w - inset * 2.0f);
 
-    CGFloat headerH = 88.0f;
-    _headerCard.frame = CGRectMake(inset, 12.0f, w - inset * 2.0f, headerH);
-    _divider.frame = CGRectMake(0.0f, CGRectGetMaxY(_headerCard.frame) + 12.0f, w, 1.0f);
+    CGFloat headerH = 82.0f;
+    _headerCard.frame = CGRectMake(inset, 12.0f, cardW, headerH);
+    _headerAura.frame = CGRectMake(0.0f, headerH - 52.0f, cardW, 52.0f);
 
-    CGFloat top = CGRectGetMaxY(_divider.frame);
-    _console.frame = CGRectMake(0.0f, top, w, h - top);
+    CGFloat iconSz = 48.0f;
+    _headerIcon.frame = CGRectMake(14.0f, (headerH - iconSz) * 0.5f, iconSz, iconSz);
 
-    // Header labels were created with zero width; give them the card's width.
-    for (UIView *v in _headerCard.subviews) {
-        if ([v isKindOfClass:[UILabel class]]) {
-            v.frame = CGRectMake(12.0f, v.frame.origin.y, _headerCard.bounds.size.width - 24.0f,
-                                 v.bounds.size.height);
-        }
+    CGFloat textX = CGRectGetMaxX(_headerIcon.frame) + 12.0f;
+    CGFloat textW = MAX(0.0f, cardW - textX - 14.0f);
+    if (_headerWordmark) {
+        _headerWordmark.frame = CGRectMake(textX, 13.0f, MIN(104.0f, textW), 21.0f);
+    } else if (_headerTitleFallback) {
+        _headerTitleFallback.frame = CGRectMake(textX, 13.0f, textW, 20.0f);
     }
+    _headerMeta1.frame = CGRectMake(textX, 39.0f, textW, 15.0f);
+    _headerMeta2.frame = CGRectMake(textX, 55.0f, textW, 15.0f);
+
+    CGFloat consoleTop = CGRectGetMaxY(_headerCard.frame) + 12.0f;
+    CGFloat consoleH = MAX(0.0f, h - consoleTop - 12.0f);
+    _consoleCard.frame = CGRectMake(inset, consoleTop, cardW, consoleH);
+    _console.frame = _consoleCard.bounds;
 }
 
 @end

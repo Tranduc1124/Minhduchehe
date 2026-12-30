@@ -21,56 +21,104 @@
 @interface MDGateBackdropViewController : UIViewController
 @end
 
-@implementation MDGateBackdropViewController
+@implementation MDGateBackdropViewController {
+    UIView *_iconWrap;
+    MDAdaptiveAuraView *_auraView;
+}
 
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.view.backgroundColor = MDThemeBg();
 
-    UIView *badge = [[UIView alloc] init];
-    badge.backgroundColor = MDThemeAccentSoft(0.14f);
-    badge.layer.cornerRadius = 18.0f;
-    badge.layer.borderWidth = 1.0f;
-    badge.layer.borderColor = MDThemeAccentSoft(0.28f).CGColor;
-    badge.translatesAutoresizingMaskIntoConstraints = NO;
-    [self.view addSubview:badge];
+    _auraView = [[MDAdaptiveAuraView alloc] initWithFrame:CGRectZero];
+    _auraView.alpha = 0.92f;
+    _auraView.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.view addSubview:_auraView];
 
-    UIImageView *icon = [[UIImageView alloc] initWithImage:MDUISymbol(@"shield.lefthalf.filled", 28.0f, UIFontWeightSemibold)];
-    icon.tintColor = MDThemeAccent();
-    icon.contentMode = UIViewContentModeScaleAspectFit;
-    icon.translatesAutoresizingMaskIntoConstraints = NO;
-    [badge addSubview:icon];
+    _iconWrap = [[UIView alloc] init];
+    _iconWrap.backgroundColor = MDThemePanel();
+    _iconWrap.layer.cornerRadius = 22.0f;
+    _iconWrap.layer.borderWidth = 1.0f;
+    _iconWrap.layer.shadowRadius = 22.0f;
+    _iconWrap.layer.shadowOffset = CGSizeMake(0.0f, 10.0f);
+    _iconWrap.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.view addSubview:_iconWrap];
 
-    UILabel *title = [[UILabel alloc] init];
-    title.text = MDBrandDisplayName();
-    title.font = MDThemeFont(20.0f, UIFontWeightBold);
-    title.textColor = MDThemeText();
-    title.translatesAutoresizingMaskIntoConstraints = NO;
-    [self.view addSubview:title];
+    UIImageView *iconImg = [[UIImageView alloc] initWithImage:(MDUIImageNamed(@"icon") ?: MDUISymbol(@"shield.lefthalf.filled", 30.0f, UIFontWeightSemibold))];
+    iconImg.contentMode = UIViewContentModeScaleAspectFill;
+    iconImg.layer.cornerRadius = 21.0f;
+    iconImg.clipsToBounds = YES;
+    iconImg.tintColor = MDThemeAccent();
+    iconImg.translatesAutoresizingMaskIntoConstraints = NO;
+    [_iconWrap addSubview:iconImg];
+
+    UIImage *wm = MDUIImageNamed(@"md_wordmark");
+    UIView *brandTitle = nil;
+    if (wm) {
+        UIImageView *wmView = [[UIImageView alloc] initWithImage:wm];
+        wmView.contentMode = UIViewContentModeScaleAspectFit;
+        wmView.translatesAutoresizingMaskIntoConstraints = NO;
+        [self.view addSubview:wmView];
+        brandTitle = wmView;
+        [NSLayoutConstraint activateConstraints:@[
+            [wmView.widthAnchor constraintEqualToConstant:168.0f],
+            [wmView.heightAnchor constraintEqualToConstant:34.0f],
+        ]];
+    } else {
+        UILabel *title = [[UILabel alloc] init];
+        title.text = MDBrandDisplayName();
+        title.font = MDThemeFont(22.0f, UIFontWeightBold);
+        title.textColor = MDThemeText();
+        title.translatesAutoresizingMaskIntoConstraints = NO;
+        [self.view addSubview:title];
+        brandTitle = title;
+    }
 
     UIActivityIndicatorView *spin = [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleMedium];
-    spin.color = MDThemeMuted();
+    spin.color = MDThemeAccent();
     [spin startAnimating];
     spin.translatesAutoresizingMaskIntoConstraints = NO;
     [self.view addSubview:spin];
 
     [NSLayoutConstraint activateConstraints:@[
-        [badge.centerXAnchor constraintEqualToAnchor:self.view.centerXAnchor],
-        [badge.centerYAnchor constraintEqualToAnchor:self.view.centerYAnchor constant:-28.0f],
-        [badge.widthAnchor constraintEqualToConstant:62.0f],
-        [badge.heightAnchor constraintEqualToConstant:62.0f],
+        [_auraView.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
+        [_auraView.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
+        [_auraView.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor],
+        [_auraView.heightAnchor constraintEqualToAnchor:self.view.heightAnchor multiplier:0.44f],
 
-        [icon.centerXAnchor constraintEqualToAnchor:badge.centerXAnchor],
-        [icon.centerYAnchor constraintEqualToAnchor:badge.centerYAnchor],
-        [icon.widthAnchor constraintEqualToConstant:28.0f],
-        [icon.heightAnchor constraintEqualToConstant:28.0f],
+        [_iconWrap.centerXAnchor constraintEqualToAnchor:self.view.centerXAnchor],
+        [_iconWrap.centerYAnchor constraintEqualToAnchor:self.view.centerYAnchor constant:-54.0f],
+        [_iconWrap.widthAnchor constraintEqualToConstant:84.0f],
+        [_iconWrap.heightAnchor constraintEqualToConstant:84.0f],
 
-        [title.topAnchor constraintEqualToAnchor:badge.bottomAnchor constant:12.0f],
-        [title.centerXAnchor constraintEqualToAnchor:self.view.centerXAnchor],
+        [iconImg.topAnchor constraintEqualToAnchor:_iconWrap.topAnchor constant:1.0f],
+        [iconImg.leadingAnchor constraintEqualToAnchor:_iconWrap.leadingAnchor constant:1.0f],
+        [iconImg.trailingAnchor constraintEqualToAnchor:_iconWrap.trailingAnchor constant:-1.0f],
+        [iconImg.bottomAnchor constraintEqualToAnchor:_iconWrap.bottomAnchor constant:-1.0f],
 
-        [spin.topAnchor constraintEqualToAnchor:title.bottomAnchor constant:12.0f],
+        [brandTitle.topAnchor constraintEqualToAnchor:_iconWrap.bottomAnchor constant:18.0f],
+        [brandTitle.centerXAnchor constraintEqualToAnchor:self.view.centerXAnchor],
+
+        [spin.topAnchor constraintEqualToAnchor:brandTitle.bottomAnchor constant:18.0f],
         [spin.centerXAnchor constraintEqualToAnchor:self.view.centerXAnchor],
     ]];
+
+    [self syncLayerColors];
+}
+
+- (void)syncLayerColors {
+    BOOL isDark = NO;
+    if (@available(iOS 13.0, *)) {
+        isDark = (self.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark);
+    }
+    _iconWrap.layer.borderColor = [MDThemeLine() resolvedColorWithTraitCollection:self.traitCollection].CGColor;
+    _iconWrap.layer.shadowColor = [MDThemeAccent() resolvedColorWithTraitCollection:self.traitCollection].CGColor;
+    _iconWrap.layer.shadowOpacity = isDark ? 0.30f : 0.18f;
+}
+
+- (void)traitCollectionDidChange:(UITraitCollection *)previousTraitCollection {
+    [super traitCollectionDidChange:previousTraitCollection];
+    [self syncLayerColors];
 }
 
 @end
@@ -98,6 +146,7 @@ static void MDResetAccentPrefs(void) {
 - (void)themeDidChange {
     MDThemeLoadFromPrefs();
     self.window.backgroundColor = MDThemeBg();
+    self.window.tintColor = MDThemeAccent();
     if (_tabController) MDThemeApplyToTabBar(_tabController.tabBar);
     for (UINavigationController *nav in _tabController.viewControllers) {
         MDUIApplyNavigationBarStyle(nav.navigationBar);
@@ -120,17 +169,17 @@ static void MDResetAccentPrefs(void) {
     }
 
     if (@available(iOS 13.0, *)) {
-        gameNav.tabBarItem = [[UITabBarItem alloc] initWithTitle:@"Game"
-                                                            image:MDUISymbol(@"gamecontroller.fill", 22.0f, UIFontWeightRegular)
-                                                              tag:0];
+        gameNav.tabBarItem = [[UITabBarItem alloc] initWithTitle:@"Home"
+                                                            image:MDUISymbol(@"sparkles", 21.0f, UIFontWeightMedium)
+                                                    selectedImage:MDUISymbol(@"sparkles", 21.0f, UIFontWeightBold)];
         logNav.tabBarItem = [[UITabBarItem alloc] initWithTitle:@"Log"
-                                                           image:MDUISymbol(@"terminal.fill", 22.0f, UIFontWeightRegular)
-                                                             tag:1];
+                                                           image:MDUISymbol(@"terminal", 20.0f, UIFontWeightMedium)
+                                                   selectedImage:MDUISymbol(@"terminal.fill", 20.0f, UIFontWeightSemibold)];
         settingsNav.tabBarItem = [[UITabBarItem alloc] initWithTitle:@"Settings"
-                                                                image:MDUISymbol(@"gearshape.fill", 22.0f, UIFontWeightRegular)
-                                                                  tag:2];
+                                                                image:MDUISymbol(@"gearshape", 21.0f, UIFontWeightMedium)
+                                                        selectedImage:MDUISymbol(@"gearshape.fill", 21.0f, UIFontWeightSemibold)];
     } else {
-        gameNav.tabBarItem = [[UITabBarItem alloc] initWithTitle:@"Game" image:nil tag:0];
+        gameNav.tabBarItem = [[UITabBarItem alloc] initWithTitle:@"Home" image:nil tag:0];
         logNav.tabBarItem = [[UITabBarItem alloc] initWithTitle:@"Log" image:nil tag:1];
         settingsNav.tabBarItem = [[UITabBarItem alloc] initWithTitle:@"Settings" image:nil tag:2];
     }
@@ -155,8 +204,12 @@ static void MDResetAccentPrefs(void) {
     MDThemeLoadFromPrefs();
 
     self.window = [[UIWindow alloc] initWithFrame:[UIScreen mainScreen].bounds];
-    self.window.overrideUserInterfaceStyle = UIUserInterfaceStyleLight;
+    if (@available(iOS 13.0, *)) {
+        // Follow iOS system Dark / Light mode setting automatically.
+        self.window.overrideUserInterfaceStyle = UIUserInterfaceStyleUnspecified;
+    }
     self.window.backgroundColor = MDThemeBg();
+    self.window.tintColor = MDThemeAccent();
 
     [MDLog attachKernelBoot];
 
