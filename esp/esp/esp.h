@@ -84,6 +84,10 @@ typedef struct {
     // note above for the same argument about a different shape.
     CGMutablePathRef nameTextPath;
     CGMutablePathRef nameBgPath;
+    CGMutablePathRef pillOrderBgPath;
+    CGMutablePathRef pillOrderTextPath;
+    CGMutablePathRef pillDistTextPath;
+    CGMutablePathRef pillDividerPath;
 
     bool boxDirty;
     bool boxBotDirty;
@@ -97,17 +101,6 @@ typedef struct {
     bool snaplineBotDirty;
     bool snaplineKnockedDirty;
 
-    // Whether each snapline path already holds its moveTo. Every snapline in a
-    // layer leaves the same point, so the whole layer is one fan from one origin
-    // and can go out as a single polyline: one remote call per layer instead of
-    // one per player, which is the only per-player term in the whole overlay.
-    //
-    // These must be initialised in ESPGeometryBuffersCreate, and they are. The
-    // struct is a raw local with no memset, so "resets because the struct is
-    // rebuilt every frame" is not true on its own: it was believed to be true
-    // when the fan landed, the initialiser was never extended to match, and the
-    // three bytes came back as stack garbage that only ever went one way. Do not
-    // add a field here without adding it there.
     bool snaplineFanStarted;
     bool snaplineBotFanStarted;
     bool snaplineKnockedFanStarted;
@@ -117,11 +110,11 @@ typedef struct {
     bool hpFillRedDirty;
     bool alertDirty;
     bool bgFillBlackDirty;
-    // Only the glyphs need one of these. The plate rectangles ride along in
-    // nameBgPath, which is merged into the alert counter's background path and
-    // assigned unconditionally at the end of the frame, so there is no dirty
-    // edge to get wrong there.
     bool nameTextDirty;
+    bool pillOrderBgDirty;
+    bool pillOrderTextDirty;
+    bool pillDistTextDirty;
+    bool pillDividerDirty;
 } ESPGeometryBuffers;
 
 typedef struct { 

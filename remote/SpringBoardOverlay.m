@@ -103,12 +103,23 @@
 static BOOL g_sbOverlayOn = NO;
 #if SB_IOSURFACE_RENDER
 typedef struct {
-    CGPathRef geomPaths[16];
-    int geomCount;
-    CGPathRef hpPaths[3];
-    int hpCount;
+    CGPathRef boxPaths[3];
+    int boxCount;
+    CGPathRef linePaths[3];
+    int lineCount;
+    CGPathRef hpTrackPath;
+    CGPathRef hpGreenPath;
+    CGPathRef hpOrangePath;
+    CGPathRef hpRedPath;
+    CGPathRef alertPath;
+    CGPathRef fovPath;
+    CGPathRef aimPath;
     CGPathRef nameBgPath;
     CGPathRef nameTextPath;
+    CGPathRef pillOrderBgPath;
+    CGPathRef pillOrderTextPath;
+    CGPathRef pillDistTextPath;
+    CGPathRef pillDividerPath;
     CGPathRef counterPath;
     CGFloat landW;
     CGFloat landH;
@@ -121,14 +132,25 @@ typedef struct {
 
 static inline void sb_ios_release_snapshot(SbIosFrameSnapshot *snap) {
     if (!snap) return;
-    for (int k = 0; k < snap->geomCount; k++) {
-        if (snap->geomPaths[k]) CGPathRelease(snap->geomPaths[k]);
+    for (int k = 0; k < snap->boxCount; k++) {
+        if (snap->boxPaths[k]) CGPathRelease(snap->boxPaths[k]);
     }
-    for (int k = 0; k < snap->hpCount; k++) {
-        if (snap->hpPaths[k]) CGPathRelease(snap->hpPaths[k]);
+    for (int k = 0; k < snap->lineCount; k++) {
+        if (snap->linePaths[k]) CGPathRelease(snap->linePaths[k]);
     }
+    if (snap->hpTrackPath) CGPathRelease(snap->hpTrackPath);
+    if (snap->hpGreenPath) CGPathRelease(snap->hpGreenPath);
+    if (snap->hpOrangePath) CGPathRelease(snap->hpOrangePath);
+    if (snap->hpRedPath) CGPathRelease(snap->hpRedPath);
+    if (snap->alertPath) CGPathRelease(snap->alertPath);
+    if (snap->fovPath) CGPathRelease(snap->fovPath);
+    if (snap->aimPath) CGPathRelease(snap->aimPath);
     if (snap->nameBgPath) CGPathRelease(snap->nameBgPath);
     if (snap->nameTextPath) CGPathRelease(snap->nameTextPath);
+    if (snap->pillOrderBgPath) CGPathRelease(snap->pillOrderBgPath);
+    if (snap->pillOrderTextPath) CGPathRelease(snap->pillOrderTextPath);
+    if (snap->pillDistTextPath) CGPathRelease(snap->pillDistTextPath);
+    if (snap->pillDividerPath) CGPathRelease(snap->pillDividerPath);
     if (snap->counterPath) CGPathRelease(snap->counterPath);
     memset(snap, 0, sizeof(*snap));
 }
@@ -487,14 +509,20 @@ static uint64_t g_sbWinNTrunc = 0;
 // grow with the player count.
 #define SB_NAME_BG_INDEX 17
 #define SB_NAME_TEXT_INDEX 18
-#define SB_SHAPE_KEY_COUNT 19
+#define SB_PILL_ORDER_BG_INDEX 19
+#define SB_PILL_ORDER_TEXT_INDEX 20
+#define SB_PILL_DIST_TEXT_INDEX 21
+#define SB_PILL_DIVIDER_INDEX 22
+#define SB_SHAPE_KEY_COUNT 23
+#define SB_LEGACY_CGPATH_KEY_COUNT 19
 static const char *kShapeKeys[SB_SHAPE_KEY_COUNT] = {
     "boxLayer", "boxBotLayer", "boxKnockedLayer",
     "boneLayer", "boneBotLayer", "boneKnockedLayer",
     "snaplineLayer", "snaplineBotLayer", "snaplineKnockedLayer",
     "hpFillGreenLayer", "hpFillOrangeLayer", "hpFillRedLayer",
     "bgFillBlackLayer", "alertLayer", "fovLayer", "aimAssistLayer",
-    NULL, "alertNumBGLayer", "nameTextLayer"
+    NULL, "alertNumBGLayer", "nameTextLayer",
+    "pillOrderBgLayer", "pillOrderTextLayer", "pillDistTextLayer", "pillDividerLayer"
 };
 
 static uint64_t dlsym_remote(const char *fn, uint64_t a0, uint64_t a1, uint64_t a2,
@@ -808,7 +836,9 @@ static CGPathRef sb_text_glyphs(const char *utf8, CGFloat size, CGRect frame) {
     NSString *s = [NSString stringWithUTF8String:utf8];
     if (!s.length) return NULL;
 
-    CTFontRef font = CTFontCreateWithName(CFSTR("Helvetica-Bold"), size, NULL);
+    CTFontRef font = CTFontCreateUIFontForLanguage(kCTFontUIFontEmphasizedSystem, size, NULL);
+    if (!font) font = CTFontCreateWithName(CFSTR("HelveticaNeue-Bold"), size, NULL);
+    if (!font) font = CTFontCreateWithName(CFSTR("Arial-BoldMT"), size, NULL);
     if (!font) return NULL;
 
     // UTF-8 to unichar. Surrogate pairs are not handled: the counter is digits
@@ -1061,11 +1091,11 @@ static BOOL mergePaths(UIView *espView, CGPathRef textPath, NSMutableData *d) {
     // outline), and the old order put them after the geometry, so a crowded
     // frame spent the whole call budget on snaplines and dropped every name.
     // Boxes and HP are rectangles and still flush in the batch at the end.
-    int layerOrder[SB_SHAPE_KEY_COUNT];
+    int layerOrder[SB_LEGACY_CGPATH_KEY_COUNT];
     int orderCount = 0;
     layerOrder[orderCount++] = SB_NAME_BG_INDEX;
     layerOrder[orderCount++] = SB_NAME_TEXT_INDEX;
-    for (int i = 0; i < SB_SHAPE_KEY_COUNT; i++) {
+    for (int i = 0; i < SB_LEGACY_CGPATH_KEY_COUNT; i++) {
         if (i == SB_NAME_BG_INDEX || i == SB_NAME_TEXT_INDEX) continue;
         layerOrder[orderCount++] = i;
     }
@@ -1882,10 +1912,32 @@ static BOOL sb_ios_capture_snapshot(UIView *espView, SbIosFrameSnapshot *outSnap
             if (!outSnap->nameBgPath) outSnap->nameBgPath = CGPathRetain(p);
         } else if (i == SB_NAME_TEXT_INDEX) {
             if (!outSnap->nameTextPath) outSnap->nameTextPath = CGPathRetain(p);
-        } else if (i >= 9 && i <= 11 && outSnap->hpCount < 3) {
-            outSnap->hpPaths[outSnap->hpCount++] = CGPathRetain(p);
-        } else if (i < 16 && outSnap->geomCount < 16) {
-            outSnap->geomPaths[outSnap->geomCount++] = CGPathRetain(p);
+        } else if (i == SB_PILL_ORDER_BG_INDEX) {
+            if (!outSnap->pillOrderBgPath) outSnap->pillOrderBgPath = CGPathRetain(p);
+        } else if (i == SB_PILL_ORDER_TEXT_INDEX) {
+            if (!outSnap->pillOrderTextPath) outSnap->pillOrderTextPath = CGPathRetain(p);
+        } else if (i == SB_PILL_DIST_TEXT_INDEX) {
+            if (!outSnap->pillDistTextPath) outSnap->pillDistTextPath = CGPathRetain(p);
+        } else if (i == SB_PILL_DIVIDER_INDEX) {
+            if (!outSnap->pillDividerPath) outSnap->pillDividerPath = CGPathRetain(p);
+        } else if (i == 9) {
+            if (!outSnap->hpGreenPath) outSnap->hpGreenPath = CGPathRetain(p);
+        } else if (i == 10) {
+            if (!outSnap->hpOrangePath) outSnap->hpOrangePath = CGPathRetain(p);
+        } else if (i == 11) {
+            if (!outSnap->hpRedPath) outSnap->hpRedPath = CGPathRetain(p);
+        } else if (i == 12) {
+            if (!outSnap->hpTrackPath) outSnap->hpTrackPath = CGPathRetain(p);
+        } else if (i == 13) {
+            if (!outSnap->alertPath) outSnap->alertPath = CGPathRetain(p);
+        } else if (i == 14) {
+            if (!outSnap->fovPath) outSnap->fovPath = CGPathRetain(p);
+        } else if (i == 15) {
+            if (!outSnap->aimPath) outSnap->aimPath = CGPathRetain(p);
+        } else if (i <= 2 && outSnap->boxCount < 3) {
+            outSnap->boxPaths[outSnap->boxCount++] = CGPathRetain(p);
+        } else if (i >= 6 && i <= 8 && outSnap->lineCount < 3) {
+            outSnap->linePaths[outSnap->lineCount++] = CGPathRetain(p);
         }
     }
 
@@ -1922,18 +1974,25 @@ static void sb_ios_rasterize_snapshot_worker(SbIosFrameSnapshot *snap) {
 
     uint64_t bandMask = 0;
     if (snap->hasContent) {
-        for (int k = 0; k < snap->geomCount; k++) {
-            bandMask |= sb_band_mask_for_cgpath(snap->geomPaths[k], 3.5, g_iosScale, g_iosH);
+        for (int k = 0; k < snap->boxCount; k++) {
+            bandMask |= sb_band_mask_for_cgpath(snap->boxPaths[k], 3.5, g_iosScale, g_iosH);
         }
-        for (int k = 0; k < snap->hpCount; k++) {
-            bandMask |= sb_band_mask_for_cgpath(snap->hpPaths[k], 3.5, g_iosScale, g_iosH);
+        for (int k = 0; k < snap->lineCount; k++) {
+            bandMask |= sb_band_mask_for_cgpath(snap->linePaths[k], 3.5, g_iosScale, g_iosH);
         }
-        if (snap->nameBgPath) {
-            bandMask |= sb_band_mask_for_cgpath(snap->nameBgPath, 3.5, g_iosScale, g_iosH);
-        }
-        if (snap->nameTextPath) {
-            bandMask |= sb_band_mask_for_cgpath(snap->nameTextPath, 3.5, g_iosScale, g_iosH);
-        }
+        if (snap->hpTrackPath)       bandMask |= sb_band_mask_for_cgpath(snap->hpTrackPath, 3.5, g_iosScale, g_iosH);
+        if (snap->hpGreenPath)       bandMask |= sb_band_mask_for_cgpath(snap->hpGreenPath, 3.5, g_iosScale, g_iosH);
+        if (snap->hpOrangePath)      bandMask |= sb_band_mask_for_cgpath(snap->hpOrangePath, 3.5, g_iosScale, g_iosH);
+        if (snap->hpRedPath)         bandMask |= sb_band_mask_for_cgpath(snap->hpRedPath, 3.5, g_iosScale, g_iosH);
+        if (snap->alertPath)         bandMask |= sb_band_mask_for_cgpath(snap->alertPath, 3.5, g_iosScale, g_iosH);
+        if (snap->fovPath)           bandMask |= sb_band_mask_for_cgpath(snap->fovPath, 3.5, g_iosScale, g_iosH);
+        if (snap->aimPath)           bandMask |= sb_band_mask_for_cgpath(snap->aimPath, 3.5, g_iosScale, g_iosH);
+        if (snap->nameBgPath)        bandMask |= sb_band_mask_for_cgpath(snap->nameBgPath, 3.5, g_iosScale, g_iosH);
+        if (snap->nameTextPath)      bandMask |= sb_band_mask_for_cgpath(snap->nameTextPath, 3.5, g_iosScale, g_iosH);
+        if (snap->pillOrderBgPath)   bandMask |= sb_band_mask_for_cgpath(snap->pillOrderBgPath, 3.5, g_iosScale, g_iosH);
+        if (snap->pillOrderTextPath) bandMask |= sb_band_mask_for_cgpath(snap->pillOrderTextPath, 3.5, g_iosScale, g_iosH);
+        if (snap->pillDistTextPath)  bandMask |= sb_band_mask_for_cgpath(snap->pillDistTextPath, 3.5, g_iosScale, g_iosH);
+        if (snap->pillDividerPath)   bandMask |= sb_band_mask_for_cgpath(snap->pillDividerPath, 3.5, g_iosScale, g_iosH);
         if (snap->counterPath) {
             CGRect cbb = CGPathGetBoundingBox(snap->counterPath);
             if (!CGRectIsNull(cbb) && !CGRectIsEmpty(cbb) &&
@@ -1961,50 +2020,118 @@ static void sb_ios_rasterize_snapshot_worker(SbIosFrameSnapshot *snap) {
         CGAffineTransform ctm = CGAffineTransformMake(0.0, -s, -s, 0.0, snap->landH * s, snap->landW * s);
         CGContextConcatCTM(ctx, ctm);
 
-        CGContextSetShouldAntialias(ctx, true);
         CGContextSetAllowsAntialiasing(ctx, true);
         CGContextSetInterpolationQuality(ctx, kCGInterpolationNone);
         CGContextSetLineJoin(ctx, kCGLineJoinBevel);
         CGContextSetLineCap(ctx, kCGLineCapButt);
-        CGContextSetLineWidth(ctx, 0.85);
 
-        if (snap->geomCount > 0) {
+        // 1. Snaplines & FOV (antialiased white curves/diagonals)
+        CGContextSetShouldAntialias(ctx, true);
+        CGContextSetLineWidth(ctx, 0.85);
+        if (snap->lineCount > 0 || snap->fovPath) {
             CGContextSetRGBStrokeColor(ctx, 1.0, 1.0, 1.0, 1.0);
             CGContextBeginPath(ctx);
-            for (int k = 0; k < snap->geomCount; k++) {
-                CGContextAddPath(ctx, snap->geomPaths[k]);
-            }
+            for (int k = 0; k < snap->lineCount; k++) CGContextAddPath(ctx, snap->linePaths[k]);
+            if (snap->fovPath) CGContextAddPath(ctx, snap->fovPath);
+            CGContextStrokePath(ctx);
+        }
+        if (snap->aimPath) {
+            CGContextSetLineWidth(ctx, 1.1);
+            CGContextSetRGBStrokeColor(ctx, 1.0, 0.88, 0.18, 0.95);
+            CGContextBeginPath(ctx);
+            CGContextAddPath(ctx, snap->aimPath);
             CGContextStrokePath(ctx);
         }
 
-        if (snap->hpCount > 0) {
+        // 2. Boxes (crisp axis-aligned 1.0pt white)
+        if (snap->boxCount > 0) {
             CGContextSetShouldAntialias(ctx, false);
-            CGContextSetRGBFillColor(ctx, 0.0, 1.0, 0.0, 1.0);
+            CGContextSetLineWidth(ctx, 1.0);
+            CGContextSetRGBStrokeColor(ctx, 1.0, 1.0, 1.0, 1.0);
             CGContextBeginPath(ctx);
-            for (int k = 0; k < snap->hpCount; k++) {
-                CGContextAddPath(ctx, snap->hpPaths[k]);
-            }
+            for (int k = 0; k < snap->boxCount; k++) CGContextAddPath(ctx, snap->boxPaths[k]);
+            CGContextStrokePath(ctx);
+        }
+
+        // 3. Health track & 3-tier gradient bars (axis-aligned crisp rects)
+        CGContextSetShouldAntialias(ctx, false);
+        if (snap->hpTrackPath) {
+            CGContextSetRGBFillColor(ctx, 0.04, 0.04, 0.05, 0.55);
+            CGContextBeginPath(ctx);
+            CGContextAddPath(ctx, snap->hpTrackPath);
+            CGContextFillPath(ctx);
+        }
+        if (snap->hpGreenPath) {
+            CGContextSetRGBFillColor(ctx, 0.16, 0.92, 0.33, 1.0);
+            CGContextBeginPath(ctx);
+            CGContextAddPath(ctx, snap->hpGreenPath);
+            CGContextFillPath(ctx);
+        }
+        if (snap->hpOrangePath) {
+            CGContextSetRGBFillColor(ctx, 1.0, 0.65, 0.06, 1.0);
+            CGContextBeginPath(ctx);
+            CGContextAddPath(ctx, snap->hpOrangePath);
+            CGContextFillPath(ctx);
+        }
+        if (snap->hpRedPath) {
+            CGContextSetRGBFillColor(ctx, 1.0, 0.13, 0.13, 1.0);
+            CGContextBeginPath(ctx);
+            CGContextAddPath(ctx, snap->hpRedPath);
             CGContextFillPath(ctx);
         }
 
+        // 4. Unified Pill Containers: dark right body + bright white left order badge
+        CGContextSetShouldAntialias(ctx, true);
         if (snap->nameBgPath) {
-            CGContextSetShouldAntialias(ctx, false);
-            CGContextSetRGBFillColor(ctx, 0.16, 0.16, 0.16, 0.82);
+            CGContextSetRGBFillColor(ctx, 0.055, 0.059, 0.075, 0.82);
             CGContextBeginPath(ctx);
             CGContextAddPath(ctx, snap->nameBgPath);
             CGContextFillPath(ctx);
         }
+        if (snap->pillOrderBgPath) {
+            CGContextSetRGBFillColor(ctx, 1.0, 1.0, 1.0, 0.94);
+            CGContextBeginPath(ctx);
+            CGContextAddPath(ctx, snap->pillOrderBgPath);
+            CGContextFillPath(ctx);
+        }
+        if (snap->pillDividerPath) {
+            CGContextSetShouldAntialias(ctx, false);
+            CGContextSetRGBFillColor(ctx, 1.0, 1.0, 1.0, 0.26);
+            CGContextBeginPath(ctx);
+            CGContextAddPath(ctx, snap->pillDividerPath);
+            CGContextFillPath(ctx);
+        }
 
+        // 5. Pill Text Layers: dark order index, white name, ice-blue distance
         CGContextSetShouldAntialias(ctx, true);
+        if (snap->pillOrderTextPath) {
+            CGContextSetRGBFillColor(ctx, 0.06, 0.06, 0.08, 1.0);
+            CGContextBeginPath(ctx);
+            CGContextAddPath(ctx, snap->pillOrderTextPath);
+            CGContextFillPath(ctx);
+        }
         if (snap->nameTextPath) {
             CGContextSetRGBFillColor(ctx, 1.0, 1.0, 1.0, 1.0);
             CGContextBeginPath(ctx);
             CGContextAddPath(ctx, snap->nameTextPath);
             CGContextFillPath(ctx);
         }
+        if (snap->pillDistTextPath) {
+            CGContextSetRGBFillColor(ctx, 0.86, 0.91, 1.0, 1.0);
+            CGContextBeginPath(ctx);
+            CGContextAddPath(ctx, snap->pillDistTextPath);
+            CGContextFillPath(ctx);
+        }
 
+        // 6. Alerts & Top Red Enemy Counter
+        if (snap->alertPath) {
+            CGContextSetRGBFillColor(ctx, 0.40, 0.76, 0.16, 0.95);
+            CGContextBeginPath(ctx);
+            CGContextAddPath(ctx, snap->alertPath);
+            CGContextFillPath(ctx);
+        }
         if (snap->counterPath) {
-            CGContextSetRGBFillColor(ctx, 1.0, 0.0, 0.0, 1.0);
+            CGContextSetRGBFillColor(ctx, 1.0, 0.15, 0.15, 1.0);
             CGContextBeginPath(ctx);
             CGContextAddPath(ctx, snap->counterPath);
             CGContextFillPath(ctx);

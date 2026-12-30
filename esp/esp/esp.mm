@@ -3829,63 +3829,20 @@ void set_aim_legit(uint64_t player, Quaternion rotation, float targetDistance) {
 // ============= END AIM LEGIT =================
 
 static UIFont *LoadCountFont(CGFloat size) {
-    static BOOL fontLoaded = NO;
-    static NSString *realFontName = @"Arial-BoldMT";
-    if (!fontLoaded) {
-        NSString *fontPath = [[[NSBundle mainBundle] bundlePath] stringByAppendingPathComponent:@"Font/count.ttf"];
-        if ([[NSFileManager defaultManager] fileExistsAtPath:fontPath]) {
-            CGDataProviderRef fontDataProvider = CGDataProviderCreateWithFilename([fontPath UTF8String]);
-            if (fontDataProvider) {
-                CGFontRef customFont = CGFontCreateWithDataProvider(fontDataProvider);
-                if (customFont) {
-                    CTFontManagerRegisterGraphicsFont(customFont, nil);
-                    NSString *postScriptName = (__bridge_transfer NSString *)CGFontCopyPostScriptName(customFont);
-                    if (postScriptName) { realFontName = postScriptName; }
-                    CGFontRelease(customFont);
-                }
-                CGDataProviderRelease(fontDataProvider);
-            }
-        }
-        fontLoaded = YES;
-    }
-    UIFont *font = [UIFont fontWithName:realFontName size:size];
-    return font ? font : [UIFont boldSystemFontOfSize:size];
+    return [UIFont systemFontOfSize:size weight:UIFontWeightBold];
 }
 
-// The font name the counter draws with, cached once.
-//
-// addText: keeps its own static copy of LoadCountFont(10).fontName and so does
-// this, and both go through the same loader, so the digits in the corner and the
-// nicknames over the boxes are one typeface. Rebuilding the UIFont per player per
-// frame just to read a name that never changes is not worth it.
-//
-// extern "C" on the definition, not just on the declaration in esp.h. espdraw.mm
-// calls this, and espdraw.mm is Objective-C++ while this is Objective-C++, so
-// without it the symbol is C++ mangled and the two sides do not meet: the header
-// promises an unmangled _ESPNameTextFontName and the definition supplies a
-// mangled one. That is an undefined symbol at link time, and -fsyntax-only
-// cannot see it, so it is checked here by hand every time.
 #ifdef __cplusplus
 extern "C" {
 #endif
 CTFontRef ESPNameTextCTFont(CGFloat size) {
     if (size <= 0.0f) size = 10.0f;
-    // System faces, in order of preference. Every one of these is in the iOS font
-    // registry on every device, which is the whole point.
-    //
-    // The first version of this asked UIFont for its fontName and handed that to
-    // CTFontCreateWithName. UIFont can resolve a face that CoreText's registry
-    // has never heard of, and when the lookup misses, CTFontCreateWithName does
-    // not fail: it returns a fallback whose glyphs are all 0. The advance sum
-    // then comes back 0, the caller concludes there is nothing to draw, and the
-    // path comes out empty. That is what was on screen: a plate, no glyphs.
-    //
-    // Menlo-Bold is first because it is heavy, monospaced and very legible at the
-    // small sizes a distant player needs, which is exactly what a name over a dark
-    // plate wants. The rest are fallbacks in descending weight.
+    CTFontRef sysBold = CTFontCreateUIFontForLanguage(kCTFontUIFontEmphasizedSystem, size, NULL);
+    if (sysBold) return sysBold;
     static const CFStringRef faces[] = {
-        CFSTR("Menlo-Bold"), CFSTR("HelveticaNeue-Bold"),
-        CFSTR("Helvetica-Bold"), CFSTR("Arial-BoldMT")
+        CFSTR("HelveticaNeue-Bold"),
+        CFSTR("Arial-BoldMT"),
+        CFSTR("Helvetica-Bold")
     };
     for (size_t i = 0; i < sizeof(faces) / sizeof(faces[0]); i++) {
         CTFontRef f = CTFontCreateWithName(faces[i], size, NULL);
@@ -3918,27 +3875,22 @@ static inline ESPGeometryBuffers ESPGeometryBuffersCreate(void) {
     buffers.alertPath = ESPCreateMutablePath();
     buffers.nameTextPath = ESPCreateMutablePath();
     buffers.nameBgPath = ESPCreateMutablePath();
+    buffers.pillOrderBgPath = ESPCreateMutablePath();
+    buffers.pillOrderTextPath = ESPCreateMutablePath();
+    buffers.pillDistTextPath = ESPCreateMutablePath();
+    buffers.pillDividerPath = ESPCreateMutablePath();
     
     buffers.boxDirty = buffers.boxBotDirty = buffers.boxKnockedDirty = NO;
     buffers.boneDirty = buffers.boneBotDirty = buffers.boneKnockedDirty = NO;
     buffers.snaplineDirty = buffers.snaplineBotDirty = buffers.snaplineKnockedDirty = NO;
-    // These three are what the fan relies on to decide whether its moveTo has been
-    // emitted, and they were left out of this initialiser when the fan landed. That
-    // is a real bug and it is the worst kind: the struct is a raw local with no
-    // memset, so the three bytes came back as stack garbage, and ESPAddFanRay only
-    // ever writes them true. So whether a fan got its moveTo depended on whatever
-    // the previous frame left in that stack slot, which is exactly a line that
-    // appears and disappears on its own while the camera is still. It also meant
-    // the commit's own claim that they "reset with the struct" was simply false.
-    //
-    // Initialising them here rather than in the struct declaration is deliberate:
-    // the struct is returned by value from a function and consumed by value, so a
-    // member initialiser would be a constructor on a C struct and would not
-    // compile the way the rest of this file expects.
     buffers.snaplineFanStarted = buffers.snaplineBotFanStarted = buffers.snaplineKnockedFanStarted = NO;
     buffers.hpFillGreenDirty = buffers.hpFillOrangeDirty = buffers.hpFillRedDirty = NO;
     buffers.bgFillBlackDirty = buffers.alertDirty = NO;
     buffers.nameTextDirty = NO;
+    buffers.pillOrderBgDirty = NO;
+    buffers.pillOrderTextDirty = NO;
+    buffers.pillDistTextDirty = NO;
+    buffers.pillDividerDirty = NO;
     return buffers;
 }
 
@@ -3962,6 +3914,8 @@ static inline void ESPGeometryBuffersRelease(ESPGeometryBuffers *buffers) {
     ESPReleasePath(buffers->hpFillOrangePath); ESPReleasePath(buffers->hpFillRedPath); 
     ESPReleasePath(buffers->bgFillBlackPath); ESPReleasePath(buffers->alertPath);
     ESPReleasePath(buffers->nameTextPath); ESPReleasePath(buffers->nameBgPath);
+    ESPReleasePath(buffers->pillOrderBgPath); ESPReleasePath(buffers->pillOrderTextPath);
+    ESPReleasePath(buffers->pillDistTextPath); ESPReleasePath(buffers->pillDividerPath);
 }
 
 static inline void MenuViewApplyPath(CAShapeLayer *layer, CGMutablePathRef path, bool dirty) {
@@ -4235,6 +4189,10 @@ void ESPSyncFromPrefs(void) {
 // a path set on the app side: it exists to be asked for. See ESPGeometryBuffers
 // in esp.h for why the plate is geometry and not a CATextLayer.
 @property (nonatomic, strong) CAShapeLayer *nameTextLayer;
+@property (nonatomic, strong) CAShapeLayer *pillOrderBgLayer;
+@property (nonatomic, strong) CAShapeLayer *pillOrderTextLayer;
+@property (nonatomic, strong) CAShapeLayer *pillDistTextLayer;
+@property (nonatomic, strong) CAShapeLayer *pillDividerLayer;
 
 @property (nonatomic, strong) NSMutableArray<CATextLayer *> *textLayerPool;
 @property (nonatomic, assign) NSUInteger activeTextLayerCount;
@@ -4312,6 +4270,10 @@ static void ESPViewAddImageCallback(void *context, UIImage *image, CGRect frame)
     self.alertNumBGLayer.path = nil; self.alertNumGreenLayer.path = nil;
     self.alertNumOrangeLayer.path = nil; self.alertNumRedLayer.path = nil;
     self.nameTextLayer.path = nil;
+    self.pillOrderBgLayer.path = nil;
+    self.pillOrderTextLayer.path = nil;
+    self.pillDistTextLayer.path = nil;
+    self.pillDividerLayer.path = nil;
     self.statusLayer.hidden = YES;
     [self resetReusableLayers];
 }
@@ -4586,6 +4548,10 @@ static void ESPDiagHeartbeat(void) {
     // streamer-mode toggle for no picture. It stays a bare retained layer whose
     // path is set by MenuViewApplyPath and read back over KVC.
     self.nameTextLayer = [self buildShapeLayerWithStroke:nil fill:[UIColor whiteColor] lineWidth:0 zPos:baseZ + 8];
+    self.pillOrderBgLayer = [self buildShapeLayerWithStroke:nil fill:[UIColor whiteColor] lineWidth:0 zPos:baseZ + 7];
+    self.pillOrderTextLayer = [self buildShapeLayerWithStroke:nil fill:[UIColor blackColor] lineWidth:0 zPos:baseZ + 8];
+    self.pillDistTextLayer = [self buildShapeLayerWithStroke:nil fill:[UIColor whiteColor] lineWidth:0 zPos:baseZ + 8];
+    self.pillDividerLayer = [self buildShapeLayerWithStroke:nil fill:[UIColor colorWithWhite:1.0f alpha:0.26f] lineWidth:0 zPos:baseZ + 8];
 
     NSArray *layers = @[self.bgFillBlackLayer, self.fovLayer, self.snaplineLayer, self.snaplineBotLayer, self.snaplineKnockedLayer, self.boneLayer, self.boneBotLayer, self.boneKnockedLayer, self.boxLayer, self.boxBotLayer, self.boxKnockedLayer, self.hpFillGreenLayer, self.hpFillOrangeLayer, self.hpFillRedLayer, self.alertLayer, self.aimAssistLayer, self.alertNumBGLayer, self.alertNumGreenLayer, self.alertNumOrangeLayer, self.alertNumRedLayer];
 
@@ -5008,6 +4974,10 @@ static inline uint64_t ESPPhaseNowUS(void) {
         // the same dirty flag the others use, so a frame that drew no names costs
         // nothing and a frame that did replaces the path.
         MenuViewApplyPath(self.nameTextLayer, showVisuals ? buffers.nameTextPath : nil, buffers.nameTextDirty);
+        MenuViewApplyPath(self.pillOrderBgLayer, showVisuals ? buffers.pillOrderBgPath : nil, buffers.pillOrderBgDirty);
+        MenuViewApplyPath(self.pillOrderTextLayer, showVisuals ? buffers.pillOrderTextPath : nil, buffers.pillOrderTextDirty);
+        MenuViewApplyPath(self.pillDistTextLayer, showVisuals ? buffers.pillDistTextPath : nil, buffers.pillDistTextDirty);
+        MenuViewApplyPath(self.pillDividerLayer, showVisuals ? buffers.pillDividerPath : nil, buffers.pillDividerDirty);
 
         // The dirty flags are read by the [APP-LAYER] diagnostic further down,
         // which runs after ESPGeometryBuffersRelease has freed the paths, so
@@ -5075,36 +5045,15 @@ static inline uint64_t ESPPhaseNowUS(void) {
         if (isCount && showVisuals) {
             NSString *countText;
             UIColor *countColor;
-            CGFloat fontSize;
-
-            // Red, and only red, for the count. It used to be green for the
-            // number and cyan or green for the word CLEAR, so the one thing on
-            // screen whose job is to be read at a glance was the only thing
-            // carrying three colours. Red is also the one that survives a bright
-            // sky, which is what most of these matches look like.
-            UIColor *redText = [UIColor colorWithRed:1.0f green:0.0f blue:0.0f alpha:1.0f];
+            CGFloat fontSize = 28.0f;
+            UIColor *redText = [UIColor colorWithRed:1.0f green:0.15f blue:0.15f alpha:1.0f];
 
             if (stats.realCount == 0 && stats.botCount == 0 && !stats.inMatch) {
-                // "--" only when there is no match to count, which is a different
-                // statement from "in a match with nobody in it". The two shared one
-                // branch and printed the same thing, so an empty lobby was
-                // indistinguishable from a game that had not loaded. Inside a match
-                // this falls through to the number below and prints 0, which is
-                // what a count of nobody looks like.
                 countText = @"--";
                 countColor = redText;
-                fontSize = 25.0f;
             } else {
-                // Just the number. This used to be "PLAYER [x] | BOT [y]" on the
-                // main path and plain "%d" on the Lite path, so the two ESP
-                // modes reported the same fact in two different shapes, and the
-                // longer one was 220 points wide for six glyphs' worth of
-                // information. A count is one number: real and bot are already
-                // distinguished on the box, which is what those two figures were
-                // for.
                 countText = [NSString stringWithFormat:@"%d", stats.realCount + stats.botCount];
                 countColor = redText;
-                fontSize = 25.0f;
             }
 
             if (![self.lastStatusString isEqualToString:countText]) {
@@ -5115,18 +5064,9 @@ static inline uint64_t ESPPhaseNowUS(void) {
                 self.statusLayer.font = (__bridge CFTypeRef)LoadCountFont(fontSize).fontName;
             }
 
-            // Tight frame around text only (was 200x50) — visual only; CATextLayer
-            // never receives touches, but keep bounds small and non-interactive flags set.
-            // 90, down from 220. The frame is sized for the string it holds and
-            // the string is one or three glyphs now, and CATextLayer centres
-            // within it, so the number lands in the same place either way. What
-            // changes is the band the overlay derives from it: the quarter turn
-            // turns the frame's width into the portrait rect's height, so 220
-            // was a 220 point tall band on a 390 point screen for a 25 point
-            // number.
-            CGFloat countWidth = 90.0f;
-            CGFloat countHeight = fontSize + 8.0f;
-            CGFloat yPos = isESP2 ? 30.0f : 25.0f;
+            CGFloat countWidth = 100.0f;
+            CGFloat countHeight = fontSize + 6.0f;
+            CGFloat yPos = 4.0f;
             CGFloat xPos = halfWidth - (countWidth * 0.5f);
 
             CGRect newStatusFrame = CGRectMake(xPos, yPos, countWidth, countHeight);
@@ -5134,7 +5074,6 @@ static inline uint64_t ESPPhaseNowUS(void) {
                 self.statusLayer.frame = newStatusFrame;
             }
             self.statusLayer.masksToBounds = NO;
-            // CALayer has no userInteraction; ensure parent views stay pass-through.
             if (self.statusLayer.hidden) self.statusLayer.hidden = NO;
         } else {
             if (!self.statusLayer.hidden) self.statusLayer.hidden = YES;
@@ -7024,7 +6963,7 @@ static void EspEmitStatusLine(void) {
                     if (s.isKnocked) fanStarted = &buffers->snaplineKnockedFanStarted;
                     else if (s.isBot) fanStarted = &buffers->snaplineBotFanStarted;
                     ESPAddFanRay(currentLinePath,
-                                 CGPointMake(screenCenter.x, 45.0f),
+                                 CGPointMake(screenCenter.x, 4.0f),
                                  CGPointMake(centerX, boxY),
                                  fanStarted);
 
@@ -7034,13 +6973,17 @@ static void EspEmitStatusLine(void) {
                         float hpPerc = Clamp01f((float)s.curHP / (float)s.maxHP);
                         CGMutablePathRef currentHpPath = buffers->hpFillGreenPath;
                         bool *hpDirtyFlag = &buffers->hpFillGreenDirty;
-                        if (hpPerc <= 0.35f) { currentHpPath = buffers->hpFillRedPath; hpDirtyFlag = &buffers->hpFillRedDirty; }
-                        else if (hpPerc <= 0.70f) { currentHpPath = buffers->hpFillOrangePath; hpDirtyFlag = &buffers->hpFillOrangeDirty; }
-                        float hpBarWidth = fmaxf(0.9f, fminf(2.8f, boxWidth * 0.09f));
+                        if (hpPerc < 0.30f) { currentHpPath = buffers->hpFillRedPath; hpDirtyFlag = &buffers->hpFillRedDirty; }
+                        else if (hpPerc < 0.65f) { currentHpPath = buffers->hpFillOrangePath; hpDirtyFlag = &buffers->hpFillOrangeDirty; }
+                        float hpBarWidth = fmaxf(1.4f, fminf(2.6f, boxWidth * 0.08f));
                         float hpBarHeight = boxHeight * hpPerc;
-                        float hpGap = fmaxf(1.0f, fminf(2.5f, boxWidth * 0.08f));
-                        float hpBarX = boxX - hpGap - hpBarWidth;
+                        float hpGap = fmaxf(1.8f, fminf(3.6f, boxWidth * 0.08f));
+                        float hpBarX = floorf(boxX - hpGap - hpBarWidth);
                         float hpBarY = boxY + (boxHeight - hpBarHeight);
+                        if (buffers->bgFillBlackPath) {
+                            CGPathAddRect(buffers->bgFillBlackPath, NULL, CGRectMake(hpBarX, boxY, hpBarWidth, boxHeight));
+                            buffers->bgFillBlackDirty = YES;
+                        }
                         CGPathAddRect(currentHpPath, NULL, CGRectMake(hpBarX, hpBarY, hpBarWidth, hpBarHeight));
                         *hpDirtyFlag = YES;
                     }

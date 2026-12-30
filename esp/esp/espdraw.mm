@@ -124,79 +124,152 @@ static inline void ESPAddCircle(CGMutablePathRef path, CGPoint center, CGFloat r
 // descent in the frame. That is the baseline sb_text_glyphs derives for the
 // counter, and it is why the text does not jump when the path replaces the
 // CATextLayer it used to be drawn by.
+static CTFontRef ESPCachedTextFont(CGFloat size, int *outSlot) {
+    static CTFontRef s_font[24] = {NULL};
+    static CGFloat s_size[24] = {0};
+    const int slot = (int)(size * 4.0) - 15;   // 3.75 -> 0, 9.50 -> 23
+    if (outSlot) *outSlot = -1;
+    if (slot >= 0 && slot < 24) {
+        if (outSlot) *outSlot = slot;
+        if (s_font[slot] && fabs(s_size[slot] - size) < 0.2) {
+            return s_font[slot];
+        }
+        CTFontRef made = ESPNameTextCTFont(size);
+        if (made) {
+            if (s_font[slot]) CFRelease(s_font[slot]);
+            s_font[slot] = made;
+            s_size[slot] = size;
+            return made;
+        }
+        return s_font[slot];
+    }
+    return ESPNameTextCTFont(size);
+}
+
+static double ESPMeasureTextWidth(NSString *s, CGFloat size) {
+    if (!s.length || size <= 0.5f) return 0.0;
+    int fontSlot = -1;
+    CTFontRef font = ESPCachedTextFont(size, &fontSlot);
+    if (!font) return 0.0;
+    enum { kMaxGlyphs = 48 };
+    if (s.length > (NSUInteger)kMaxGlyphs) s = [s substringToIndex:(NSUInteger)kMaxGlyphs];
+    const CFIndex n = (CFIndex)s.length;
+    if (n <= 0) { if (fontSlot < 0) CFRelease(font); return 0.0; }
+    UniChar ch[kMaxGlyphs];
+    [s getCharacters:ch range:NSMakeRange(0, (NSUInteger)n)];
+    CGGlyph glyphs[kMaxGlyphs];
+    CGSize advances[kMaxGlyphs];
+    double totalW = 0.0;
+    if (CTFontGetGlyphsForCharacters(font, ch, glyphs, n)) {
+        totalW = CTFontGetAdvancesForGlyphs(font, kCTFontOrientationHorizontal, glyphs, advances, n);
+    } else {
+        for (CFIndex i = 0; i < n; i++) {
+            CGGlyph g = 0;
+            CGSize adv = CGSizeZero;
+            if (CTFontGetGlyphsForCharacters(font, ch + i, &g, 1) && g != 0) {
+                CTFontGetAdvancesForGlyphs(font, kCTFontOrientationHorizontal, &g, &adv, 1);
+                totalW += adv.width;
+            } else {
+                CTFontRef fb = CTFontCreateForString(font, (__bridge CFStringRef)s, CFRangeMake(i, 1));
+                if (fb) {
+                    CGGlyph fg = 0;
+                    if (CTFontGetGlyphsForCharacters(fb, ch + i, &fg, 1) && fg != 0) {
+                        CTFontGetAdvancesForGlyphs(fb, kCTFontOrientationHorizontal, &fg, &adv, 1);
+                        totalW += adv.width;
+                    }
+                    CFRelease(fb);
+                }
+            }
+        }
+    }
+    if (fontSlot < 0) CFRelease(font);
+    return totalW;
+}
+
+static void ESPAddRoundedRectCorners(CGMutablePathRef path, CGRect r, CGFloat rad,
+                                     bool roundTL, bool roundTR, bool roundBL, bool roundBR) {
+    if (!path || r.size.width <= 0.0f || r.size.height <= 0.0f) return;
+    CGFloat maxR = fminf(r.size.width * 0.5f, r.size.height * 0.5f);
+    if (rad > maxR) rad = maxR;
+    if (rad <= 0.25f) {
+        CGPathAddRect(path, NULL, r);
+        return;
+    }
+    const CGFloat minX = CGRectGetMinX(r), maxX = CGRectGetMaxX(r);
+    const CGFloat minY = CGRectGetMinY(r), maxY = CGRectGetMaxY(r);
+    const CGFloat rTL = roundTL ? rad : 0.0f;
+    const CGFloat rTR = roundTR ? rad : 0.0f;
+    const CGFloat rBR = roundBR ? rad : 0.0f;
+    const CGFloat rBL = roundBL ? rad : 0.0f;
+
+    CGPathMoveToPoint(path, NULL, minX + rTL, minY);
+    CGPathAddLineToPoint(path, NULL, maxX - rTR, minY);
+    if (rTR > 0.0f) CGPathAddQuadCurveToPoint(path, NULL, maxX, minY, maxX, minY + rTR);
+    CGPathAddLineToPoint(path, NULL, maxX, maxY - rBR);
+    if (rBR > 0.0f) CGPathAddQuadCurveToPoint(path, NULL, maxX, maxY, maxX - rBR, maxY);
+    CGPathAddLineToPoint(path, NULL, minX + rBL, maxY);
+    if (rBL > 0.0f) CGPathAddQuadCurveToPoint(path, NULL, minX, maxY, minX, maxY - rBL);
+    CGPathAddLineToPoint(path, NULL, minX, minY + rTL);
+    if (rTL > 0.0f) CGPathAddQuadCurveToPoint(path, NULL, minX, minY, minX + rTL, minY);
+    CGPathCloseSubpath(path);
+}
+
 static void ESPAppendTextPath(CGMutablePathRef dst, NSString *s, CGRect frame, CGFloat size) {
     if (!dst || !s.length || size <= 0.5f) return;
     if (frame.size.width <= 0.0 || frame.size.height <= 0.0) return;
 
-    // One CTFont per half-point size, kept for the life of the process.
-    //
-    // This used to call ESPNameTextCTFont on every string, every player, every
-    // frame, and that is CTFontCreateWithName every time: a font database lookup
-    // plus a font object built from scratch, then released again straight after.
-    // At thirty players and two lines each that is three thousand six hundred
-    // creations a second, which is where the two second lag came from. The names
-    // were not stale, they were simply being computed three seconds behind the
-    // boxes, which are the same frame and do not pay this.
-    //
-    // dynFontSize runs from 4.5 to 10, so half-point steps put the whole range in
-    // a dozen entries. Keyed on the rounded value, so a size that lands on the
-    // same half point reuses the font and only the metrics differ by a fraction
-    // of a point, which is not visible at these sizes.
-    CTFontRef font = NULL;
     int fontSlot = -1;
-    {
-        static CTFontRef s_font[24] = {NULL};
-        static CGFloat s_size[24] = {0};
-        const int slot = (int)(size * 4.0) - 15;   // 3.75 -> 0, 8.75 -> 20
-        if (slot >= 0 && slot < 24) {
-            fontSlot = slot;
-            if (s_font[slot] && fabs(s_size[slot] - size) < 0.2) {
-                font = s_font[slot];
-            } else {
-                CTFontRef made = ESPNameTextCTFont(size);
-                if (made) {
-                    if (s_font[slot]) CFRelease(s_font[slot]);
-                    s_font[slot] = made;
-                    s_size[slot] = size;
-                    font = made;
-                }
-            }
-        } else {
-            font = ESPNameTextCTFont(size);
-        }
-    }
+    CTFontRef font = ESPCachedTextFont(size, &fontSlot);
     if (!font) return;
 
     enum { kMaxGlyphs = 48 };
     if (s.length > (NSUInteger)kMaxGlyphs) s = [s substringToIndex:(NSUInteger)kMaxGlyphs];
     const CFIndex n = (CFIndex)s.length;
-    if (n <= 0) return;   // font is cached, not owned here
+    if (n <= 0) { if (fontSlot < 0) CFRelease(font); return; }
 
     UniChar ch[kMaxGlyphs];
     [s getCharacters:ch range:NSMakeRange(0, (NSUInteger)n)];
 
     CGGlyph glyphs[kMaxGlyphs];
     CGSize advances[kMaxGlyphs];
-    if (!CTFontGetGlyphsForCharacters(font, ch, glyphs, n)) {
+    CTFontRef fbFonts[kMaxGlyphs] = {NULL};
+    double totalW = 0.0;
+    if (CTFontGetGlyphsForCharacters(font, ch, glyphs, n)) {
+        totalW = CTFontGetAdvancesForGlyphs(font, kCTFontOrientationHorizontal,
+                                           glyphs, advances, n);
+    } else {
         for (CFIndex i = 0; i < n; i++) {
             CGGlyph g = 0;
-            CTFontGetGlyphsForCharacters(font, ch + i, &g, 1);
-            glyphs[i] = g;
+            if (CTFontGetGlyphsForCharacters(font, ch + i, &g, 1) && g != 0) {
+                glyphs[i] = g;
+                CTFontGetAdvancesForGlyphs(font, kCTFontOrientationHorizontal, &g, &advances[i], 1);
+            } else {
+                CTFontRef fb = CTFontCreateForString(font, (__bridge CFStringRef)s, CFRangeMake(i, 1));
+                CGGlyph fg = 0;
+                if (fb && CTFontGetGlyphsForCharacters(fb, ch + i, &fg, 1) && fg != 0) {
+                    glyphs[i] = fg;
+                    fbFonts[i] = fb;
+                    CTFontGetAdvancesForGlyphs(fb, kCTFontOrientationHorizontal, &fg, &advances[i], 1);
+                } else {
+                    if (fb) CFRelease(fb);
+                    glyphs[i] = 0;
+                    advances[i] = CGSizeZero;
+                }
+            }
+            totalW += advances[i].width;
         }
     }
-
-    const double totalW = CTFontGetAdvancesForGlyphs(font, kCTFontOrientationHorizontal,
-                                                     glyphs, advances, n);
-    if (totalW <= 0.0) return;   // font is cached, not owned here
+    if (totalW <= 0.0) {
+        for (CFIndex i = 0; i < n; i++) if (fbFonts[i]) CFRelease(fbFonts[i]);
+        if (fontSlot < 0) CFRelease(font);
+        return;
+    }
 
     const double ascent  = CTFontGetAscent(font);
     const double descent = CTFontGetDescent(font);
     const double dx = frame.origin.x + (frame.size.width - totalW) * 0.5;
     const double dy = frame.origin.y + (frame.size.height + ascent + descent) * 0.5 - descent;
 
-    // Direct-mapped per-(fontSlot, glyph) y-flipped outline cache at (0,0) so
-    // CTFontCreatePathForGlyph runs once per unique character size instead of
-    // 200+ times per frame in a crowded match.
     enum { kGlyphCacheMask = 511 };
     typedef struct {
         int       slot;
@@ -209,7 +282,11 @@ static void ESPAppendTextPath(CGMutablePathRef dst, NSString *s, CGRect frame, C
     for (CFIndex i = 0; i < n; i++) {
         const CGGlyph gl = glyphs[i];
         if (gl != 0) {
-            if (fontSlot >= 0) {
+            if (fbFonts[i]) {
+                CGAffineTransform m = CGAffineTransformMake(1.0, 0.0, 0.0, -1.0, penX, dy);
+                CGPathRef g = CTFontCreatePathForGlyph(fbFonts[i], gl, &m);
+                if (g) { CGPathAddPath(dst, NULL, g); CGPathRelease(g); }
+            } else if (fontSlot >= 0) {
                 const uint32_t h = (((uint32_t)fontSlot * 131u) ^ (uint32_t)gl) & (uint32_t)kGlyphCacheMask;
                 CGPathRef basePath = NULL;
                 if (s_glyphCache[h].path &&
@@ -237,9 +314,10 @@ static void ESPAppendTextPath(CGMutablePathRef dst, NSString *s, CGRect frame, C
                 if (g) { CGPathAddPath(dst, NULL, g); CGPathRelease(g); }
             }
         }
+        if (fbFonts[i]) CFRelease(fbFonts[i]);
         penX += advances[i].width;
     }
-    // no CFRelease: the font is owned by the cache above and shared across frames
+    if (fontSlot < 0) CFRelease(font);
 }
 
 // drawRing, not aimbotEnabled. The flag used to be the aimbot's, and the
@@ -494,51 +572,13 @@ static void ESPRenderPawnCore(
     float y = minY;
     if (x + boxWidth < 0.0f || x > layerWidth || y + boxHeight < 0.0f || y > layerHeight) return;
 
-    CGFloat dynFontSize = fmaxf(4.5f, fminf(10.0f, 350.0f / fmaxf(dis, 1.0f)));
-
-    // The health bar's height and its gap off the top of the box, defined here
-    // rather than inside the health bar block because two things have to agree on
-    // them: the bar itself, and the name plate, which has to sit on exactly the
-    // line the bar's top edge is on so the two do not overlap. A literal written
-    // twice is a value that gets changed once.
-    const CGFloat barW   = fmaxf(0.9f, fminf(2.8f, boxWidth * 0.09f)); // mảnh hơn khi địch ở xa
-    const CGFloat barGap = fmaxf(1.0f, fminf(2.5f, boxWidth * 0.08f)); // bám sát mép trái box theo tỷ lệ khoảng cách
-    const CGFloat plateGap = 2.0f;     // khoảng cách từ đỉnh box lên đáy card tên
-
-    // Chiều dài thanh máu ở đầy máu, và chiều cao cố định của card tên.
-    //
-    // Cả hai đặt ở đây vì ba chỗ phải agree: thanh máu dùng nó làm chiều dài,
-    // card tên dùng chính chiều dài đó làm bề rộng, và bề cao card phải giữ
-    // đúng con số này. Một số viết ở ba nơi là một số sẽ được sửa một lần.
-    //
-    // barFullLen dài hơn boxWidth một chút. Trước đây nó bằng đúng boxWidth, tức
-    // thanh dài y hệt cạnh box và đọc ra như một đường viền dưới thay vì một
-    // thanh. Không có nền sau thanh nên kéo dài ra không vỡ gì: chỉ là rect xanh
-    // dài thêm.
-    const CGFloat barFullLen = boxWidth * 1.18f;
-
-    // Bề cao card tên: CỐ ĐỊNH, không theo khoảng cách.
-    //
-    // Trước đây plateH = dynFontSize * 0.86 + 4, và dynFontSize là
-    // clamp(350/dis, 4.5, 10) — tức bề cao card tăng lên khi đến gần và nhỏ đi
-    // khi lùi xa. Đó là điều không mong muốn: cùng một cái tên thì card phải
-    // luôn cao bằng nhau, người đọc không phải nhìn xem thẻ nào to thẻ nào nhỏ.
-    // Sửa ở đây chứ không sửa chỗ dùng, vì còn hai chỗ nữa phải theo.
-    const CGFloat kPlateHeight = 11.0f;
-
-    // ---------------------------------------------------------
-    // BONE — bỏ hẳn.
-    //
-    // Một người là 13 đoạn xương, mỗi đoạn là một CGPathAddLines riêng vì
-    // các đoạn không liền nhau. Đó là 13 remote call cho mỗi người, và log
-    // 13:32 ghi rõ sub=69 limb=56 calls=67: gần như toàn bộ khung hình là
-    // xương. Bỏ xương không chỉ cho đúng ngoại hình, nó cắt số call mà
-    // không thay đổi bất cứ thứ gì khác.
-    //
-    // Sáu lần đọc bộ nhớ lấy khớp tay chân cũng đi cùng, vì chúng chỉ tồn
-    // tại cho hình xương. Không có chúng thì khung hình đọc ít đi sáu địa
-    // chỉ mỗi người mỗi lần vẽ, ở một vòng lặp đang chạy 30 lần giây.
-    // ---------------------------------------------------------
+    const CGFloat barW   = fmaxf(1.4f, fminf(2.6f, boxWidth * 0.08f));
+    const CGFloat barGap = fmaxf(1.8f, fminf(3.6f, boxWidth * 0.08f));
+    const CGFloat sx = floorf(x);
+    const CGFloat sy = floorf(y);
+    const CGFloat sw = fmaxf(3.0f, roundf(boxWidth));
+    const CGFloat sh = fmaxf(6.0f, roundf(boxHeight));
+    const int orderIdx = g_PlayerDrawIndex++;
 
     // ---------------------------------------------------------
     // WEAPON
@@ -558,23 +598,103 @@ static void ESPRenderPawnCore(
         } else if (textCallback) {
             NSString *wname = WeaponNameForPlayerNS(PawnObject);
             if (wname && wname.length > 0) {
-                // [FIX LAG]: Cấp khung cố định và căn giữa bằng NO
                 textCallback(callbackContext, wname, CGRectMake(wCX - 50.0f, wTY - wIconH - 2, 100.0f, wIconH), [UIColor yellowColor], 6.5f, NO);
             }
         }
     }
 
+    // Unified PANELPC Pill Badge above Box: [ Order# | Name | Distance ]
+    CGFloat topAnchorY = sy;
+    if (isName || isDis) {
+        const CGFloat labelSize = fmaxf(6.5f, fminf(8.2f, 320.0f / fmaxf(dis, 1.0f)));
+        NSString *orderStr = [NSString stringWithFormat:@"%d", orderIdx];
+        NSString *midStr = nil;
+        if (isName) {
+            if (isBot) {
+                midStr = (Name.length > 0 && ![Name isEqualToString:@"BOT"])
+                    ? [NSString stringWithFormat:NSSENCRYPT("[BOT] %@"), Name]
+                    : NSSENCRYPT("[BOT]");
+            } else {
+                midStr = Name.length > 0 ? Name : NSSENCRYPT("Player");
+            }
+        }
+        NSString *distStr = isDis ? [NSString stringWithFormat:NSSENCRYPT("%dm"), (int)roundf(dis)] : nil;
+
+        const CGFloat leftTextW = (CGFloat)ESPMeasureTextWidth(orderStr, labelSize);
+        const CGFloat midTextW  = midStr ? (CGFloat)ESPMeasureTextWidth(midStr, labelSize) : 0.0f;
+        const CGFloat distTextW = distStr ? (CGFloat)ESPMeasureTextWidth(distStr, labelSize) : 0.0f;
+
+        const CGFloat padY = 2.2f;
+        const CGFloat leftPadX = 3.5f;
+        const CGFloat leftW = fmaxf(12.0f, leftTextW + leftPadX * 2.0f);
+        const CGFloat midPadX = 4.5f;
+        const CGFloat midW = midStr ? (midTextW + midPadX * 2.0f) : 0.0f;
+        const CGFloat rightPadX = 3.5f;
+        const CGFloat rightW = distStr ? (distTextW + rightPadX * 2.0f) : 0.0f;
+        const CGFloat totalW = leftW + midW + rightW;
+        const CGFloat pillH = ceilf(labelSize + padY * 2.0f);
+        const CGFloat startX = floorf(centerX - totalW * 0.5f);
+        const CGFloat plateY = floorf(sy - pillH - 3.5f);
+        topAnchorY = plateY;
+        const bool hasRightPill = (midW + rightW) > 0.5f;
+
+        if (buffers->pillOrderBgPath) {
+            ESPAddRoundedRectCorners(buffers->pillOrderBgPath,
+                                     CGRectMake(startX, plateY, leftW, pillH), 2.5f,
+                                     true, !hasRightPill, true, !hasRightPill);
+            buffers->pillOrderBgDirty = true;
+        }
+        if (buffers->pillOrderTextPath) {
+            ESPAppendTextPath(buffers->pillOrderTextPath, orderStr,
+                              CGRectMake(startX, plateY, leftW, pillH), labelSize);
+            buffers->pillOrderTextDirty = true;
+        }
+
+        if (hasRightPill && buffers->nameBgPath) {
+            ESPAddRoundedRectCorners(buffers->nameBgPath,
+                                     CGRectMake(startX + leftW, plateY, midW + rightW, pillH), 2.5f,
+                                     false, true, false, true);
+        }
+
+        if (midStr) {
+            if (buffers->nameTextPath) {
+                ESPAppendTextPath(buffers->nameTextPath, midStr,
+                                  CGRectMake(startX + leftW, plateY, midW, pillH), labelSize);
+                buffers->nameTextDirty = true;
+            }
+            if (textCallback) {
+                textCallback(callbackContext, midStr,
+                             CGRectMake(startX + leftW, plateY, midW, pillH),
+                             [UIColor whiteColor], labelSize, NO);
+            }
+        }
+
+        if (distStr) {
+            const CGFloat distStartX = startX + leftW + midW;
+            if (midStr && buffers->pillDividerPath) {
+                CGPathAddRect(buffers->pillDividerPath, NULL,
+                              CGRectMake(distStartX - 0.4f, plateY + 2.5f, 0.8f, fmaxf(1.0f, pillH - 5.0f)));
+                buffers->pillDividerDirty = true;
+            }
+            if (buffers->pillDistTextPath) {
+                ESPAppendTextPath(buffers->pillDistTextPath, distStr,
+                                  CGRectMake(distStartX, plateY, rightW, pillH), labelSize);
+                buffers->pillDistTextDirty = true;
+            }
+            if (textCallback) {
+                textCallback(callbackContext, distStr,
+                             CGRectMake(distStartX, plateY, rightW, pillH),
+                             [UIColor whiteColor], labelSize, NO);
+            }
+        }
+    }
+
     // ---------------------------------------------------------
-    // LINE
+    // SNAPLINE (Top-center origin -> topAnchorY of pill/box)
     // ---------------------------------------------------------
     if (isLine && !g_espCrowdNoLines) {
-        CGPoint lineStart = CGPointMake(layerWidth / 2.0f, 35.0f);
-        // The line ends on whatever is the topmost part of the target card. With
-        // names on, that is the bottom edge of the name plate (which sits on the
-        // top edge of the health bar), so the line touches the name instead of
-        // stopping at the box and leaving the plate floating above it. With names
-        // off there is no plate and the line goes to the box top, as before.
-        CGPoint lineEnd = CGPointMake(centerX, isName ? (y - plateGap) : y);
+        CGPoint lineStart = CGPointMake(layerWidth / 2.0f, 4.0f);
+        CGPoint lineEnd = CGPointMake(centerX, topAnchorY);
 
         if (isKnocked) { ESPAddFanRay(buffers->snaplineKnockedPath, lineStart, lineEnd, &buffers->snaplineKnockedFanStarted); buffers->snaplineKnockedDirty = true; }
         else if (isBot) { ESPAddFanRay(buffers->snaplineBotPath, lineStart, lineEnd, &buffers->snaplineBotFanStarted); buffers->snaplineBotDirty = true; }
@@ -585,141 +705,36 @@ static void ESPRenderPawnCore(
     // BOX
     // ---------------------------------------------------------
     if (isBox) {
-        CGRect boxRect = CGRectMake(x, y, boxWidth, boxHeight);
+        CGRect boxRect = CGRectMake(sx, sy, sw, sh);
         if (isKnocked) { CGPathAddRect(buffers->boxKnockedPath, NULL, boxRect); buffers->boxKnockedDirty = true; }
         else if (isBot) { CGPathAddRect(buffers->boxBotPath, NULL, boxRect); buffers->boxBotDirty = true; }
         else { CGPathAddRect(buffers->boxPath, NULL, boxRect); buffers->boxDirty = true; }
     }
 
     // ---------------------------------------------------------
-    // NAME PLATE — tên + "[Xm]", chữ trắng trên nền xám.
-    //
-    // Một plate cho mỗi người, hai path cho cả khung hình: một path chữ cho
-    // tất cả tên, một path nền cho tất cả plate. Mỗi path đi qua đúng một
-    // lần publish, và số lần đó không nhân với số người — cùng lý do
-    // snapline gộp thành một polyline.
-    //
-    // Vì sao là geometry chứ không phải CATextLayer: cửa sổ host chạy ở
-    // alpha 0 (StartESPHost trong esp/hud/DirectOverlay.mm) nên không thứ gì
-    // vẽ trong process này được nhìn thấy. Thứ duy nhất ra màn hình là
-    // CGPath đưa sang SpringBoard, nên tên phải là path. Cách dựng nét chữ:
-    // ESPAppendTextPath ở trên.
-    //
-    // addText: vẫn được gọi. Nó là lớp trong app nên vô hình, nhưng nó là
-    // lớp mà CATextLayer của app từng dùng, và hai cái không vẽ lên cùng
-    // một bề mặt: path chỉ đi sang SpringBoard. Bỏ đi là một thay đổi hành
-    // vi không ai yêu cầu, nên nó ở lại.
-    // ---------------------------------------------------------
-    NSString *plateName = nil;
-    if (isName && dis <= 100.0f) {
-        plateName = (isEspBot && isBot) ? NSSENCRYPT("BOT") : Name;
-        if (plateName.length == 0) plateName = nil;
-    }
-    NSString *plateDis = nil;
-    if (isDis) {
-        plateDis = [NSString stringWithFormat:NSSENCRYPT("[%dM]"), (int)dis];
-        if (plateDis.length == 0) plateDis = nil;
-    }
-
-    if (plateName && textCallback) {
-        // [FIX LAG]: Xóa sizeWithAttributes, căn giữa bằng cờ NO
-        textCallback(callbackContext, plateName, CGRectMake(centerX - 100.0f, y - dynFontSize - 6.0f, 200.0f, dynFontSize + 4.0f), [UIColor yellowColor], dynFontSize, NO);
-    }
-    if (plateDis && textCallback) {
-        // [FIX LAG]: Xóa sizeWithAttributes, căn giữa bằng cờ NO
-        textCallback(callbackContext, plateDis, CGRectMake(centerX - 100.0f, y + boxHeight + 2.0f, 200.0f, dynFontSize + 4.0f), [UIColor whiteColor], dynFontSize, NO);
-    }
-
-    if (plateName || plateDis) {
-        // The name and the distance are set a little under the ESP's own type
-        // size. dynFontSize also sizes the health bar and the box, so changing
-        // it there would move everything for a request that was only about the
-        // text. 0.86 is small enough to read as secondary and large enough to
-        // stay legible at the far end where dynFontSize is already at its 4.5
-        // floor and the whole tag is three characters.
-        // Clamped to fit the fixed card. Without the clamp a close target gets
-        // nameSize 8.6 against an 11pt card and the glyphs run out through the
-        // bottom, which is the overflow the fixed height would otherwise trade in.
-        const CGFloat nameSize = fminf(dynFontSize * 0.86f, kPlateHeight - 4.0f);
-        const CGFloat lineH = kPlateHeight;
-
-        // The plate covers the NAME only. The distance is not on it and does not
-        // have a background at all, because the distance belongs under the feet
-        // and the feet are below the box, so a plate that held both would either
-        // have to stretch across the box or sit nowhere useful.
-        const CGFloat plateH = plateName ? lineH : 0.0f;
-
-        // The name plate's bottom edge is exactly the top edge of the health bar,
-        // which is y - barGap - barH. That is the answer to "sit on the top edge
-        // of the box without covering the health bar": barGap + barH is precisely
-        // the part the bar already occupies, so leaving it clear is not a gap and
-        // not an overlap. Both places read the same barGap and barH, so the
-        // number cannot drift away from the bar.
-        const CGFloat plateBottom = y - plateGap;
-
-        // Width is barFullLen -- the health bar's full length, not its health-
-        // scaled fill and not boxWidth -- so the card sits exactly as wide as the
-        // bar it belongs to. Both are centred on centerX now. The bar used to be
-        // anchored at the box's left edge (x) while being 18% longer than the box,
-        // so its centre sat 0.09*boxWidth to the right of the box centre and the
-        // plate, which followed the bar's centre, was visibly off to the right.
-        //
-        // The charsW floor stays. It is not a contradiction of "as wide as the
-        // bar": at range the bar is a few points long and a name cannot be drawn
-        // inside that at any point size, so the card grows only when the name
-        // genuinely does not fit and never shrinks below the bar. Estimated from
-        // the character count rather than a measured advance, because measuring
-        // means laying the string out first and the card has to exist before the
-        // glyphs go in.
-        const CGFloat charsW = (CGFloat)plateName.length * nameSize * 0.62f + 8.0f;
-        const CGFloat plateW = (barFullLen > charsW) ? barFullLen : charsW;
-        const CGRect plate = CGRectMake(centerX - plateW * 0.5f,
-                                        plateBottom - plateH, plateW, plateH);
-
-        // CGPathAddRect, not CGPathAddEllipseInRect: four distinct corners is
-        // what the SpringBoard decoder batches into the shared CGPathAddRects,
-        // so every plate in a frame is still one call.
-        //
-        // Only when there is a name. The plate is the name's background, so
-        // switching the name pref off has to take the background with it, and a
-        // plate drawn for a player who has no name would be a grey bar over
-        // nothing.
-        if (plateName && buffers->nameBgPath) {
-            CGPathAddRect(buffers->nameBgPath, NULL, plate);
-        }
-
-        // The name sits inside its plate. The distance does not: it goes under
-        // the feet, y + boxHeight, clear of the box outline, and it has no
-        // background because there is no plate there. Same font, same size and
-        // the same centring as the CATextLayer path above, so neither line jumps
-        // position when the other is switched off.
-        if (plateName) {
-            ESPAppendTextPath(buffers->nameTextPath, plateName,
-                              CGRectMake(plate.origin.x, plate.origin.y,
-                                         plate.size.width, lineH), nameSize);
-        }
-        if (plateDis) {
-            const CGFloat disW = (CGFloat)plateDis.length * nameSize * 0.62f + 8.0f;
-            ESPAppendTextPath(buffers->nameTextPath, plateDis,
-                              CGRectMake(centerX - disW * 0.5f, y + boxHeight + 2.0f,
-                                         disW, lineH), nameSize);
-        }
-        buffers->nameTextDirty = true;
-    }
-
-    // ---------------------------------------------------------
-    // THANH MÁU — dọc bên trái khung địch, bản to rõ nét (Mizze _0xEDR2862_.mm).
+    // HEALTH BAR (Vertical left side with dark track + 3-tier gradient)
     // ---------------------------------------------------------
     if (isHealth && validMaxHP) {
         float healthRatio = Clamp01f((float)CurHP / (float)MaxHP);
-        const CGFloat barFillH = boxHeight * healthRatio;
-        const CGFloat barLeft = x - barGap - barW;
-        const CGFloat barTop = y + (boxHeight - barFillH);
+        const CGFloat barFillH = sh * healthRatio;
+        const CGFloat barLeft = floorf(sx - barGap - barW);
 
+        if (buffers->bgFillBlackPath) {
+            CGPathAddRect(buffers->bgFillBlackPath, NULL, CGRectMake(barLeft, sy, barW, sh));
+            buffers->bgFillBlackDirty = true;
+        }
         if (barFillH >= 0.5f) {
-            CGPathAddRect(buffers->hpFillGreenPath, NULL,
-                          CGRectMake(barLeft, barTop, barW, barFillH));
-            buffers->hpFillGreenDirty = true;
+            CGMutablePathRef hpTarget = buffers->hpFillGreenPath;
+            bool *hpDirtyFlag = &buffers->hpFillGreenDirty;
+            if (healthRatio < 0.30f) {
+                hpTarget = buffers->hpFillRedPath;
+                hpDirtyFlag = &buffers->hpFillRedDirty;
+            } else if (healthRatio < 0.65f) {
+                hpTarget = buffers->hpFillOrangePath;
+                hpDirtyFlag = &buffers->hpFillOrangeDirty;
+            }
+            CGPathAddRect(hpTarget, NULL, CGRectMake(barLeft, sy + (sh - barFillH), barW, barFillH));
+            *hpDirtyFlag = true;
         }
     }
 }
