@@ -154,6 +154,10 @@
 }
 
 - (void)start {
+    [self startAndWait:0.0];
+}
+
+- (void)startAndWait:(NSTimeInterval)timeoutSeconds {
     // Gated here rather than at the call sites. There are four callers — the
     // app delegate on foreground and on background, KernelBoot stage 4, and
     // StartESPHost — and gating each one means a new caller quietly gets a
@@ -161,12 +165,21 @@
     extern BOOL ESPPrefsBool(NSString *key, BOOL defaultValue);
     if (!ESPPrefsBool(@"KeepAliveOn", YES)) return;
 
+    dispatch_semaphore_t sem = (timeoutSeconds > 0.0 && ![NSThread isMainThread])
+        ? dispatch_semaphore_create(0)
+        : nil;
+
     if (_running) {
         // Already marked running — still ensure player alive (idempotent).
         dispatch_async(dispatch_get_main_queue(), ^{
             if (!self->_player.isPlaying) [self startPlayerOnMain];
             if (self->_bgTask == UIBackgroundTaskInvalid) [self renewBackgroundTask];
+            if (sem) dispatch_semaphore_signal(sem);
         });
+        if (sem) {
+            dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW,
+                                                       (int64_t)(timeoutSeconds * NSEC_PER_SEC)));
+        }
         return;
     }
     _running = YES;
@@ -176,7 +189,12 @@
         [self renewBackgroundTask];
         [self installAudioObservers];
         NSLog(@"[KeepAlive] started (valid WAV + bgTask)");
+        if (sem) dispatch_semaphore_signal(sem);
     });
+    if (sem) {
+        dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW,
+                                                   (int64_t)(timeoutSeconds * NSEC_PER_SEC)));
+    }
 }
 
 - (void)stop {

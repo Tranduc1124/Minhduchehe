@@ -771,7 +771,7 @@ static void rc_clear_in_mach_exception_on(uint64_t addr)
 
 static void rc_prepare_exception_reply(uint64_t threadAddr)
 {
-    if (!terminus_is_active() || off_thread_machine_flags == 0 || off_thread_options == 0) {
+    if (!terminus_is_active() || off_thread_options == 0) {
         return;
     }
     if (g_RC_creatingExtraThread && !g_RC_originalThreadOnly &&
@@ -1113,11 +1113,17 @@ bool set_exception_port_on_thread(mach_port_t exceptionPort, uint64_t currThread
     }
     thread_set_mutex(g_RC_dummyThreadAddr, unlockVal);
 
-    // Non-zero benign mask + valid behavior/flavor forces thread_mtx_lock -> unlock,
-    // which triggers turnstile_wakeup for the waiting helper thread.
-    kern_return_t krWake = thread_set_exception_ports(g_RC_dummyThreadMach, EXC_MASK_ARITHMETIC,
-                                                      MACH_PORT_NULL, EXCEPTION_STATE | MACH_EXCEPTION_CODES,
-                                                      ARM_THREAD_STATE64);
+    // thread_suspend + thread_resume directly lock and unlock dummyThread's mutex
+    // (thread_hold/thread_release -> turnstile_wakeup) while keeping its suspend
+    // count balanced, without invoking MACF/AMFI or task_lock (which causes an
+    // AB-BA lock inversion against concurrent task_policy_set callers).
+    kern_return_t krWake = thread_suspend(g_RC_dummyThreadMach);
+    if (krWake == KERN_SUCCESS) {
+        kern_return_t krResume = thread_resume(g_RC_dummyThreadMach);
+        if (krResume != KERN_SUCCESS) {
+            krWake = krResume;
+        }
+    }
 
     int helperExited = 0;
     int wakeWaitedMS = 0;

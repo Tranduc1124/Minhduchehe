@@ -166,7 +166,7 @@ static void boot_start_esp_host(void) {
     });
 }
 
-static void boot_start_sb_overlay(void) {
+static void boot_start_sb_overlay(BOOL withESPHost) {
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         BOOL vmOK = boot_verify_local_vm_remap();
         int rcSelf = rc_run_local_self_test();
@@ -174,6 +174,9 @@ static void boot_start_sb_overlay(void) {
             L(@"ERR Local self-check failed (vm=%d rc=%d) — host untouched.",
               (int)vmOK, rcSelf);
             return;
+        }
+        if (withESPHost) {
+            boot_start_esp_host();
         }
 
         static const useconds_t delaysUS[] = {0, 500000, 1500000, 2500000}; // 0s, 0.5s, 2.0s, 4.5s cumulative
@@ -221,14 +224,13 @@ static void kernelBootStartEx(BOOL kernelOnly) {
     }
     if (g_ready) {
         L(@"OK Already booted — re-establishing SpringBoard overlay + ESP host.");
-        [[KeepAlive shared] start];
+        [[KeepAlive shared] startAndWait:1.5];
         // A kernel-only boot after the fact must not drag the overlay back up.
         if (kernelOnly) {
             L(@"OK Kernel already ready — nothing else to do.");
             return;
         }
-        boot_start_sb_overlay();
-        boot_start_esp_host();
+        boot_start_sb_overlay(YES);
         return;
     }
 
@@ -306,7 +308,7 @@ static void kernelBootStartEx(BOOL kernelOnly) {
         L(@"OK Kernel memory r/w acquired.");
 
         L(@"RUN 4/6 Initializing Background KeepAlive");
-        [[KeepAlive shared] start];
+        [[KeepAlive shared] startAndWait:1.5];
         L(@"OK KeepAlive started.");
 
         // Everything below this point is what puts the box on screen. A
@@ -356,12 +358,11 @@ static void kernelBootStartEx(BOOL kernelOnly) {
             L(@"RUN Start requested while booting — continuing past kernel-only.");
             g_startESPAfterBoot = NO;
         }
-        boot_start_sb_overlay();
+        boot_start_sb_overlay(YES);
         L(@"OK SpringBoard session pending (background).");
 
         L(@"RUN 6/6 Starting hidden ESP host (mirror → SpringBoard)");
-        boot_start_esp_host();
-        L(@"OK ESP host started — draw only via SpringBoard.");
+        L(@"OK ESP host scheduled after local verification.");
         g_startESPAfterBoot = NO;
         g_ready = YES;
         g_booting = NO;

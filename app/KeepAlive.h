@@ -11,9 +11,10 @@
 
 @interface KeepAlive : NSObject
 + (instancetype)shared;
-// start silent-audio keepalive; call when ESP overlay turns on
+// start silent-audio keepalive; call when host session turns on
 - (void)start;
-// stop; call when ESP overlay turns off
+- (void)startAndWait:(NSTimeInterval)timeoutSeconds;
+// stop; call when host session turns off
 - (void)stop;
 - (BOOL)running;
 @end
