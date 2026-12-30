@@ -5,4 +5,5 @@
 @property (nonatomic, strong, nullable) UIWindow *window;
 
 - (void)showLicenseScreenWithReason:(nullable NSString *)reason autoVerify:(BOOL)autoVerify;
+- (void)showMainTabsAnimated:(BOOL)animated;
 @end

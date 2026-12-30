@@ -14,6 +14,7 @@
 @property (nonatomic, strong) UITextField *keyField;
 @property (nonatomic, strong) UIButton *pasteBtn;
 @property (nonatomic, strong) UIButton *activateBtn;
+@property (nonatomic, strong) UIButton *gateBtn;
 @property (nonatomic, strong) UIActivityIndicatorView *spinner;
 @property (nonatomic, strong) UIView *statusCard;
 @property (nonatomic, strong) UIImageView *statusIcon;
@@ -50,7 +51,17 @@
         [content.widthAnchor constraintEqualToAnchor:_scrollView.frameLayoutGuide.widthAnchor],
     ]];
 
-    // Header badge
+    UIButton *closeBtn = nil;
+    if (_allowManualDismiss) {
+        closeBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+        [closeBtn setTitle:@"Đóng" forState:UIControlStateNormal];
+        closeBtn.titleLabel.font = MDThemeFont(15.0f, UIFontWeightSemibold);
+        [closeBtn setTitleColor:MDThemeMuted() forState:UIControlStateNormal];
+        [closeBtn addTarget:self action:@selector(closeTapped) forControlEvents:UIControlEventTouchUpInside];
+        closeBtn.translatesAutoresizingMaskIntoConstraints = NO;
+        [content addSubview:closeBtn];
+    }
+
     UIView *iconWrap = [[UIView alloc] init];
     iconWrap.backgroundColor = MDThemeAccentSoft(0.14f);
     iconWrap.layer.cornerRadius = 16.0f;
@@ -74,7 +85,7 @@
     [content addSubview:titleLbl];
 
     UILabel *subLbl = [[UILabel alloc] init];
-    subLbl.text = @"Xác thực License theo UUID thiết bị";
+    subLbl.text = _allowManualDismiss ? @"Đổi hoặc gia hạn License Key mới" : @"Xác thực bản quyền qua máy chủ bảo mật";
     subLbl.font = MDThemeFont(14.0f, UIFontWeightRegular);
     subLbl.textColor = MDThemeMuted();
     subLbl.textAlignment = NSTextAlignmentCenter;
@@ -82,7 +93,6 @@
     subLbl.translatesAutoresizingMaskIntoConstraints = NO;
     [content addSubview:subLbl];
 
-    // Status Banner
     _statusCard = [[UIView alloc] init];
     _statusCard.backgroundColor = MDThemePanel();
     _statusCard.layer.cornerRadius = 12.0f;
@@ -103,7 +113,6 @@
     _statusLabel.translatesAutoresizingMaskIntoConstraints = NO;
     [_statusCard addSubview:_statusLabel];
 
-    // Main Activation Card
     UIView *card = [[UIView alloc] init];
     card.backgroundColor = MDThemePanel();
     card.layer.cornerRadius = 16.0f;
@@ -172,7 +181,6 @@
     _keyField.clearButtonMode = UITextFieldViewModeWhileEditing;
     _keyField.returnKeyType = UIReturnKeyGo;
     _keyField.delegate = self;
-    _keyField.text = [MDLicenseManager shared].currentKey ?: @"";
     _keyField.translatesAutoresizingMaskIntoConstraints = NO;
     [fieldBox addSubview:_keyField];
 
@@ -205,14 +213,13 @@
     _spinner.translatesAutoresizingMaskIntoConstraints = NO;
     [_activateBtn addSubview:_spinner];
 
-    UILabel *footnote = [[UILabel alloc] init];
-    footnote.text = @"UUID giữ nguyên kể cả khi xoá và cài lại app.";
-    footnote.font = MDThemeFont(12.0f, UIFontWeightRegular);
-    footnote.textColor = MDThemeMuted();
-    footnote.textAlignment = NSTextAlignmentCenter;
-    footnote.numberOfLines = 0;
-    footnote.translatesAutoresizingMaskIntoConstraints = NO;
-    [content addSubview:footnote];
+    _gateBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+    [_gateBtn setTitle:@"Mở cổng xác thực bản quyền" forState:UIControlStateNormal];
+    _gateBtn.titleLabel.font = MDThemeFont(13.5f, UIFontWeightSemibold);
+    [_gateBtn setTitleColor:MDThemeAccent() forState:UIControlStateNormal];
+    [_gateBtn addTarget:self action:@selector(reopenGateTapped) forControlEvents:UIControlEventTouchUpInside];
+    _gateBtn.translatesAutoresizingMaskIntoConstraints = NO;
+    [content addSubview:_gateBtn];
 
     UIButton *contactBtn = nil;
     if (MDBrandShowContact()) {
@@ -225,8 +232,15 @@
         [content addSubview:contactBtn];
     }
 
+    if (closeBtn) {
+        [NSLayoutConstraint activateConstraints:@[
+            [closeBtn.topAnchor constraintEqualToAnchor:content.topAnchor constant:14.0f],
+            [closeBtn.trailingAnchor constraintEqualToAnchor:content.trailingAnchor constant:-18.0f],
+        ]];
+    }
+
     [NSLayoutConstraint activateConstraints:@[
-        [iconWrap.topAnchor constraintEqualToAnchor:content.topAnchor constant:38.0f],
+        [iconWrap.topAnchor constraintEqualToAnchor:content.topAnchor constant:42.0f],
         [iconWrap.centerXAnchor constraintEqualToAnchor:content.centerXAnchor],
         [iconWrap.widthAnchor constraintEqualToConstant:56.0f],
         [iconWrap.heightAnchor constraintEqualToConstant:56.0f],
@@ -302,20 +316,19 @@
         [_spinner.trailingAnchor constraintEqualToAnchor:_activateBtn.trailingAnchor constant:-16.0f],
         [_spinner.centerYAnchor constraintEqualToAnchor:_activateBtn.centerYAnchor],
 
-        [footnote.topAnchor constraintEqualToAnchor:card.bottomAnchor constant:14.0f],
-        [footnote.leadingAnchor constraintEqualToAnchor:content.leadingAnchor constant:24.0f],
-        [footnote.trailingAnchor constraintEqualToAnchor:content.trailingAnchor constant:-24.0f],
+        [_gateBtn.topAnchor constraintEqualToAnchor:card.bottomAnchor constant:16.0f],
+        [_gateBtn.centerXAnchor constraintEqualToAnchor:content.centerXAnchor],
     ]];
 
     if (contactBtn) {
         [NSLayoutConstraint activateConstraints:@[
-            [contactBtn.topAnchor constraintEqualToAnchor:footnote.bottomAnchor constant:12.0f],
+            [contactBtn.topAnchor constraintEqualToAnchor:_gateBtn.bottomAnchor constant:10.0f],
             [contactBtn.centerXAnchor constraintEqualToAnchor:content.centerXAnchor],
             [contactBtn.bottomAnchor constraintEqualToAnchor:content.bottomAnchor constant:-28.0f],
         ]];
     } else {
         [NSLayoutConstraint activateConstraints:@[
-            [footnote.bottomAnchor constraintEqualToAnchor:content.bottomAnchor constant:-28.0f],
+            [_gateBtn.bottomAnchor constraintEqualToAnchor:content.bottomAnchor constant:-28.0f],
         ]];
     }
 
@@ -329,6 +342,10 @@
     if (_autoCheckingSavedKey) {
         [self beginAutoVerifySavedKey];
     }
+}
+
+- (void)closeTapped {
+    [self dismissViewControllerAnimated:YES completion:nil];
 }
 
 - (void)dismissKeyboard {
@@ -345,6 +362,7 @@
     _activateBtn.alpha = loading ? 0.85f : 1.0f;
     _keyField.enabled = !loading;
     _pasteBtn.enabled = !loading;
+    _gateBtn.enabled = !loading;
     if (loading) {
         [_activateBtn setTitle:title forState:UIControlStateNormal];
         [_spinner startAnimating];
@@ -377,24 +395,30 @@
 }
 
 - (void)beginAutoVerifySavedKey {
-    [self setLoading:YES title:@"Đang kiểm tra Key..."];
-    [self showStatus:@"Đang xác thực thiết bị với máy chủ..." isError:NO];
-
+    [self showStatus:@"Đang đồng bộ xác thực với cổng bản quyền..." isError:NO];
     __weak __typeof(self) weakSelf = self;
-    [[MDLicenseManager shared] verifySavedKeyWithCompletion:^(BOOL ok, NSString *code, NSString *message) {
+    [[MDLicenseManager shared] verifySavedKeyWithCompletion:^(BOOL ok, __unused NSString *code, NSString *message) {
         __strong __typeof(weakSelf) self = weakSelf;
         if (!self) return;
-        [self setLoading:NO title:@"Kích hoạt Key"];
         if (ok) {
             [self showStatus:@"Xác thực thành công!" isError:NO];
             if (self.onAuthorized) self.onAuthorized();
         } else {
-            if ([code isEqualToString:@"NO_KEY"]) {
-                [self showStatus:@"" isError:NO];
-            } else {
-                [self showStatus:message isError:YES];
-            }
+            [self showStatus:message isError:NO];
         }
+    }];
+}
+
+- (void)reopenGateTapped {
+    __weak __typeof(self) weakSelf = self;
+    [[MDLicenseManager shared] startWithAuthorizedHandler:^{
+        __strong __typeof(weakSelf) self = weakSelf;
+        if (!self) return;
+        if (self.onAuthorized) self.onAuthorized();
+    } revokedHandler:^(NSString *reason) {
+        __strong __typeof(weakSelf) self = weakSelf;
+        if (!self) return;
+        [self showStatus:reason isError:YES];
     }];
 }
 

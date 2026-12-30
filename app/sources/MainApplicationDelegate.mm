@@ -6,10 +6,12 @@
 #import "LicenseViewController.h"
 #import "MDLicenseManager.h"
 #import "MDDeviceUUID.h"
+#import "MDShield.h"
 #import "MDTheme.h"
 #import "MDUI.h"
 #import "MDLog.h"
 #import "ESPPrefs.h"
+#import "APIClient.h"
 #import "../../kexploit/terminus_bridge.h"
 #import "KeepAlive.h"
 #import "HUDHelper.h"
@@ -17,11 +19,6 @@
 #import "SpringBoardOverlay.h"
 #import "../KernelBoot.h"
 
-// The custom accent picker is gone, but an install that used it has
-// AppAccentMode=1 and an RGB triple on disk. The app's own MDTheme ignores
-// them now; ModMenuViewController.mm has its own copy of those tokens and is
-// frozen, so it would still pick the old colour up. Clearing the keys once
-// here puts both halves back on mint.
 static void MDResetAccentPrefs(void) {
     if (ESPPrefsFloat(@"AppAccentMode", 0.0f) == 0.0f &&
         ESPPrefsFloat(@"AppAccentColorR", -1.0f) < 0.0f &&
@@ -91,26 +88,21 @@ static void MDResetAccentPrefs(void) {
 }
 
 - (BOOL)application:(UIApplication *)application didFinishLaunchingWithOptions:(NSDictionary<UIApplicationLaunchOptionsKey,id> *)launchOptions {
+    (void)application;
+    (void)launchOptions;
+
+    MDShieldEnforceIntegrityOrTerminate("did_finish_launching");
+    MDShieldStartWatchdog();
+
     MDResetAccentPrefs();
     MDThemeLoadFromPrefs();
 
     self.window = [[UIWindow alloc] initWithFrame:[UIScreen mainScreen].bounds];
-    // The app is light-only. UIViewControllerBasedStatusBarAppearance is
-    // false in Info.plist, so the window's style also decides the status bar.
     self.window.overrideUserInterfaceStyle = UIUserInterfaceStyleLight;
     self.window.backgroundColor = MDThemeBg();
 
-    // KernelBoot has a single C callback, so the sink goes in once here
-    // rather than per screen. Both log views read the same buffer.
     [MDLog attachKernelBoot];
 
-    // Drop the optimistic flag when nothing is actually running. App_LocalHUDState
-    // is written the moment the user taps Activate and is what makes the Game
-    // tab turn into a Stop button without waiting for a poll. It also survives
-    // the process that wrote it, so a kernel-only launch used to open on a Stop
-    // button for a session that had ended long ago: the first tap killed
-    // nothing and the second one started the real thing.
-    // Clean up any leftover background -hud helper from an earlier force-killed run.
     SetHUDEnabled(NO);
     if (!ESPRealSessionRunning() && ESPPrefsBool(@"App_LocalHUDState", NO)) {
         ESPPrefsSetBool(@"App_LocalHUDState", NO);
@@ -122,14 +114,29 @@ static void MDResetAccentPrefs(void) {
                                                  name:MDThemeDidChangeNotification
                                                object:nil];
 
-    BOOL hasSavedKey = (MDLoadPersistedLicenseKey().length > 0);
-    [self showLicenseScreenWithReason:nil autoVerify:hasSavedKey];
+    [self showLicenseScreenWithReason:nil autoVerify:NO];
     [self.window makeKeyAndVisible];
+
+    __weak __typeof(self) weakSelf = self;
+    [[MDLicenseManager shared] startWithAuthorizedHandler:^{
+        __strong __typeof(weakSelf) self = weakSelf;
+        if (!self) return;
+        [self showMainTabsAnimated:YES];
+    } revokedHandler:^(NSString *reason) {
+        __strong __typeof(weakSelf) self = weakSelf;
+        if (!self) return;
+        StopESPSession();
+        ESPPrefsSetBool(@"App_LocalHUDState", NO);
+        ESPPrefsSync();
+        [MDLog appendLine:[NSString stringWithFormat:@"ERR License revoked: %@", reason]];
+        [self showLicenseScreenWithReason:reason autoVerify:NO];
+    }];
 
     return YES;
 }
 
 - (void)showMainTabsAnimated:(BOOL)animated {
+    MDShieldEnforceIntegrityOrTerminate("show_tabs");
     if (![[MDLicenseManager shared] isAuthorized]) return;
 
     if (!_tabController) {
@@ -150,15 +157,6 @@ static void MDResetAccentPrefs(void) {
         swap();
     }
 
-    __weak __typeof(self) weakSelf = self;
-    [[MDLicenseManager shared] startPeriodicCheckWithRevokedHandler:^(NSString *reason) {
-        __strong __typeof(weakSelf) self = weakSelf;
-        if (!self) return;
-        StopESPSession();
-        [MDLog appendLine:[NSString stringWithFormat:@"ERR License revoked: %@", reason]];
-        [self showLicenseScreenWithReason:reason autoVerify:NO];
-    }];
-
     if (!_didRunAutoBoot && ESPPrefsBool(@"AutoBootOnLaunch", NO)) {
         _didRunAutoBoot = YES;
         [MDLog appendLine:@"RUN Preparing the exploit at launch."];
@@ -167,10 +165,9 @@ static void MDResetAccentPrefs(void) {
 }
 
 - (void)showLicenseScreenWithReason:(NSString *)reason autoVerify:(BOOL)autoVerify {
-    [[MDLicenseManager shared] stopPeriodicCheck];
-
     LicenseViewController *licVC = [[LicenseViewController alloc] init];
     licVC.autoCheckingSavedKey = autoVerify;
+    licVC.allowManualDismiss = NO;
     if (reason.length > 0) {
         licVC.initialStatusMessage = reason;
         licVC.initialStatusIsError = YES;
@@ -198,47 +195,29 @@ static void MDResetAccentPrefs(void) {
 
 - (BOOL)application:(UIApplication *)app openURL:(NSURL *)url options:(NSDictionary<UIApplicationOpenURLOptionsKey,id> *)options {
     (void)app;
-    (void)url;
     (void)options;
-    return NO;
+    return APIClientHandleOpenURL(url);
 }
 
 - (void)applicationDidBecomeActive:(UIApplication *)application {
-    // KeepAlive must survive audio interruptions / media-server resets.
+    (void)application;
+    MDShieldEnforceIntegrityOrTerminate("become_active");
     [[KeepAlive shared] start];
     dispatch_async(dispatch_get_main_queue(), ^{
         ESPPrefsSync();
         MDThemeLoadFromPrefs();
         if (self->_tabController) MDThemeApplyToTabBar(self->_tabController.tabBar);
-        if ([[MDLicenseManager shared] isAuthorized]) {
-            NSString *saved = [MDLicenseManager shared].currentKey;
-            if (saved.length > 0) {
-                [[MDLicenseManager shared] verifySavedKeyWithCompletion:^(BOOL ok, NSString *code, NSString *message) {
-                    if (!ok && ![code isEqualToString:@"NETWORK_ERROR"]) {
-                        StopESPSession();
-                        [self showLicenseScreenWithReason:message autoVerify:NO];
-                    }
-                }];
-            }
-        }
+        [[MDLicenseManager shared] refreshMetadataFromSDK];
     });
 }
 
 - (void)applicationDidEnterBackground:(UIApplication *)application {
-    // Re-assert silent audio + bg task so process is not jetsammed.
+    (void)application;
     [[KeepAlive shared] start];
 }
 
 - (void)applicationWillTerminate:(UIApplication *)application {
-    // Do NOT restore krw sockets — the exploit bumps so_usecount to
-    // astronomically high values so sodealloc never fires. Restoring
-    // (hacking usecount back) triggers sodealloc on the corrupted
-    // socket → kernel panic → device respring. The leak IS the fix.
-    //
-    // Stop ESP_View's render timer first, then run SBoardTeardownOverlayForExit()
-    // so SpringBoard's synthetic trojan thread executes pthread_exit and both
-    // Mach exception ports are disarmed BEFORE this process exits (preventing
-    // SpringBoard SIGBUS at FAKE_LR_TROJAN 0x401 when XNU closes our ports).
+    (void)application;
     StopESPHost();
     SBoardTeardownOverlayForExit();
     SetHUDEnabled(NO);

@@ -1,51 +1,26 @@
+#define APICLIENT_NO_AUTO_SETUP 1
 #import "MDLicenseManager.h"
 #import "MDDeviceUUID.h"
 #import "MDShield.h"
 #import "MDLog.h"
+#import "APIClient.h"
 
 #import <UIKit/UIKit.h>
-#import <Security/Security.h>
-#include <sys/utsname.h>
 
 NSString * const MDLicenseDidChangeNotification = @"MDLicenseDidChangeNotification";
 
-static NSString *MDDeviceModelString(void) {
-    struct utsname sysinfo;
-    uname(&sysinfo);
-    NSString *hw = [NSString stringWithCString:sysinfo.machine encoding:NSUTF8StringEncoding] ?: @"iPhone";
-    NSString *name = [[UIDevice currentDevice] name] ?: @"iPhone";
-    if (name.length > 48) name = [name substringToIndex:48];
-    return [NSString stringWithFormat:@"%@ (%@)", name, hw];
-}
-
-static NSData *MDRandomNonce16(void) {
-    uint8_t bytes[16];
-    if (SecRandomCopyBytes(kSecRandomDefault, sizeof(bytes), bytes) != errSecSuccess) {
-        for (size_t i = 0; i < sizeof(bytes); i++) bytes[i] = (uint8_t)arc4random_uniform(256);
-    }
-    return [NSData dataWithBytes:bytes length:sizeof(bytes)];
-}
-
-static NSString *MDDataToHexLower(NSData *data) {
-    const uint8_t *b = (const uint8_t *)data.bytes;
-    NSMutableString *s = [NSMutableString stringWithCapacity:data.length * 2];
-    for (NSUInteger i = 0; i < data.length; i++) [s appendFormat:@"%02x", b[i]];
-    return s;
-}
-
-@interface MDLicenseManager () <NSURLSessionDelegate>
+@interface MDLicenseManager ()
 @property (nonatomic, copy) NSString *deviceUUID;
 @property (nonatomic, copy, nullable) NSString *currentKey;
 @property (nonatomic, copy, nullable) NSString *lastErrorCode;
 @property (nonatomic, copy, nullable) NSString *lastMessage;
-@property (nonatomic, copy, nullable) NSString *keyNote;
-@property (nonatomic, assign) NSTimeInterval expiresAtTimestamp;
+@property (nonatomic, copy, nullable) NSString *remainingCached;
 @property (nonatomic, assign) BOOL isLifetime;
 @property (nonatomic, assign) NSInteger maxDevices;
-@property (nonatomic, assign) NSInteger boundDevices;
-@property (nonatomic, assign) BOOL requestInFlight;
-@property (nonatomic, strong, nullable) NSTimer *pollTimer;
-@property (nonatomic, copy, nullable) void (^revokedHandler)(NSString *reason);
+@property (nonatomic, assign) BOOL sdkConfigured;
+@property (nonatomic, assign) BOOL authStarted;
+@property (nonatomic, copy, nullable) void (^pendingAuthBlock)(void);
+@property (nonatomic, copy, nullable) void (^pendingRevokeBlock)(NSString *reason);
 @end
 
 @implementation MDLicenseManager
@@ -63,301 +38,163 @@ static NSString *MDDataToHexLower(NSData *data) {
     self = [super init];
     if (self) {
         _deviceUUID = MDGetPersistentDeviceUUID();
-        _currentKey = MDLoadPersistedLicenseKey();
+        _maxDevices = 0;
     }
     return self;
 }
 
+- (void)ensureConfigured {
+    MDShieldEnforceIntegrityOrTerminate("lic_cfg");
+    if (_sdkConfigured) return;
+    _sdkConfigured = YES;
+
+    setTokenC(TS_OBF_STR("pkg_h6d4Qu0vN0xRW9uhxonKGPFqzwjbSuAR"));
+
+    APIClientProtectHostFunction((const void *)&MDShieldEnvironmentIntegrityOK);
+    APIClientProtectHostFunction((const void *)&MDShieldVerifyLive);
+    APIClientProtectHostFunction((const void *)&MDShieldVerifyRenderTick);
+    APIClientProtectHostFunction((const void *)&MDShieldSyncWithSDK);
+    APIClientProtectHostMethod(self.class, @selector(isAuthorized));
+    APIClientProtectHostMethod(self.class, @selector(activateKey:completion:));
+}
+
 - (BOOL)isAuthorized {
-    if (_currentKey.length == 0 || _deviceUUID.length == 0) return NO;
     return MDShieldVerifyLive("license_manager_auth");
+}
+
+- (void)refreshMetadataFromSDK {
+    if (!APIClientValidConfirmed() || !APIClientPerformAuthorized(MD_OBF_STR("paid"), nil, nil)) {
+        _currentKey = nil;
+        _remainingCached = nil;
+        _isLifetime = NO;
+        _maxDevices = 0;
+        [[NSNotificationCenter defaultCenter] postNotificationName:MDLicenseDidChangeNotification object:self];
+        return;
+    }
+
+    NSString *k = APIClientRenderTemplate(MD_OBF_STR("%tserver_key%"));
+    NSString *rem = APIClientRenderTemplate(MD_OBF_STR("%tserver_timekeyt%"));
+    NSString *life = APIClientRenderTemplate(MD_OBF_STR("%tserver_is_lifetime%"));
+    NSString *maxDev = APIClientRenderTemplate(MD_OBF_STR("%tserver_max_devices%"));
+
+    _currentKey = k.length > 0 ? k : @"VALID";
+    _remainingCached = rem.length > 0 ? rem : @"Đã kích hoạt";
+    _isLifetime = [[life lowercaseString] isEqualToString:@"true"];
+    _maxDevices = maxDev.integerValue;
+
+    [[NSNotificationCenter defaultCenter] postNotificationName:MDLicenseDidChangeNotification object:self];
 }
 
 - (NSString *)remainingDisplayString {
     if (!self.isAuthorized) return @"Chưa kích hoạt";
-    if (_isLifetime || _expiresAtTimestamp <= 0) return @"Vĩnh viễn";
-    NSTimeInterval rem = _expiresAtTimestamp - [[NSDate date] timeIntervalSince1970];
-    if (rem <= 0) return @"Đã hết hạn";
-    long sec = (long)rem;
-    long days = sec / 86400;
-    long hours = (sec % 86400) / 3600;
-    long mins = (sec % 3600) / 60;
-    if (days > 0) return [NSString stringWithFormat:@"Còn %ld ngày %ld giờ", days, hours];
-    if (hours > 0) return [NSString stringWithFormat:@"Còn %ld giờ %ld phút", hours, mins];
-    return [NSString stringWithFormat:@"Còn %ld phút", MAX(1L, mins)];
+    if (_remainingCached.length > 0) return _remainingCached;
+    NSString *live = APIClientRenderTemplate(MD_OBF_STR("%tserver_timekeyt%"));
+    if (live.length > 0) return live;
+    return _isLifetime ? @"Vĩnh viễn" : @"Đang hoạt động";
 }
 
 - (NSString *)maskedCurrentKey {
     if (_currentKey.length == 0) return @"Chưa có Key";
-    if (_currentKey.length <= 10) return _currentKey;
+    if (_currentKey.length <= 10 || [_currentKey containsString:@"*"]) return _currentKey;
     NSString *head = [_currentKey substringToIndex:6];
     NSString *tail = [_currentKey substringFromIndex:_currentKey.length - 4];
     return [NSString stringWithFormat:@"%@...%@", head, tail];
 }
 
 - (void)clearAuthorizationAndKeepSavedKey:(BOOL)keepSavedKey {
+    (void)keepSavedKey;
     MDShieldInvalidateLease();
-    _expiresAtTimestamp = 0;
+    _currentKey = nil;
+    _remainingCached = nil;
     _isLifetime = NO;
     _maxDevices = 0;
-    _boundDevices = 0;
-    _keyNote = nil;
-    if (!keepSavedKey) {
-        _currentKey = nil;
-        MDSavePersistedLicenseKey(nil);
-    }
     [[NSNotificationCenter defaultCenter] postNotificationName:MDLicenseDidChangeNotification object:self];
 }
 
+- (void)startWithAuthorizedHandler:(void (^)(void))onAuthorized
+                    revokedHandler:(void (^)(NSString *reason))onRevoked {
+    [self ensureConfigured];
+    _pendingAuthBlock = [onAuthorized copy];
+    _pendingRevokeBlock = [onRevoked copy];
+
+    __weak __typeof(self) weakSelf = self;
+    APIClientStartAuthorizationWithEvents(^{
+        APIClientPerformAuthorized(MD_OBF_STR("paid"), ^{
+            __strong __typeof(weakSelf) self = weakSelf;
+            if (!self) return;
+            if (MDShieldSyncWithSDK()) {
+                [self refreshMetadataFromSDK];
+                [MDLog appendLine:[NSString stringWithFormat:@"OK License verified (%@).", [self remainingDisplayString]]];
+                if (self.pendingAuthBlock) self.pendingAuthBlock();
+            }
+        }, ^{
+            MDShieldInvalidateLease();
+        });
+    }, ^{
+        __strong __typeof(weakSelf) self = weakSelf;
+        if (!self) return;
+        [self clearAuthorizationAndKeepSavedKey:NO];
+        if (self.pendingRevokeBlock) self.pendingRevokeBlock(@"Key đã hết hạn hoặc bị thu hồi.");
+    }, ^(NSDictionary *result) {
+        __strong __typeof(weakSelf) self = weakSelf;
+        if (!self) return;
+        NSString *status = [result[@"status"] isKindOfClass:[NSString class]] ? result[@"status"] : @"";
+        NSString *errCode = [result[@"errorCode"] isKindOfClass:[NSString class]] ? result[@"errorCode"] : @"";
+        self.lastErrorCode = status;
+        self.lastMessage = [result[@"message"] isKindOfClass:[NSString class]] ? result[@"message"] : nil;
+        if ([status isEqualToString:@"UNSAFE_ENVIRONMENT"] && [errCode isEqualToString:@"tamper_detected"]) {
+            MDShieldEnforceIntegrityOrTerminate("sdk_terminal_tamper");
+        }
+    });
+    _authStarted = YES;
+}
+
 - (void)verifySavedKeyWithCompletion:(void (^)(BOOL ok, NSString *code, NSString *message))completion {
-    NSString *saved = MDLoadPersistedLicenseKey();
-    if (saved.length == 0) {
-        MDShieldInvalidateLease();
-        if (completion) completion(NO, MD_OBF_STR("NO_KEY"), @"Vui lòng nhập Key để kích hoạt ứng dụng.");
+    [self ensureConfigured];
+    if (self.isAuthorized) {
+        [self refreshMetadataFromSDK];
+        if (completion) completion(YES, @"OK", @"Đã xác thực.");
         return;
     }
-    [self performAction:MD_OBF_STR("verify") key:saved completion:completion];
+    if (completion) {
+        completion(NO, _lastErrorCode ?: @"NEED_KEY", _lastMessage ?: @"Vui lòng xác thực trên cổng bản quyền.");
+    }
 }
 
 - (void)activateKey:(NSString *)key completion:(void (^)(BOOL ok, NSString *code, NSString *message))completion {
+    [self ensureConfigured];
     NSString *clean = [[key stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] uppercaseString];
     if (clean.length < 4) {
-        if (completion) completion(NO, MD_OBF_STR("INVALID_KEY_FORMAT"), @"Vui lòng nhập Key hợp lệ.");
+        if (completion) completion(NO, @"INVALID_KEY_FORMAT", @"Vui lòng nhập Key hợp lệ.");
         return;
     }
-    [self performAction:MD_OBF_STR("activate") key:clean completion:completion];
-}
-
-#pragma mark - NSURLSessionDelegate (TLS CA Pinning)
-
-- (void)URLSession:(NSURLSession *)session
-didReceiveChallenge:(NSURLAuthenticationChallenge *)challenge
- completionHandler:(void (^)(NSURLSessionAuthChallengeDisposition, NSURLCredential * _Nullable))completionHandler {
-    (void)session;
-    NSURLProtectionSpace *space = challenge.protectionSpace;
-    if ([space.authenticationMethod isEqualToString:NSURLAuthenticationMethodServerTrust] && space.serverTrust) {
-        if (MDShieldValidateServerTrust(space.serverTrust, space.host)) {
-            NSURLCredential *cred = [NSURLCredential credentialForTrust:space.serverTrust];
-            completionHandler(NSURLSessionAuthChallengeUseCredential, cred);
-            return;
-        }
-        completionHandler(NSURLSessionAuthChallengeCancelAuthenticationChallenge, nil);
-        return;
-    }
-    completionHandler(NSURLSessionAuthChallengePerformDefaultHandling, nil);
-}
-
-#pragma mark - Encrypted v2 Network Flow
-
-- (void)performAction:(NSString *)action
-                  key:(NSString *)key
-           completion:(void (^)(BOOL ok, NSString *code, NSString *message))completion {
-    NSString *integrityErr = nil;
-    if (!MDShieldEnvironmentIntegrityOK(&integrityErr)) {
-        MDShieldInvalidateLease();
-        self.lastErrorCode = MD_OBF_STR("TAMPER_DETECTED");
-        self.lastMessage = integrityErr ?: @"Phát hiện môi trường không an toàn.";
-        if (completion) completion(NO, self.lastErrorCode, self.lastMessage);
-        return;
-    }
-
-    if (MDShieldIsProxyActive()) {
-        MDShieldInvalidateLease();
-        self.lastErrorCode = MD_OBF_STR("PROXY_BLOCKED");
-        self.lastMessage = @"Vui lòng tắt Proxy / VPN bắt gói tin (HTTP Catcher, Proxyman, Shadowrocket...) để xác thực Key.";
-        if (completion) completion(NO, self.lastErrorCode, self.lastMessage);
-        return;
-    }
-
-    NSString *endpoint = MDShieldEndpointURL();
-    if (!endpoint.length) {
-        MDShieldInvalidateLease();
-        self.lastErrorCode = MD_OBF_STR("INTEGRITY_FAIL");
-        self.lastMessage = @"Lỗi toàn vẹn cấu hình ứng dụng.";
-        if (completion) completion(NO, self.lastErrorCode, self.lastMessage);
-        return;
-    }
-
-    NSString *uuid = self.deviceUUID ?: MDGetPersistentDeviceUUID();
-    self.deviceUUID = uuid;
-
-    uint64_t ts = (uint64_t)[[NSDate date] timeIntervalSince1970];
-    NSData *nonce16 = MDRandomNonce16();
-    NSString *nonceHex = MDDataToHexLower(nonce16);
-
-    NSDictionary *info = [NSBundle mainBundle].infoDictionary ?: @{};
-    NSDictionary *innerReq = @{
-        MD_OBF_STR("action"): action,
-        MD_OBF_STR("key"): key,
-        MD_OBF_STR("uuid"): uuid,
-        MD_OBF_STR("device_name"): MDDeviceModelString(),
-        MD_OBF_STR("ios_version"): [[UIDevice currentDevice] systemVersion] ?: @"",
-        MD_OBF_STR("app_version"): info[@"CFBundleShortVersionString"] ?: @"1.0",
-        MD_OBF_STR("bundle_id"): info[@"CFBundleIdentifier"] ?: @"",
-        MD_OBF_STR("seal_ok"): @(1),
-    };
-
-    NSString *packedB64 = MDShieldPackC2S(innerReq, ts, nonce16);
-    if (!packedB64.length) {
-        if (completion) completion(NO, MD_OBF_STR("CRYPTO_ERROR"), @"Lỗi mã hoá gói tin xác thực.");
-        return;
-    }
-
-    NSDictionary *outerReq = @{ @"v": @(2), @"d": packedB64 };
-    NSData *jsonData = [NSJSONSerialization dataWithJSONObject:outerReq options:0 error:nil];
-    if (!jsonData.length) {
-        if (completion) completion(NO, MD_OBF_STR("CLIENT_ERROR"), @"Lỗi đóng gói dữ liệu xác thực.");
-        return;
-    }
-
-    NSURL *url = [NSURL URLWithString:endpoint];
-    NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:url
-                                                     cachePolicy:NSURLRequestReloadIgnoringLocalCacheData
-                                                 timeoutInterval:15.0];
-    req.HTTPMethod = @"POST";
-    [req setValue:MD_OBF_STR("application/json; charset=utf-8") forHTTPHeaderField:MD_OBF_STR("Content-Type")];
-    [req setValue:MD_OBF_STR("application/json") forHTTPHeaderField:MD_OBF_STR("Accept")];
-    req.HTTPBody = jsonData;
-
-    self.requestInFlight = YES;
-    NSURLSessionConfiguration *cfg = [NSURLSessionConfiguration ephemeralSessionConfiguration];
-    cfg.connectionProxyDictionary = @{};
-    cfg.timeoutIntervalForRequest = 15.0;
-    cfg.timeoutIntervalForResource = 20.0;
-    NSURLSession *sess = [NSURLSession sessionWithConfiguration:cfg delegate:self delegateQueue:nil];
 
     __weak __typeof(self) weakSelf = self;
-    [[sess dataTaskWithRequest:req completionHandler:^(NSData *data, __unused NSURLResponse *response, NSError *error) {
+    APIClientConfirmKey(clean, ^(NSDictionary *result) {
         __strong __typeof(weakSelf) self = weakSelf;
-        [sess finishTasksAndInvalidate];
         if (!self) return;
-
-        dispatch_async(dispatch_get_main_queue(), ^{
-            self.requestInFlight = NO;
-
-            if (error || !data.length) {
-                NSString *msg = (error.code == NSURLErrorCancelled || error.code == NSURLErrorServerCertificateUntrusted)
-                    ? @"Kết nối bị từ chối do chứng chỉ TLS không hợp lệ (chống MitM)."
-                    : [NSString stringWithFormat:@"Không kết nối được máy chủ (%@).",
-                       error.localizedDescription ?: @"mạng gián đoạn"];
-                self.lastErrorCode = MD_OBF_STR("NETWORK_ERROR");
+        APIClientPerformAuthorized(MD_OBF_STR("paid"), ^{
+            if (MDShieldSyncWithSDK()) {
+                [self refreshMetadataFromSDK];
+                NSString *msg = [result[@"message"] isKindOfClass:[NSString class]] ? result[@"message"] : @"Kích hoạt thành công.";
+                self.lastErrorCode = @"VALID";
                 self.lastMessage = msg;
-                if (completion) completion(NO, self.lastErrorCode, msg);
-                return;
+                if (completion) completion(YES, @"VALID", msg);
+            } else {
+                if (completion) completion(NO, @"TAMPER_DETECTED", @"Lỗi toàn vẹn ứng dụng.");
             }
-
-            NSDictionary *outer = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
-            if (![outer isKindOfClass:[NSDictionary class]] || [outer[@"v"] integerValue] != 2 || ![outer[@"d"] isKindOfClass:[NSString class]]) {
-                MDShieldInvalidateLease();
-                self.lastErrorCode = MD_OBF_STR("INVALID_ENVELOPE");
-                self.lastMessage = @"Gói tin phản hồi không hợp lệ.";
-                if (completion) completion(NO, self.lastErrorCode, self.lastMessage);
-                return;
-            }
-
-            uint64_t srvEnvelopeTs = 0;
-            NSDictionary *json = MDShieldUnpackS2C(outer[@"d"], nonce16, &srvEnvelopeTs);
-            if (!json) {
-                MDShieldInvalidateLease();
-                self.lastErrorCode = MD_OBF_STR("DECRYPT_FAILED");
-                self.lastMessage = @"Giải mã hoặc kiểm tra MAC phản hồi thất bại.";
-                if (completion) completion(NO, self.lastErrorCode, self.lastMessage);
-                return;
-            }
-
-            BOOL ok = [json[MD_OBF_STR("ok")] boolValue];
-            NSString *code = [json[MD_OBF_STR("code")] isKindOfClass:[NSString class]] ? json[MD_OBF_STR("code")] : @"UNKNOWN";
-            NSString *msg  = [json[MD_OBF_STR("message")] isKindOfClass:[NSString class]] ? json[MD_OBF_STR("message")] : @"Không xác định.";
-            NSString *respKey   = [json[MD_OBF_STR("key")] isKindOfClass:[NSString class]] ? json[MD_OBF_STR("key")] : @"";
-            NSString *respUUID  = [json[MD_OBF_STR("uuid")] isKindOfClass:[NSString class]] ? json[MD_OBF_STR("uuid")] : @"";
-            NSString *respNonce = [json[MD_OBF_STR("nonce")] isKindOfClass:[NSString class]] ? json[MD_OBF_STR("nonce")] : @"";
-            NSString *leaseId   = [json[MD_OBF_STR("lease_id")] isKindOfClass:[NSString class]] ? json[MD_OBF_STR("lease_id")] : @"";
-            NSString *capMask   = [json[MD_OBF_STR("cap_mask")] isKindOfClass:[NSString class]] ? json[MD_OBF_STR("cap_mask")] : @"";
-            NSString *ecSig     = [json[MD_OBF_STR("ec_sig")] isKindOfClass:[NSString class]] ? json[MD_OBF_STR("ec_sig")] : @"";
-            int64_t expTs = ([json[MD_OBF_STR("expires_at")] respondsToSelector:@selector(longLongValue)]) ? [json[MD_OBF_STR("expires_at")] longLongValue] : 0;
-            int64_t srvTs = ([json[MD_OBF_STR("server_time")] respondsToSelector:@selector(longLongValue)]) ? [json[MD_OBF_STR("server_time")] longLongValue] : 0;
-            BOOL isLife   = [json[MD_OBF_STR("lifetime")] boolValue] || (expTs <= 0);
-
-            if (![respNonce isEqualToString:nonceHex] || srvTs <= 0 || (int64_t)srvEnvelopeTs != srvTs) {
-                MDShieldInvalidateLease();
-                self.lastErrorCode = MD_OBF_STR("NONCE_MISMATCH");
-                self.lastMessage = @"Phiên xác thực không khớp.";
-                if (completion) completion(NO, self.lastErrorCode, self.lastMessage);
-                return;
-            }
-
-            if (ok && [code isEqualToString:MD_OBF_STR("OK")] && [respUUID isEqualToString:uuid] && [respKey isEqualToString:key]) {
-                BOOL committed = MDShieldCommitVerifiedLease(YES, code, respKey, respUUID, expTs, srvTs, respNonce, leaseId, capMask, ecSig, isLife);
-                if (!committed) {
-                    self.lastErrorCode = MD_OBF_STR("ECDSA_FAILED");
-                    self.lastMessage = @"Chữ ký ECDSA P-256 máy chủ không hợp lệ.";
-                    if (completion) completion(NO, self.lastErrorCode, self.lastMessage);
-                    return;
-                }
-
-                self.currentKey = key;
-                MDSavePersistedLicenseKey(key);
-                self.isLifetime = isLife;
-                self.expiresAtTimestamp = isLife ? 0 : (NSTimeInterval)expTs;
-                self.maxDevices = [json[MD_OBF_STR("max_devices")] respondsToSelector:@selector(integerValue)] ? [json[MD_OBF_STR("max_devices")] integerValue] : 1;
-                self.boundDevices = [json[MD_OBF_STR("bound_devices")] respondsToSelector:@selector(integerValue)] ? [json[MD_OBF_STR("bound_devices")] integerValue] : 1;
-                self.keyNote = [json[MD_OBF_STR("note")] isKindOfClass:[NSString class]] ? json[MD_OBF_STR("note")] : nil;
-                self.lastErrorCode = code;
-                self.lastMessage = msg;
-                [MDLog appendLine:[NSString stringWithFormat:@"OK License verified (%@).", [self remainingDisplayString]]];
-                [[NSNotificationCenter defaultCenter] postNotificationName:MDLicenseDidChangeNotification object:self];
-                if (completion) completion(YES, code, msg);
-                return;
-            }
-
-            // Denied by server
-            MDShieldInvalidateLease();
-            self.lastErrorCode = code;
-            self.lastMessage = msg;
-            if ([action isEqualToString:MD_OBF_STR("verify")] && [code isEqualToString:MD_OBF_STR("KEY_NOT_FOUND")]) {
-                MDSavePersistedLicenseKey(nil);
-                self.currentKey = nil;
-            }
-            [[NSNotificationCenter defaultCenter] postNotificationName:MDLicenseDidChangeNotification object:self];
-            if (completion) completion(NO, code, msg);
+        }, ^{
+            if (completion) completion(NO, @"AUTHORIZATION_LEASE_INVALID", @"Lease không hợp lệ.");
         });
-    }] resume];
-}
-
-- (void)startPeriodicCheckWithRevokedHandler:(void (^)(NSString *reason))onRevoked {
-    self.revokedHandler = onRevoked;
-    [self.pollTimer invalidate];
-    __weak __typeof(self) weakSelf = self;
-    self.pollTimer = [NSTimer scheduledTimerWithTimeInterval:60.0 repeats:YES block:^(__unused NSTimer *t) {
+    }, ^(NSDictionary *result) {
         __strong __typeof(weakSelf) self = weakSelf;
-        if (!self || self.requestInFlight) return;
-
-        NSString *integrityReason = nil;
-        if (!MDShieldEnvironmentIntegrityOK(&integrityReason)) {
-            [self clearAuthorizationAndKeepSavedKey:YES];
-            if (self.revokedHandler) self.revokedHandler(integrityReason ?: @"Phát hiện chỉnh sửa ứng dụng.");
-            return;
-        }
-
-        NSString *key = self.currentKey ?: MDLoadPersistedLicenseKey();
-        if (key.length == 0) {
-            [self clearAuthorizationAndKeepSavedKey:NO];
-            if (self.revokedHandler) self.revokedHandler(@"Key đã bị gỡ.");
-            return;
-        }
-        [self performAction:MD_OBF_STR("verify") key:key completion:^(BOOL ok, NSString *code, NSString *message) {
-            if (ok) return;
-            if ([code isEqualToString:MD_OBF_STR("NETWORK_ERROR")]) return;
-            [self clearAuthorizationAndKeepSavedKey:NO];
-            if (self.revokedHandler) self.revokedHandler(message ?: @"Key không còn hợp lệ.");
-        }];
-    }];
-}
-
-- (void)stopPeriodicCheck {
-    [self.pollTimer invalidate];
-    self.pollTimer = nil;
-    self.revokedHandler = nil;
+        if (!self) return;
+        NSString *code = [result[@"status"] isKindOfClass:[NSString class]] ? result[@"status"] : @"SERVER_ERROR";
+        NSString *msg = [result[@"message"] isKindOfClass:[NSString class]] ? result[@"message"] : @"Kích hoạt Key thất bại.";
+        self.lastErrorCode = code;
+        self.lastMessage = msg;
+        if (completion) completion(NO, code, msg);
+    });
 }
 
 @end

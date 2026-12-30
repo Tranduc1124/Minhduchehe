@@ -3,6 +3,7 @@
 #import "ESPAimViewController.h"
 #import "LaunchOptionsViewController.h"
 #import "MainApplicationDelegate.h"
+#import "LicenseViewController.h"
 #import "MDLicenseManager.h"
 #import "MDBrand.h"
 #import "MDShield.h"
@@ -259,22 +260,17 @@ typedef NS_ENUM(NSInteger, SettingsSection) {
 }
 
 - (void)confirmSwitchKey {
-    UIAlertController *alert =
-        [UIAlertController alertControllerWithTitle:@"Đổi License Key?"
-                                            message:@"Thoát về màn hình nhập Key mới (UUID thiết bị vẫn giữ nguyên)."
-                                     preferredStyle:UIAlertControllerStyleAlert];
-    [alert addAction:[UIAlertAction actionWithTitle:@"Huỷ" style:UIAlertActionStyleCancel handler:nil]];
-    [alert addAction:[UIAlertAction actionWithTitle:@"Đổi Key"
-                                              style:UIAlertActionStyleDestructive
-                                            handler:^(__unused UIAlertAction *action) {
-        StopESPSession();
-        [[MDLicenseManager shared] clearAuthorizationAndKeepSavedKey:NO];
-        id<UIApplicationDelegate> del = [UIApplication sharedApplication].delegate;
-        if ([del respondsToSelector:@selector(showLicenseScreenWithReason:autoVerify:)]) {
-            [(MainApplicationDelegate *)del showLicenseScreenWithReason:nil autoVerify:NO];
-        }
-    }]];
-    [self presentViewController:alert animated:YES completion:nil];
+    LicenseViewController *licVC = [[LicenseViewController alloc] init];
+    licVC.allowManualDismiss = YES;
+    licVC.modalPresentationStyle = UIModalPresentationPageSheet;
+    __weak LicenseViewController *weakLic = licVC;
+    __weak __typeof(self) weakSelf = self;
+    licVC.onAuthorized = ^{
+        [weakLic dismissViewControllerAnimated:YES completion:^{
+            [weakSelf.tableView reloadData];
+        }];
+    };
+    [self presentViewController:licVC animated:YES completion:nil];
 }
 
 #pragma mark - Stop ESP

@@ -6,6 +6,7 @@ NS_ASSUME_NONNULL_BEGIN
 
 @property (nonatomic, copy, nullable) void (^onAuthorized)(void);
 @property (nonatomic, assign) BOOL autoCheckingSavedKey;
+@property (nonatomic, assign) BOOL allowManualDismiss;
 @property (nonatomic, copy, nullable) NSString *initialStatusMessage;
 @property (nonatomic, assign) BOOL initialStatusIsError;
 

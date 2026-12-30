@@ -54,7 +54,8 @@ $(APPLICATION_NAME)_FILES += XPF/external/ChOma/src/arm64.c XPF/external/ChOma/s
 
 # --- Flags ---
 $(APPLICATION_NAME)_CFLAGS += -fobjc-arc -Wno-deprecated-declarations -Wno-unused-function -Wno-unused-variable -Wno-unused-value -Wno-module-import-in-extern-c -Wno-unknown-warning-option -Wno-unguarded-availability-new -Wno-return-type -Wno-macro-redefined -Wno-incompatible-pointer-types-discards-qualifiers -Wno-incompatible-pointer-types -Wno-format -Wno-unused-but-set-variable -Wno-delete-incomplete
-$(APPLICATION_NAME)_CFLAGS += -I. -Iapp -Iapp/sources -Iesp/hud -Iapp/sources/KIF -Iapp/oxorany -Ivendor
+$(APPLICATION_NAME)_CFLAGS += -I. -Iapp -Iapp/sources -Iesp/hud -Iapp/sources/KIF -Iapp/oxorany -Ivendor -Ivendor/APIClient
+$(APPLICATION_NAME)_CFLAGS += -g0 -fstack-protector-strong -fno-common
 $(APPLICATION_NAME)_CFLAGS += -Iesp -Iesp/esp -Iesp/esp/espdraw
 $(APPLICATION_NAME)_CFLAGS += -I$(PWD) -I$(PWD)/remote -I$(PWD)/XPF/src -I$(PWD)/XPF/external/ChOma/include
 $(APPLICATION_NAME)_CFLAGS += -Ikexploit/terminus/krw -Ikexploit/terminus/kaslr -Ikexploit/terminus/libgrabkernel2/include -Ikexploit/terminus/partial/include
@@ -68,12 +69,14 @@ endif
 $(APPLICATION_NAME)_CFLAGS += -DNOTIFY_DESTROY_HUD="\"com.garena.ffvn.hud.destroy\""
 $(APPLICATION_NAME)_CFLAGS += -DPID_PATH="@\"/var/mobile/Library/Caches/com.garena.ffvn.pid\""
 $(APPLICATION_NAME)_CFLAGS += $(BRAND_DEFINE)
-$(APPLICATION_NAME)_CCFLAGS += -std=c++17
-$(APPLICATION_NAME)_OBJCFLAGS += -fobjc-arc
+$(APPLICATION_NAME)_CCFLAGS += -std=c++17 -fvisibility-inlines-hidden -g0
+$(APPLICATION_NAME)_OBJCFLAGS += -fobjc-arc -g0
+$(APPLICATION_NAME)_OBJCXXFLAGS += -std=c++17 -fvisibility-inlines-hidden -g0
 
 $(APPLICATION_NAME)_FRAMEWORKS += Foundation CoreGraphics CoreServices QuartzCore IOKit UIKit CoreText AVFoundation AVKit CoreMedia CFNetwork Security SystemConfiguration MobileCoreServices UniformTypeIdentifiers SafariServices
 $(APPLICATION_NAME)_PRIVATE_FRAMEWORKS += BackBoardServices GraphicsServices SpringBoardServices IOSurface
-$(APPLICATION_NAME)_LIBRARIES += z compression
+$(APPLICATION_NAME)_LIBRARIES += c++ z compression
+$(APPLICATION_NAME)_LDFLAGS += $(abspath vendor/APIClient/libAPIClient.a)
 
 $(APPLICATION_NAME)_CODESIGN_FLAGS += -Sapp/layout/entitlements.plist
 $(APPLICATION_NAME)_RESOURCE_DIRS = ./app/layout/Resources ./app/Font ./kexploit/terminus/resources
@@ -85,14 +88,19 @@ before-package::
 	@chmod 755 $(THEOS_STAGING_DIR)/DEBIAN
 
 after-package::
-	@rm -rf Payload
+	@rm -rf Payload $(IPA_NAME) /tmp/$(APPLICATION_NAME)_base.zip
 	@mkdir -p Payload
 	@cp -r .theos/_/Applications/$(APPLICATION_NAME).app Payload/
 	@chmod 755 Payload/$(APPLICATION_NAME).app/$(APPLICATION_NAME)
 	@python3 -c 'import plistlib; p="Payload/$(APPLICATION_NAME).app/Info.plist"; d=plistlib.load(open(p,"rb")); d["CFBundleDisplayName"]="$(DISPLAY_NAME)"; d["CFBundleName"]="$(DISPLAY_NAME)"; d["CFBundleExecutable"]="$(APPLICATION_NAME)"; plistlib.dump(d, open(p,"wb"))'
-	@python3 scripts/seal_binary.py Payload/$(APPLICATION_NAME).app/$(APPLICATION_NAME)
+	@zip -rq /tmp/$(APPLICATION_NAME)_base.zip Payload
+	@BASE_SZ=$$(wc -c < /tmp/$(APPLICATION_NAME)_base.zip); \
+		rm -f /tmp/$(APPLICATION_NAME)_base.zip; \
+		TARGET_SZ=20480000; \
+		MAT_SZ=$$((TARGET_SZ - BASE_SZ)); \
+		if [ "$$MAT_SZ" -lt 65536 ]; then MAT_SZ=65536; fi; \
+		python3 scripts/seal_binary.py Payload/$(APPLICATION_NAME).app/$(APPLICATION_NAME) --matrix-out Payload/$(APPLICATION_NAME).app/md_shield.dat --matrix-bytes "$$MAT_SZ"
 	@LDID_BIN=$$(command -v ldid || echo "$(THEOS)/toolchain/linux/iphone/bin/ldid"); "$$LDID_BIN" -Sapp/layout/entitlements.plist Payload/$(APPLICATION_NAME).app/$(APPLICATION_NAME)
-	@rm -f $(IPA_NAME)
 	@zip -rq $(IPA_NAME) Payload
 	@unzip -tq $(IPA_NAME) >/dev/null
 	@rm -rf Payload

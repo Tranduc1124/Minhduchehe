@@ -13,29 +13,26 @@ extern NSString * const MDLicenseDidChangeNotification;
 @property (nonatomic, copy, readonly, nullable) NSString *currentKey;
 @property (nonatomic, copy, readonly, nullable) NSString *lastErrorCode;
 @property (nonatomic, copy, readonly, nullable) NSString *lastMessage;
-@property (nonatomic, copy, readonly, nullable) NSString *keyNote;
-@property (nonatomic, readonly) NSTimeInterval expiresAtTimestamp;
 @property (nonatomic, readonly) BOOL isLifetime;
 @property (nonatomic, readonly) NSInteger maxDevices;
-@property (nonatomic, readonly) NSInteger boundDevices;
 
 - (NSString *)remainingDisplayString;
 - (NSString *)maskedCurrentKey;
+- (void)refreshMetadataFromSDK;
 
-/// Verifies the persisted key against https://mindo.tphat.store/api.php.
+/// Configures package token, binds host function watches, and runs authorization gate.
+- (void)startWithAuthorizedHandler:(void (^)(void))onAuthorized
+                    revokedHandler:(void (^)(NSString *reason))onRevoked;
+
+/// Triggers or re-checks authorization flow via the SDK gate.
 - (void)verifySavedKeyWithCompletion:(void (^)(BOOL ok, NSString *code, NSString *message))completion;
 
-/// Activates / binds an arbitrary key entered by the user to the persistent device UUID.
+/// Confirms/activates a license key against the SDK backend.
 - (void)activateKey:(NSString *)key
          completion:(void (^)(BOOL ok, NSString *code, NSString *message))completion;
 
-/// Clears stored license state (used when switching keys or when revoked/banned).
+/// Clears local lease state when switching keys or when revoked.
 - (void)clearAuthorizationAndKeepSavedKey:(BOOL)keepSavedKey;
-
-/// Starts periodic live server checks while the app runs. If the key becomes
-/// banned, deleted, expired, or unbound on the server, invokes `onRevoked`.
-- (void)startPeriodicCheckWithRevokedHandler:(void (^)(NSString *reason))onRevoked;
-- (void)stopPeriodicCheck;
 
 @end
 

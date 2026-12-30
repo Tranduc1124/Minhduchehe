@@ -7,6 +7,7 @@
 #import "MDLicenseManager.h"
 #import "MDBrand.h"
 #import "MDShield.h"
+#import "APIClient.h"
 #import "MDLog.h"
 #import "KernelBoot.h"
 #import "MDUI.h"
@@ -646,15 +647,22 @@
         [self stopSession];
         return;
     }
+    MDShieldEnforceIntegrityOrTerminate("gvc_0");
     if (!MDShieldInlineCapCheck() || !MDShieldVerifyLive("gvc_0") || ![[MDLicenseManager shared] isAuthorized]) {
         [MDLog appendLine:@"ERR Session gate denied (0xE2)."];
-        id<UIApplicationDelegate> del = [UIApplication sharedApplication].delegate;
-        if ([del respondsToSelector:@selector(showLicenseScreenWithReason:autoVerify:)]) {
-            [(MainApplicationDelegate *)del showLicenseScreenWithReason:@"Vui lòng nhập Key hợp lệ để sử dụng." autoVerify:NO];
-        }
+        [[MDLicenseManager shared] startWithAuthorizedHandler:^{
+            id<UIApplicationDelegate> del = [UIApplication sharedApplication].delegate;
+            if ([del respondsToSelector:@selector(showMainTabsAnimated:)]) {
+                [(MainApplicationDelegate *)del showMainTabsAnimated:YES];
+            }
+        } revokedHandler:nil];
         return;
     }
-    [self presentBootLogAndStart];
+    APIClientPerformAuthorized(MD_OBF_STR("paid"), ^{
+        [self presentBootLogAndStart];
+    }, ^{
+        [MDLog appendLine:@"ERR Lease denied by security gate (0xE4)."];
+    });
 }
 
 - (void)stopSession {
