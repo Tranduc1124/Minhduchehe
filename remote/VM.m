@@ -394,7 +394,8 @@ static struct VMObject vm_get_object_impl(uint64_t map, uint64_t address, uint64
             return result;
         }
         uint64_t vmeObject = terminus_canonicalize_ptr(rawObj);
-        if (!is_kaddr_valid(vmeObject) || vmeObject < (VM_MIN_KERNEL_ADDRESS + 0x01000000ULL)) {
+        if (!is_kaddr_valid(vmeObject) || vmeObject < (VM_MIN_KERNEL_ADDRESS + 0x01000000ULL) ||
+            (terminus_uses_42bit_va() && vmeObject < 0xfffffe1000000000ULL)) {
             vm_set_diag_fail("v2 bad vmeObj=0x%llx raw=0x%llx",
                              (unsigned long long)vmeObject, (unsigned long long)rawObj);
             return result;

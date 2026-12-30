@@ -3930,6 +3930,8 @@ void ESPSyncFromPrefs(void) {
 //
 // Main thread: the timer was created on the main queue.
 - (void)stopRendering {
+    SilentAimStop();
+    AimLockStop();
     if (_frameTimer) {
         dispatch_source_cancel(_frameTimer);
         _frameTimer = nil;

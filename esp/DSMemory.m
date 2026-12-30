@@ -281,13 +281,13 @@ int ds_attach(void) {
     // proc_ro + off_proc_ro_pr_task on it lands in early_kread's canary, the
     // same SIGSEGV at 0x1 as above. Attaching is retried for as long as the
     // process lives, so a refusal here is a normal answer, not a failure.
-    uint64_t proc_ro = kread64(g_ff_proc + off_proc_p_proc_ro);
+    uint64_t proc_ro = kread_ptr(g_ff_proc + off_proc_p_proc_ro);
     if (!K(proc_ro) || !is_kaddr_valid(proc_ro)) {
         NSLog(@"[DS] FF proc_ro invalid (0x%llx) — game still starting or exiting",
               (unsigned long long)proc_ro);
         return -1;
     }
-    g_ff_task = kread64(proc_ro + off_proc_ro_pr_task);
+    g_ff_task = kread_ptr(proc_ro + off_proc_ro_pr_task);
     if (!K(g_ff_task) || !is_kaddr_valid(g_ff_task)) {
         NSLog(@"[DS] FF task invalid (0x%llx)", (unsigned long long)g_ff_task);
         return -1;
