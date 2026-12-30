@@ -22,6 +22,7 @@
 #import "ESPPrefs.h"
 #import <CoreText/CoreText.h>
 #import "../../kexploit/kexploit_opa334.h"
+#import "../../kexploit/terminus_bridge.h"
 #import <UIKit/UIKit.h>
 #import <dlfcn.h>
 #import <unistd.h>
@@ -147,6 +148,7 @@ static uint64_t g_sbPtsOffset = 0;
 static uint64_t g_sbPathArgMisses = 0;
 static uint32_t g_sbPathHash = 0;
 static NSUInteger g_sbLastPathBytes = 0;
+static NSData *g_sbLastPushedOps = nil;
 static pthread_mutex_t g_sbLock = PTHREAD_MUTEX_INITIALIZER;
 
 // Fl0rk: gDrawViewGeometryPathInvocation + invoke_cached_main_raw
@@ -1164,6 +1166,9 @@ static void sb_forget_local_paint_state(void) {
 #endif
     g_sbPathHash = 0;
     g_sbLastPathBytes = 0;
+    pthread_mutex_lock(&g_sbLock);
+    g_sbLastPushedOps = nil;
+    pthread_mutex_unlock(&g_sbLock);
     g_sbLastSubpaths = 0;
     g_sbLastCalls = 0;
     g_sbNextPublishUS = 0;
@@ -2605,7 +2610,10 @@ int SBoardStartOverlay(void) {
     }
 
 #if SB_IOSURFACE_RENDER
-    {
+    if (terminus_is_active()) {
+        g_iosReady = NO;
+        sb_stage_log("Terminus active — using CGPath overlay renderer");
+    } else {
         g_iosReady = NO;
         double scale = 1.5;
         int iosW = (int)lround(bounds[2] * scale);
@@ -3105,8 +3113,8 @@ void SBRemotePushESPFrame(UIView *espView) {
         usleep(50000);
     }
     if (!gotLock) {
-        NSLog(@"[SBOverlay] teardown skipped: g_sbIoLock busy during app exit");
-        sb_forget_local_paint_state();
+        __sync_lock_release(&s_remoteBusy);
+        NSLog(@"[SBOverlay] IOSurface publish skipped: g_sbIoLock busy");
         return;
     }
             const uint64_t lockUS = now_us() - tPubStart;
@@ -3249,6 +3257,15 @@ void SBRemotePushESPFrame(UIView *espView) {
         g_sbSummarySkips++;
         return;
     }
+    {
+        pthread_mutex_lock(&g_sbLock);
+        NSData *lastOps = g_sbLastPushedOps;
+        pthread_mutex_unlock(&g_sbLock);
+        if (lastOps && [ops isEqualToData:lastOps]) {
+            g_sbSummarySkips++;
+            return;
+        }
+    }
 
     if (__sync_lock_test_and_set(&s_remoteBusy, 1)) {
         // How long one publish holds the flag, and how often a frame arrives
@@ -3291,8 +3308,8 @@ void SBRemotePushESPFrame(UIView *espView) {
         usleep(50000);
     }
     if (!gotLock) {
-        NSLog(@"[SBOverlay] teardown skipped: g_sbIoLock busy during app exit");
-        sb_forget_local_paint_state();
+        __sync_lock_release(&s_remoteBusy);
+        NSLog(@"[SBOverlay] CGPath publish skipped: g_sbIoLock busy");
         return;
     }
         // Time spent waiting behind the text thread or another publish. This is
@@ -4107,6 +4124,9 @@ void SBRemotePushESPFrame(UIView *espView) {
                 const uint64_t presentUS = now_us() - tPresent0;
                 const uint64_t pubUS = now_us() - tPubStart;
 
+                pthread_mutex_lock(&g_sbLock);
+                g_sbLastPushedOps = frameBytes;
+                pthread_mutex_unlock(&g_sbLock);
                 g_sbSummaryUpdates++;
                 g_sbLastPublishUS = now_us();
                 g_sbRearmBackoffUS = 5000000ULL;   // healthy again, reset backoff
@@ -4479,6 +4499,9 @@ void SBoardStopOverlay(void) {
                     g_iosWasEmpty = 1;
                 }
 #endif
+                pthread_mutex_lock(&g_sbLock);
+    g_sbLastPushedOps = nil;
+    pthread_mutex_unlock(&g_sbLock);
                 if (r_is_objc_ptr(win)) r_msg2_main(win, "setHidden:", 1, 0,0,0);
             } else {
                 sb_reset_broken_session_locked(0);
