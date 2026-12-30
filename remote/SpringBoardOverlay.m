@@ -134,6 +134,10 @@ static uint64_t g_sbSetContentsArgBuf[SB_IOS_BUFFERS] = {0};
 static uint64_t g_sbWin = 0;
 static uint64_t g_sbShape = 0;
 static uint64_t g_sbCanvas = 0;
+static uint64_t g_sbSecureField = 0;
+static uint64_t g_sbSecureCanvas = 0;
+static double   g_sbBounds[4] = {0, 0, 390, 844};
+static int      g_sbAppliedStreamer = -1; // -1=unset, 0=off, 1=on
 
 static uint64_t g_sbPersistentPath = 0;
 // Paths handed to setPath: are still owned by SpringBoard's main thread until
@@ -1127,6 +1131,9 @@ static void sb_forget_local_paint_state(void) {
     // to clear a layer from the previous session.
     g_sbTextPath = 0;
     s_sbTextLive = 0;
+    g_sbSecureField = 0;
+    g_sbSecureCanvas = 0;
+    g_sbAppliedStreamer = -1;
     // The name layers die with the session that created them, and so must the
     // paths they were handed. A new session gets new layers and new paths, so
     // holding the old ones here would be a dangling pointer into a dead overlay.
@@ -2081,6 +2088,93 @@ static int sb_fail_start_overlay(bool destroySession) {
     return -1;
 }
 
+static void sb_set_layer_capture_hidden(uint64_t layer, BOOL hide) {
+    if (!r_is_objc_ptr(layer)) return;
+    const uint64_t mask = hide ? ((1ULL << 1) | (1ULL << 4)) : 0ULL;
+    if (r_responds_main(layer, "setDisableUpdateMask:")) {
+        r_msg2_main(layer, "setDisableUpdateMask:", mask, 0, 0, 0);
+    } else if (r_responds_main(layer, "disableUpdateMask")) {
+        uint64_t num = r_msg2_main(r_class("NSNumber"), "numberWithUnsignedInteger:", mask, 0, 0, 0);
+        uint64_t key = r_nsstr_retained("disableUpdateMask");
+        if (r_is_objc_ptr(num) && r_is_objc_ptr(key)) {
+            r_msg2_main(layer, "setValue:forKey:", num, key, 0, 0);
+        }
+        if (r_is_objc_ptr(key)) r_msg2(key, "release", 0, 0, 0, 0);
+    }
+}
+
+static void sb_apply_capture_exclusion_locked(BOOL hide) {
+    if (!r_is_objc_ptr(g_sbWin) || !r_is_objc_ptr(g_sbCanvas)) return;
+
+    uint64_t winLayer = r_msg2_main(g_sbWin, "layer", 0, 0, 0, 0);
+    uint64_t cLayer = r_msg2_main(g_sbCanvas, "layer", 0, 0, 0, 0);
+    sb_set_layer_capture_hidden(winLayer, hide);
+    sb_set_layer_capture_hidden(cLayer, hide);
+
+    if (hide) {
+        if (!r_is_objc_ptr(g_sbSecureField)) {
+            uint64_t tfCls = r_class("UITextField");
+            uint64_t tfAlloc = r_is_objc_ptr(tfCls) ? r_msg2_main(tfCls, "alloc", 0, 0, 0, 0) : 0;
+            uint64_t tf = r_is_objc_ptr(tfAlloc)
+                        ? r_msg2_main_raw(tfAlloc, "initWithFrame:", g_sbBounds, 32,
+                                          NULL, 0, NULL, 0, NULL, 0)
+                        : 0;
+            if (r_is_objc_ptr(tf)) {
+                uint64_t clsCol = r_class("UIColor");
+                uint64_t clear = r_is_objc_ptr(clsCol) ? r_msg2_main(clsCol, "clearColor", 0, 0, 0, 0) : 0;
+                uint64_t zwsp = r_nsstr_retained("\u200B");
+                r_msg2_main(tf, "setUserInteractionEnabled:", 0, 0, 0, 0);
+                r_msg2_main(tf, "setEnabled:", 0, 0, 0, 0);
+                r_msg2_main(tf, "setClipsToBounds:", 0, 0, 0, 0);
+                r_msg2_main(tf, "setBorderStyle:", 0, 0, 0, 0);
+                if (r_is_objc_ptr(clear)) {
+                    r_msg2_main(tf, "setBackgroundColor:", clear, 0, 0, 0);
+                    r_msg2_main(tf, "setTextColor:", clear, 0, 0, 0);
+                }
+                if (r_is_objc_ptr(zwsp)) {
+                    r_msg2_main(tf, "setText:", zwsp, 0, 0, 0);
+                    r_msg2(zwsp, "release", 0, 0, 0, 0);
+                }
+                uint64_t tfLayer = r_msg2_main(tf, "layer", 0, 0, 0, 0);
+                if (r_is_objc_ptr(tfLayer) && r_responds_main(tfLayer, "setAllowsHitTesting:")) {
+                    r_msg2_main(tfLayer, "setAllowsHitTesting:", 0, 0, 0, 0);
+                }
+                r_msg2_main(g_sbWin, "addSubview:", tf, 0, 0, 0);
+                g_sbSecureField = tf;
+            }
+        }
+        if (r_is_objc_ptr(g_sbSecureField)) {
+            r_msg2_main(g_sbSecureField, "setHidden:", 0, 0, 0, 0);
+            r_msg2_main(g_sbSecureField, "setSecureTextEntry:", 1, 0, 0, 0);
+            r_msg2_main(g_sbSecureField, "setNeedsLayout", 0, 0, 0, 0);
+            r_msg2_main(g_sbSecureField, "layoutIfNeeded", 0, 0, 0, 0);
+            uint64_t subs = r_msg2_main(g_sbSecureField, "subviews", 0, 0, 0, 0);
+            uint64_t canvas = r_is_objc_ptr(subs) ? r_msg2_main(subs, "firstObject", 0, 0, 0, 0) : 0;
+            if (!r_is_objc_ptr(canvas)) canvas = g_sbSecureField;
+            r_msg2_main(canvas, "setUserInteractionEnabled:", 0, 0, 0, 0);
+            r_msg2_main(canvas, "setClipsToBounds:", 0, 0, 0, 0);
+            r_msg2_main_raw(canvas, "setFrame:", g_sbBounds, 32, NULL, 0, NULL, 0, NULL, 0);
+            uint64_t canvasLayer = r_msg2_main(canvas, "layer", 0, 0, 0, 0);
+            if (r_is_objc_ptr(canvasLayer) && r_responds_main(canvasLayer, "setAllowsHitTesting:")) {
+                r_msg2_main(canvasLayer, "setAllowsHitTesting:", 0, 0, 0, 0);
+            }
+            sb_set_layer_capture_hidden(canvasLayer, YES);
+            r_msg2_main(g_sbCanvas, "removeFromSuperview", 0, 0, 0, 0);
+            r_msg2_main(canvas, "addSubview:", g_sbCanvas, 0, 0, 0);
+            g_sbSecureCanvas = canvas;
+        }
+    } else {
+        r_msg2_main(g_sbCanvas, "removeFromSuperview", 0, 0, 0, 0);
+        r_msg2_main(g_sbWin, "addSubview:", g_sbCanvas, 0, 0, 0);
+        if (r_is_objc_ptr(g_sbSecureField)) {
+            r_msg2_main(g_sbSecureField, "setSecureTextEntry:", 0, 0, 0, 0);
+            r_msg2_main(g_sbSecureField, "setHidden:", 1, 0, 0, 0);
+        }
+        g_sbSecureCanvas = 0;
+    }
+    g_sbAppliedStreamer = hide ? 1 : 0;
+}
+
 int SBoardStartOverlay(void) {
     pthread_mutex_lock(&g_sbLock);
     if (g_sbBuilding) { pthread_mutex_unlock(&g_sbLock); return 0; }
@@ -2115,6 +2209,10 @@ int SBoardStartOverlay(void) {
         uint64_t livePid = do_remote_call_stable(3000, "getpid", 0,0,0,0,0,0,0,0);
         if (livePid != 0 && remote_call_current_success()) {
             r_msg2_main(g_sbWin, "setHidden:", 0, 0,0,0);
+            const int wantStreamer = ESPPrefsBool(@"StreamerMode", NO) ? 1 : 0;
+            if (g_sbAppliedStreamer != wantStreamer) {
+                sb_apply_capture_exclusion_locked(wantStreamer != 0);
+            }
             pthread_mutex_lock(&g_sbLock);
             g_sbConsecFail = 0;
             g_sbLastPublishUS = now_us();
@@ -2562,6 +2660,8 @@ int SBoardStartOverlay(void) {
     g_sbWin = win;
     g_sbShape = shape;
     g_sbCanvas = container;
+    memcpy(g_sbBounds, bounds, sizeof(g_sbBounds));
+    g_sbAppliedStreamer = -1;
     // A new session means every text slot and the alignment string are dangling.
     // Dropped here as well as in the teardown, because a rearm builds a fresh
     // window while the old pointers are still live in these globals.
@@ -2817,6 +2917,7 @@ int SBoardStartOverlay(void) {
     (void)persistentPath();
     (void)ptsBuffer();
     (void)sb_ensure_setpath_invocation();
+    sb_apply_capture_exclusion_locked(ESPPrefsBool(@"StreamerMode", NO));
     pthread_mutex_unlock(&g_sbIoLock);
     pthread_mutex_lock(&g_sbLock);
     g_sbOverlayOn = YES;
@@ -3028,6 +3129,20 @@ void SBRemotePushESPFrame(UIView *espView) {
         return;
     }
     g_sbSessionDead = 0;
+
+    {
+        const int wantStreamer = ESPPrefsBool(@"StreamerMode", NO) ? 1 : 0;
+        if (g_sbAppliedStreamer != wantStreamer &&
+            pthread_mutex_trylock(&g_sbIoLock) == 0) {
+            @try {
+                if (g_sbOverlayOn && remote_call_has_local_state() && remote_call_current_success()) {
+                    sb_apply_capture_exclusion_locked(wantStreamer != 0);
+                }
+            } @finally {
+                pthread_mutex_unlock(&g_sbIoLock);
+            }
+        }
+    }
 
     // Text sampling lives here, above every publish gate, and that placement is
     // the fix rather than a detail. It used to sit after the interval gate, after

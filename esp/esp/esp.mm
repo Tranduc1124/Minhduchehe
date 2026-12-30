@@ -2356,6 +2356,12 @@ struct PlayerCache {
     bool isTrueVis = false; // camera + occlusion (no wall aim)
     int visGoodFrames = 0;  // consecutive true LOS frames (wall-off hysteresis)
     int frame = 0;
+    Vector3 lastGoodHead{};
+    Vector3 lastGoodHip{};
+    int lastGoodCurHP = 0;
+    int lastGoodMaxHP = 0;
+    bool avatarVisOk = false;
+    int lastGoodFrame = 0;
 };
 
 static PlayerCache g_playerCache[kPawnSlotCount];
@@ -3872,6 +3878,7 @@ void ESPSyncFromPrefs(void) {
 // DirectOverlay.mm calls it across translation units.
 @property (nonatomic, strong) HTHESPSecureWrapper *secureTextField; 
 @property (nonatomic, strong) UIView *secureCanvas;                  
+@property (nonatomic, assign) BOOL appliedStreamerMode;
 
 @property (nonatomic, strong) CAShapeLayer *boxLayer;
 @property (nonatomic, strong) CAShapeLayer *boxBotLayer;
@@ -4139,11 +4146,23 @@ static void ESPDiagHeartbeat(void) {
         _secureTextField.textColor = [UIColor clearColor];
         [self addSubview:_secureTextField];
         
-        _secureTextField.secureTextEntry = ESPPrefsBool(@"StreamerMode", NO);
+        const BOOL initStreamer = ESPPrefsBool(@"StreamerMode", NO);
+        _appliedStreamerMode = initStreamer;
+        _secureTextField.secureTextEntry = initStreamer;
         [_secureTextField layoutIfNeeded];
         
         _secureCanvas = _secureTextField.subviews.firstObject ?: _secureTextField;
         _secureCanvas.userInteractionEnabled = NO; 
+        {
+            NSInteger mask = initStreamer ? ((1 << 1) | (1 << 4)) : 0;
+            SEL sel = NSSelectorFromString(@"disableUpdateMask");
+            if ([self.layer respondsToSelector:sel]) {
+                [self.layer setValue:@(mask) forKey:@"disableUpdateMask"];
+            }
+            if ([_secureCanvas.layer respondsToSelector:sel]) {
+                [_secureCanvas.layer setValue:@(mask) forKey:@"disableUpdateMask"];
+            }
+        }
         
         [self configureRenderingLayers];
 
@@ -4476,7 +4495,8 @@ static inline uint64_t ESPPhaseNowUS(void) {
             if (self.hidden) self.hidden = NO;
         }
 
-        if (_secureTextField.secureTextEntry != isStreamerMode) {
+        if (_appliedStreamerMode != isStreamerMode) {
+            _appliedStreamerMode = isStreamerMode;
             NSArray *sublayers = [NSArray arrayWithArray:_secureCanvas.layer.sublayers];
             for (CALayer *layer in sublayers) { [layer removeFromSuperlayer]; }
             
@@ -4486,6 +4506,16 @@ static inline uint64_t ESPPhaseNowUS(void) {
             
             _secureCanvas = _secureTextField.subviews.firstObject ?: _secureTextField;
             _secureCanvas.userInteractionEnabled = NO; 
+            {
+                NSInteger mask = isStreamerMode ? ((1 << 1) | (1 << 4)) : 0;
+                SEL sel = NSSelectorFromString(@"disableUpdateMask");
+                if ([self.layer respondsToSelector:sel]) {
+                    [self.layer setValue:@(mask) forKey:@"disableUpdateMask"];
+                }
+                if ([_secureCanvas.layer respondsToSelector:sel]) {
+                    [_secureCanvas.layer setValue:@(mask) forKey:@"disableUpdateMask"];
+                }
+            }
             
             NSArray *layers = @[self.bgFillBlackLayer, self.fovLayer, self.snaplineLayer, self.snaplineBotLayer, self.snaplineKnockedLayer, self.boneLayer, self.boneBotLayer, self.boneKnockedLayer, self.boxLayer, self.boxBotLayer, self.boxKnockedLayer, self.hpFillGreenLayer, self.hpFillOrangeLayer, self.hpFillRedLayer, self.alertLayer, self.aimAssistLayer, self.alertNumBGLayer, self.alertNumGreenLayer, self.alertNumOrangeLayer, self.alertNumRedLayer];
             for (CAShapeLayer *layer in layers) {
@@ -5743,6 +5773,12 @@ static void EspEmitStatusLine(void) {
             c.isCamVis = false;
             c.isPvsVis = false;
             c.visGoodFrames = 0;
+            c.lastGoodHead = Vector3{};
+            c.lastGoodHip = Vector3{};
+            c.lastGoodCurHP = 0;
+            c.lastGoodMaxHP = 0;
+            c.avatarVisOk = false;
+            c.lastGoodFrame = 0;
         } else if ((g_cacheFrameCounter & 7) == 0) {
             // Bot bit rarely changes — refresh occasionally.
             c.isBot = get_IsBot(PawnObject);
@@ -5915,6 +5951,8 @@ static void EspEmitStatusLine(void) {
             trDead.hasHead = trDead.hasHip = false;
             trDead.frame = g_cacheFrameCounter;
             trDead.bodyLenHold = 0; // force re-learn after death window
+            c.lastGoodFrame = 0;
+            c.avatarVisOk = false;
             s_deadPawn[deadSlot] = PawnObject;
             s_deadUntilFrame[deadSlot] = g_cacheFrameCounter + holdFrames;
             if (gAimLockTarget == PawnObject) {
@@ -5931,6 +5969,23 @@ static void EspEmitStatusLine(void) {
         Vector3 liveHip  = getHipWorld(PawnObject);
         bool hasLiveBone = looksLikeWorldPos(liveHead) || looksLikeWorldPos(liveHip);
         bool pawnRemembered = false;
+        // Brief 4-frame hold prevents single-frame external read misses from
+        // blinking a live player's box, while confirmed dead pawns (CurHP<=0) still
+        // exit immediately.
+        const bool canHold = !cacheMiss && c.lastGoodFrame > 0 &&
+            (g_cacheFrameCounter - c.lastGoodFrame) <= 4 &&
+            looksLikeWorldPos(c.lastGoodHead) &&
+            (!hpReadOk || CurHP > 0 || isKnocked) &&
+            (s_deadPawn[deadSlot] != PawnObject || g_cacheFrameCounter >= s_deadUntilFrame[deadSlot]);
+
+        if ((!hpReadOk || !maxReadOk || MaxHP <= 0 || MaxHP > 10000) &&
+            canHold && c.lastGoodMaxHP > 0 && c.lastGoodCurHP > 0) {
+            if (!hpReadOk || CurHP <= 0) CurHP = c.lastGoodCurHP;
+            MaxHP = c.lastGoodMaxHP;
+            hpReadOk = true;
+            maxReadOk = true;
+            pawnRemembered = true;
+        }
 
         // Mizze-Kernel-iOS-NoKey parity:
         // 1) Require atomic PRI DataPool SnapshotHP (0 < CurHP <= MaxHP <= 10000);
@@ -6001,24 +6056,35 @@ static void EspEmitStatusLine(void) {
         //    in the scene (eliminating unspawned pool dummies, dead corpses, and
         //    spectator clones). Knocked and vehicle-mounted players are also allowed.
         const uint64_t avatarMgrOff = (uint64_t)(kPlayerAttributes ? kPlayerAttributes : 0x7E8) + 0x8ULL;
-        const bool avatarVis = AvatarVisibility::IsVisible(
+        bool avatarVis = AvatarVisibility::IsVisible(
             PawnObject,
             [](uint64_t a, void *p, size_t n) { return _read((long)a, p, (int)n); },
             [](uint64_t a) { return isVaildPtr(a); },
             avatarMgrOff);
         if (!avatarVis && !isKnocked && !treatAsVehicle) {
-            esp_count_drop(PawnObject);
-            rej.noAnchor++;
-            continue;
+            if (canHold && c.avatarVisOk) {
+                avatarVis = true;
+                pawnRemembered = true;
+            } else {
+                esp_count_drop(PawnObject);
+                rej.noAnchor++;
+                continue;
+            }
         }
 
         // 3) Mizze _0xE298S9_.mm & _0xEDR2862_.mm parity:
         //    Require BOTH liveHead AND liveHip to be valid 3D world positions for
         //    non-mounted players (never synthesize fake head from root or hip).
         if (!treatAsVehicle && (!looksLikeWorldPos(liveHead) || !looksLikeWorldPos(liveHip))) {
-            markGhostDead(60);
-            rej.noBone++;
-            continue;
+            if (canHold && looksLikeWorldPos(c.lastGoodHead)) {
+                if (!looksLikeWorldPos(liveHead)) liveHead = c.lastGoodHead;
+                if (!looksLikeWorldPos(liveHip))  liveHip  = looksLikeWorldPos(c.lastGoodHip) ? c.lastGoodHip : c.lastGoodHead;
+                pawnRemembered = true;
+            } else {
+                esp_count_drop(PawnObject);
+                rej.noBone++;
+                continue;
+            }
         }
 
         Vector3 headBonePos{};
@@ -6042,27 +6108,6 @@ static void EspEmitStatusLine(void) {
             rej.origin++;
             continue;
         }
-        // Reject head lagging impossibly far from root (stale free-list transform).
-        //
-        // Not when the head is a REMEMBERED one. pawnRemembered substitutes up to
-        // kRememberedFrames (30) frames of old position into liveHead/liveHip, and
-        // liveRoot is read fresh for the same pawn in this same iteration. The two
-        // operands are not the same age, so this was measuring the pawn's own
-        // remembered position against its current root and calling the difference a
-        // stale transform.
-        //
-        // At 35fps that window is 0.86s. A player at 6 m/s covers 5.1 m in it, against
-        // a 4.5 m threshold -- so an ordinary live player moving at an ordinary speed
-        // trips this, and the remembered head is exactly the case it fires in, since
-        // the remembered path only engages when a read did not land.
-        //
-        // A remembered head is not evidence of a stale transform. It is the deliberate
-        // answer to a non-resident read, which the fallback's own comment calls
-        // routine rather than meaningful in a crowded match. Testing it here turned
-        // that mitigation into markGhostDead(30), and 30 frames of tombstone removes
-        // the pawn from snaps[] entirely: no box in the draw pass and no aim candidate
-        // in the pick. It re-arms on every frame the remembered path engages again,
-        // which is more often the more pawns there are.
         if (!pawnRemembered && looksLikeWorldPos(liveRoot)) {
             float dx = headBonePos.x - liveRoot.x;
             float dz = headBonePos.z - liveRoot.z;
@@ -6094,6 +6139,14 @@ static void EspEmitStatusLine(void) {
             else if (haveMountPos && Vector3::Distance(headBonePos, mountPos) < 0.01f) headSrcNow = 2;
             else if (looksLikeWorldPos(liveRoot)) headSrcNow = 3;
             else headSrcNow = 4;
+        }
+        if (!pawnRemembered && headFromLive && avatarVis && CurHP > 0) {
+            c.lastGoodHead = headBonePos;
+            c.lastGoodHip = espHipPos;
+            c.lastGoodCurHP = CurHP;
+            c.lastGoodMaxHP = MaxHP;
+            c.avatarVisOk = avatarVis;
+            c.lastGoodFrame = g_cacheFrameCounter;
         }
 
         // MINDOKERNEL parity: use direct live 3D bone positions (zero world-space EMA lag,
