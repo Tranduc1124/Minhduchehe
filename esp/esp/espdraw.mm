@@ -391,25 +391,15 @@ static void ESPRenderPawnCore(
     const bool rightOk = validBonePos(rightAnkle);
     if (leftOk && rightOk) {
         feet = (leftAnkle + rightAnkle) * 0.5f;
-        feet.x += g_espCurrentDispDelta.x;
-        feet.y += g_espCurrentDispDelta.y;
-        feet.z += g_espCurrentDispDelta.z;
     } else if (leftOk) {
         feet = leftAnkle;
-        feet.x += g_espCurrentDispDelta.x;
-        feet.y += g_espCurrentDispDelta.y;
-        feet.z += g_espCurrentDispDelta.z;
     } else if (rightOk) {
         feet = rightAnkle;
-        feet.x += g_espCurrentDispDelta.x;
-        feet.y += g_espCurrentDispDelta.y;
-        feet.z += g_espCurrentDispDelta.z;
     }
     feet.y -= 0.08f;
 
-    // Collision-free world-space stabilization on vertical body span (Head.y - feet.y)
-    // and horizontal ankle midpoint relative to Head, eliminating footstep-bob pumping
-    // while snapping immediately on crouch/jump/knock stance transitions.
+    // Height-only footstep-bob damping on ankle midpoint; keep XZ direct so boxes
+    // remain 100% phase-locked to live HeadPos and ViewMatrix during strafing/jumps.
     {
         g_ankleStabClock++;
         const CFTimeInterval nowA = CACurrentMediaTime();
@@ -445,22 +435,18 @@ static void ESPRenderPawnCore(
         const float rawDz = feet.z - HeadPos.z;
         const float dtA = (ae.lastT > 0.0) ? (float)(nowA - ae.lastT) : 0.0f;
 
-        if (!ae.valid || dtA <= 0.0f || dtA > 0.12f || fabsf(rawH - ae.bodyH) > 0.28f ||
-            fabsf(rawDx - ae.dx) > 0.55f || fabsf(rawDz - ae.dz) > 0.55f) {
+        if (!ae.valid || dtA <= 0.0f || dtA > 0.12f || fabsf(rawH - ae.bodyH) > 0.25f) {
             ae.bodyH = rawH;
             ae.dx = rawDx;
             ae.dz = rawDz;
             ae.valid = true;
         } else {
             const float dhRate = fabsf(rawH - ae.bodyH) / fmaxf(dtA, 0.001f);
-            const float cutoffH = 12.0f + 5.0f * fminf(dhRate, 8.0f);
+            const float cutoffH = 18.0f + 5.0f * fminf(dhRate, 8.0f);
             const float aH = 1.0f - expf(-2.0f * 3.14159265f * cutoffH * dtA);
             ae.bodyH += aH * (rawH - ae.bodyH);
-
-            const float cutoffXZ = 24.0f;
-            const float aXZ = 1.0f - expf(-2.0f * 3.14159265f * cutoffXZ * dtA);
-            ae.dx += aXZ * (rawDx - ae.dx);
-            ae.dz += aXZ * (rawDz - ae.dz);
+            ae.dx = rawDx;
+            ae.dz = rawDz;
         }
         ae.lastT = nowA;
         ae.touch = g_ankleStabClock;

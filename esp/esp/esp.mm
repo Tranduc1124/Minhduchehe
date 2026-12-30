@@ -34,6 +34,8 @@
 #include <atomic>
 #include <thread>
 #include <chrono>
+#include <pthread.h>
+#include <sched.h>
 
 
 #ifdef __cplusplus
@@ -857,7 +859,10 @@ static std::mutex        g_silentMtx;
 static std::atomic<bool> g_silentKeepRunning{false};
 static std::thread       g_silentThread;
 static Vector3           g_silentTargetPos{0, 0, 0};
+static Vector3           g_silentTargetVel{0, 0, 0};
 static Vector3           g_silentFromLoc{0, 0, 0};
+static uint64_t          g_silentPosUpdateUS = 0;
+static std::atomic<bool> g_silentFiringHint{false};
 static bool              g_silentHasTarget = false;
 static uint64_t          g_silentLockedEnemy = 0;
 static uint64_t          g_silentLocalPlayer = 0;
@@ -1074,6 +1079,7 @@ static inline bool SilentWriteAimingDir(uint64_t aimingInfo,
     // Re-check class header before writing to close the GC recycling race window.
     if (ReadAddr<uint64_t>(aimingInfo) != klass) return false;
     WriteAddr<Vector3>(aimingInfo + SilentAimWeapon::InfoDirection, dir);
+    __asm__ volatile("dmb ishst" ::: "memory");
     return true;
 }
 
@@ -1084,7 +1090,9 @@ static inline bool SilentWriteAimingDir(uint64_t aimingInfo,
 // ============================================================
 struct DSDirectSpan {
     uint64_t va = 0;
+    uint64_t pageBase0 = 0;
     uint64_t epoch = 0;
+    void *p0BasePtr = nullptr;
     volatile uint8_t *ptr0 = nullptr;
     volatile uint8_t *base1 = nullptr;
     int slot0 = -1;
@@ -1100,15 +1108,33 @@ struct DSDirectSpan {
     void unpin() {
         if (slot0 >= 0) { ds_unpin_direct(slot0); slot0 = -1; }
         if (slot1 >= 0) { ds_unpin_direct(slot1); slot1 = -1; }
+        p0BasePtr = nullptr;
         ptr0 = nullptr;
         base1 = nullptr;
         va = 0;
+        pageBase0 = 0;
         epoch = 0;
         splitOff = 0;
         len = 0;
     }
 
+    // Lock-free in-place rebind when a newly allocated object shares the already-pinned 16KB page.
+    bool rebindSamePage(uint64_t targetVA, size_t spanLen) {
+        if (!p0BasePtr || slot0 < 0 || !isVaildPtr(targetVA) || spanLen == 0) return false;
+        const uint64_t pageMask = 0x3FFFULL;
+        const uint64_t pageSize = 0x4000ULL;
+        const uint64_t newPage = targetVA & ~pageMask;
+        const uint64_t newOff  = targetVA & pageMask;
+        if (newPage != pageBase0 || newOff + spanLen > pageSize) return false;
+        va = targetVA;
+        ptr0 = (volatile uint8_t *)p0BasePtr + newOff;
+        splitOff = (size_t)(pageSize - newOff);
+        len = spanLen;
+        return true;
+    }
+
     bool pin(uint64_t targetVA, size_t spanLen) {
+        if (rebindSamePage(targetVA, spanLen)) return true;
         unpin();
         if (!isVaildPtr(targetVA) || spanLen == 0 || spanLen > 0x4000) return false;
         const uint64_t pageMask = 0x3FFFULL;
@@ -1139,7 +1165,9 @@ struct DSDirectSpan {
             return false;
         }
         va = targetVA;
+        pageBase0 = page0;
         epoch = ep;
+        p0BasePtr = p0Base;
         ptr0 = (volatile uint8_t *)p0Base + off0;
         base1 = (volatile uint8_t *)p1Base;
         slot0 = s0;
@@ -1192,6 +1220,40 @@ struct DSDirectGuard {
     ~DSDirectGuard() { ds_direct_leave(); }
 };
 
+// Patches one pinned HitObjectInfo span directly from shared RAM.
+// Returns false only if expectedKlass no longer matches (GC-recycled object).
+static inline bool SilentRewriteInfoSpan(const DSDirectSpan &spanI,
+                                         uint64_t expectedInfoKlass,
+                                         const SilentAimDirection::Point &targetPt) {
+    if (!spanI.valid() || !expectedInfoKlass) return false;
+    const uint64_t curKlass = spanI.read<uint64_t>(0);
+    if (curKlass != expectedInfoKlass) return false;
+
+    const float ox = spanI.read<float>(SilentAimWeapon::InfoOrigin + 0);
+    const float oy = spanI.read<float>(SilentAimWeapon::InfoOrigin + 4);
+    const float oz = spanI.read<float>(SilentAimWeapon::InfoOrigin + 8);
+    if (!std::isfinite(ox) || !std::isfinite(oy) || !std::isfinite(oz)) return true;
+    if (fabsf(ox) < 0.001f && fabsf(oy) < 0.001f && fabsf(oz) < 0.001f) return true;
+    if (fabsf(ox) > 20000.0f || fabsf(oy) > 20000.0f || fabsf(oz) > 20000.0f) return true;
+
+    const float dx = spanI.read<float>(SilentAimWeapon::InfoDirection + 0);
+    const float dy = spanI.read<float>(SilentAimWeapon::InfoDirection + 4);
+    const float dz = spanI.read<float>(SilentAimWeapon::InfoDirection + 8);
+    if (!std::isfinite(dx) || !std::isfinite(dy) || !std::isfinite(dz)) return true;
+
+    SilentAimDirection::Point desired{};
+    if (!SilentAimDirection::Toward({ox, oy, oz}, targetPt, desired)) return true;
+
+    if (spanI.read<uint64_t>(0) != expectedInfoKlass) return false;
+    if (dx != desired.x || dy != desired.y || dz != desired.z) {
+        spanI.write<float>(SilentAimWeapon::InfoDirection + 0, desired.x);
+        spanI.write<float>(SilentAimWeapon::InfoDirection + 4, desired.y);
+        spanI.write<float>(SilentAimWeapon::InfoDirection + 8, desired.z);
+        __asm__ volatile("dmb ishst" ::: "memory");
+    }
+    return true;
+}
+
 // Returns true as long as the pinned structures still belong to (expectedWeapon,
 // expectedInfoVA, expectedInfoKlass). When InfoOrigin is temporarily {0,0,0}
 // (between shots / before first shot), returns true WITHOUT dropping pins.
@@ -1202,42 +1264,10 @@ static inline bool SilentDirectRewritePinned(const DSDirectSpan &spanH,
                                              uint64_t expectedInfoKlass,
                                              const SilentAimDirection::Point &targetPt) {
     if (!spanH.valid() || !spanI.valid() || !expectedInfoKlass) return false;
-    // Verify handler still owns the same weapon (+0x10) and info (+0x28)
     const uint64_t curWeapon = spanH.read<uint64_t>(SilentAimWeapon::HandlerWeapon);
     const uint64_t curInfo   = spanH.read<uint64_t>(SilentAimWeapon::HandlerInfo);
     if (curWeapon != expectedWeapon || curInfo != expectedInfoVA) return false;
-
-    // Verify info's Il2CppClass* header (+0x00) is unchanged (not GC-recycled)
-    const uint64_t curKlass = spanI.read<uint64_t>(0);
-    if (curKlass != expectedInfoKlass) return false;
-
-    // Read InfoOrigin (+0x4C..+0x54) directly from shared physical RAM.
-    // Between shots it may still be {0,0,0}; keep the pin armed for the next write.
-    const float ox = spanI.read<float>(SilentAimWeapon::InfoOrigin + 0);
-    const float oy = spanI.read<float>(SilentAimWeapon::InfoOrigin + 4);
-    const float oz = spanI.read<float>(SilentAimWeapon::InfoOrigin + 8);
-    if (!std::isfinite(ox) || !std::isfinite(oy) || !std::isfinite(oz)) return true;
-    if (fabsf(ox) < 0.001f && fabsf(oy) < 0.001f && fabsf(oz) < 0.001f) return true;
-    if (fabsf(ox) > 20000.0f || fabsf(oy) > 20000.0f || fabsf(oz) > 20000.0f) return true;
-
-    // Verify InfoDirection (+0x40..+0x48) is finite
-    const float dx = spanI.read<float>(SilentAimWeapon::InfoDirection + 0);
-    const float dy = spanI.read<float>(SilentAimWeapon::InfoDirection + 4);
-    const float dz = spanI.read<float>(SilentAimWeapon::InfoDirection + 8);
-    if (!std::isfinite(dx) || !std::isfinite(dy) || !std::isfinite(dz)) return true;
-
-    SilentAimDirection::Point desired{};
-    if (!SilentAimDirection::Toward({ox, oy, oz}, targetPt, desired)) return true;
-
-    // Re-verify class header right before store and write desired direction immediately
-    // whenever the game's raycast writes a new crosshair direction.
-    if (spanI.read<uint64_t>(0) != expectedInfoKlass) return false;
-    if (dx != desired.x || dy != desired.y || dz != desired.z) {
-        spanI.write<float>(SilentAimWeapon::InfoDirection + 0, desired.x);
-        spanI.write<float>(SilentAimWeapon::InfoDirection + 4, desired.y);
-        spanI.write<float>(SilentAimWeapon::InfoDirection + 8, desired.z);
-    }
-    return true;
+    return SilentRewriteInfoSpan(spanI, expectedInfoKlass, targetPt);
 }
 
 static inline int SilentForcePrimary(uint64_t localPawn,
@@ -1344,9 +1374,13 @@ static inline void AimSyncFireHit(uint64_t localPawn, const Vector3 &fromLoc, co
 //  MDPBNKPCGNG$$IONEHPNFAJD consumes +0x40!
 // ============================================================
 static void SilentAimThread(uint64_t localPlayer) {
-    uint64_t lastRefreshUS = 0;
+    pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
+
+    uint64_t lastFallbackRefreshUS = 0;
     uint64_t lastResolveUS = 0;
     bool forceResolveNow = true;
+    bool forceRebindInfoOnly = false;
+    uint64_t pendingInfoVA = 0;
     Vector3 cachedFromNow{0, 0, 0};
 
     uint64_t pinnedHandlerVA = 0;
@@ -1355,6 +1389,20 @@ static void SilentAimThread(uint64_t localPlayer) {
     uint64_t pinnedInfoKlass = 0;
     DSDirectSpan spanH;
     DSDirectSpan spanI;
+
+    uint64_t pinnedPlayerVA  = 0;
+    DSDirectSpan spanPHits;
+    struct SecondaryHitSlot {
+        uint64_t va = 0;
+        uint64_t klass = 0;
+        DSDirectSpan span;
+        void unpin() {
+            span.unpin();
+            va = 0;
+            klass = 0;
+        }
+    };
+    SecondaryHitSlot hitSlots[2];
 
     auto unpinInfo = [&]() {
         spanI.unpin();
@@ -1365,14 +1413,20 @@ static void SilentAimThread(uint64_t localPlayer) {
     auto unpinAll = [&]() {
         spanH.unpin();
         unpinInfo();
+        spanPHits.unpin();
+        hitSlots[0].unpin();
+        hitSlots[1].unpin();
         pinnedHandlerVA = 0;
         pinnedWeaponVA = 0;
+        pinnedPlayerVA = 0;
     };
 
     while (g_silentKeepRunning.load(std::memory_order_relaxed)) {
         bool hasTarget = false;
         Vector3 targetPos{0, 0, 0};
+        Vector3 targetVel{0, 0, 0};
         Vector3 fromLoc{0, 0, 0};
+        uint64_t posUpdateUS = 0;
         uint64_t lp = 0;
         uint64_t enemy = 0;
         int posMode = 0;
@@ -1380,36 +1434,42 @@ static void SilentAimThread(uint64_t localPlayer) {
             std::lock_guard<std::mutex> lk(g_silentMtx);
             hasTarget = g_silentHasTarget;
             targetPos = g_silentTargetPos;
+            targetVel = g_silentTargetVel;
             fromLoc = g_silentFromLoc;
+            posUpdateUS = g_silentPosUpdateUS;
             lp = g_silentLocalPlayer ? g_silentLocalPlayer : localPlayer;
             enemy = g_silentLockedEnemy;
             posMode = g_silentAimPosMode;
         }
 
         if (hasTarget && isVaildPtr(lp) && s_lastLiveMatch != 0 && lp == s_locPawn) {
-            static mach_timebase_info_data_t s_tb;
-            static dispatch_once_t s_once;
-            dispatch_once(&s_once, ^{ mach_timebase_info(&s_tb); });
-            const uint64_t nowUS = (mach_absolute_time() * s_tb.numer / s_tb.denom) / 1000ULL;
+            const uint64_t nowUS = SilentMonotonicMs() * 1000ULL;
+            if (IsZeroVec(cachedFromNow)) cachedFromNow = fromLoc;
 
-            // 1. Refresh cover, enemy bone & local camera origin every 3.5ms (~285 Hz).
-            //    Kept out of the 15us spin path so SilentAimThread never blocks on
-            //    g_pageCacheLock while intercepting shots in shared memory.
-            if (nowUS - lastRefreshUS >= 3500ULL || IsZeroVec(cachedFromNow)) {
-                lastRefreshUS = nowUS;
-                if (!AimThroughAnyCoverNow() && isVaildPtr(enemy) && !AimTargetVisibleStrictForSilent(lp, enemy)) {
-                    unpinAll();
-                    SilentAimClearTarget();
-                    g_lastAimingInfo = 0;
-                    std::this_thread::yield();
-                    continue;
+            // Only re-walk enemy bone transforms here if the 120Hz main loop has stalled (>22ms),
+            // otherwise project lock-free using updateFrame's velocity estimate (0 g_pageCacheLock contention).
+            if (posUpdateUS > 0 && nowUS > posUpdateUS && (nowUS - posUpdateUS) <= 22000ULL) {
+                const float dt = fminf((float)(nowUS - posUpdateUS) * 1e-6f, 0.016f);
+                float ox = targetVel.x * dt;
+                float oy = targetVel.y * dt;
+                float oz = targetVel.z * dt;
+                const float omag = sqrtf(ox * ox + oy * oy + oz * oz);
+                if (omag > 0.15f && omag > 1e-5f) {
+                    const float inv = 0.15f / omag;
+                    ox *= inv; oy *= inv; oz *= inv;
                 }
+                targetPos.x += ox;
+                targetPos.y += oy;
+                targetPos.z += oz;
+            } else if (nowUS - lastFallbackRefreshUS >= 12000ULL) {
+                lastFallbackRefreshUS = nowUS;
                 if (isVaildPtr(enemy)) {
                     Vector3 live = ResolveSilentAimWorldPos(enemy, posMode);
                     if (!IsZeroVec(live) && looksLikeWorldPos(live)) {
                         targetPos = live;
                         std::lock_guard<std::mutex> lk(g_silentMtx);
                         g_silentTargetPos = live;
+                        g_silentPosUpdateUS = nowUS;
                     }
                 }
                 Vector3 f = AimCameraOrigin(lp, fromLoc);
@@ -1419,15 +1479,51 @@ static void SilentAimThread(uint64_t localPlayer) {
             // If DSMemory detached or flushed page slots, drop stale pin metadata right away.
             const uint64_t curEpoch = ds_direct_epoch();
             if ((spanH.valid() && spanH.epoch != curEpoch) ||
-                (spanI.valid() && spanI.epoch != curEpoch)) {
+                (spanI.valid() && spanI.epoch != curEpoch) ||
+                (spanPHits.valid() && spanPHits.epoch != curEpoch) ||
+                (hitSlots[0].span.valid() && hitSlots[0].span.epoch != curEpoch) ||
+                (hitSlots[1].span.valid() && hitSlots[1].span.epoch != curEpoch)) {
                 unpinAll();
                 forceResolveNow = true;
+                forceRebindInfoOnly = false;
+            }
+
+            // Fast path: only HandlerInfo changed while WeaponHandler stayed pinned.
+            if (forceRebindInfoOnly && spanH.valid()) {
+                forceRebindInfoOnly = false;
+                if (isVaildPtr(pendingInfoVA)) {
+                    uint64_t curK = 0;
+                    bool unusedNameOk = false;
+                    if (SilentInspectInfoClass(pendingInfoVA, curK, unusedNameOk) &&
+                        spanI.pin(pendingInfoVA, 0x60)) {
+                        pinnedInfoVA = pendingInfoVA;
+                        pinnedInfoKlass = curK;
+                    } else {
+                        unpinInfo();
+                    }
+                } else {
+                    unpinInfo();
+                }
+                pendingInfoVA = 0;
+            }
+
+            // Keep Player + kHitObjectInfo/Alt span pinned for dual-path shot capture.
+            const uint64_t pHit0Off = (uint64_t)kHitObjectInfo;
+            const uint64_t pHit1Off = (uint64_t)kHitObjectInfoAlt;
+            const bool haveDualPHits = (pHit0Off != 0 && pHit1Off == pHit0Off + 8ULL);
+            if (haveDualPHits && (pinnedPlayerVA != lp || !spanPHits.valid())) {
+                if (spanPHits.pin(lp + pHit0Off, 16)) {
+                    pinnedPlayerVA = lp;
+                } else {
+                    pinnedPlayerVA = 0;
+                    spanPHits.unpin();
+                    hitSlots[0].unpin();
+                    hitSlots[1].unpin();
+                }
             }
 
             // 2. Ensure weapon handler (+0x80) and info (+0x28) are resolved and pinned.
-            //    Even if HandlerInfo is NULL before shot #1, keep Handler pinned so we
-            //    detect HandlerInfo allocation lock-free the instant firing starts.
-            if (forceResolveNow || !spanH.valid() || !spanI.valid() || (nowUS - lastResolveUS >= 6000ULL)) {
+            if (forceResolveNow || !spanH.valid() || (nowUS - lastResolveUS >= 12000ULL)) {
                 lastResolveUS = nowUS;
                 forceResolveNow = false;
                 SilentForcePrimary(lp, cachedFromNow, targetPos, /*verifyActiveWeapon=*/true);
@@ -1442,7 +1538,10 @@ static void SilentAimThread(uint64_t localPlayer) {
 
                 if (isVaildPtr(curW) && isVaildPtr(curH)) {
                     if (curH != pinnedHandlerVA || curW != pinnedWeaponVA || !spanH.valid()) {
-                        unpinAll();
+                        spanH.unpin();
+                        unpinInfo();
+                        pinnedHandlerVA = 0;
+                        pinnedWeaponVA = 0;
                         if (spanH.pin(curH, 0x40)) {
                             pinnedHandlerVA = curH;
                             pinnedWeaponVA  = curW;
@@ -1450,47 +1549,133 @@ static void SilentAimThread(uint64_t localPlayer) {
                     }
                     if (spanH.valid() && isVaildPtr(curI)) {
                         if (curI != pinnedInfoVA || !spanI.valid()) {
-                            unpinInfo();
                             uint64_t curK = 0;
                             bool unusedNameOk = false;
                             if (SilentInspectInfoClass(curI, curK, unusedNameOk) &&
                                 spanI.pin(curI, 0x60)) {
                                 pinnedInfoVA    = curI;
                                 pinnedInfoKlass = curK;
+                            } else {
+                                unpinInfo();
                             }
                         }
-                    } else {
+                    } else if (!isVaildPtr(curI)) {
                         unpinInfo();
                     }
                 } else {
-                    unpinAll();
+                    spanH.unpin();
+                    unpinInfo();
+                    pinnedHandlerVA = 0;
+                    pinnedWeaponVA = 0;
+                }
+            }
+
+            // Refresh off-page Player HitObjectInfo slots outside DSDirectGuard when needed.
+            if (spanPHits.valid()) {
+                for (int si = 0; si < 2; si++) {
+                    uint64_t slotVA = 0;
+                    if (ds_direct_epoch() == spanPHits.epoch) {
+                        DSDirectGuard guard;
+                        slotVA = spanPHits.read<uint64_t>((size_t)si * 8u);
+                    }
+                    if (isVaildPtr(slotVA) && slotVA != pinnedInfoVA &&
+                        !(si == 1 && slotVA == hitSlots[0].va)) {
+                        if (hitSlots[si].va != slotVA || !hitSlots[si].span.valid()) {
+                            uint64_t curK = 0;
+                            bool unusedNameOk = false;
+                            if (SilentInspectInfoClass(slotVA, curK, unusedNameOk) &&
+                                hitSlots[si].span.pin(slotVA, 0x60)) {
+                                hitSlots[si].va = slotVA;
+                                hitSlots[si].klass = curK;
+                            } else {
+                                hitSlots[si].unpin();
+                            }
+                        }
+                    } else {
+                        hitSlots[si].unpin();
+                    }
                 }
             }
 
             // 3. Direct lock-free shared-memory nanosecond watch burst!
-            //    Zero g_pageCacheLock acquisitions: runs concurrently even while main thread
-            //    is inside renderESPWithBuffers: or remapping pages.
-            if (spanH.valid() && spanI.valid() && !IsZeroVec(targetPos)) {
+            //    Catches WeaponHandler +0x28 AND Player +0xF18/0xF20 simultaneously without locks.
+            if ((spanH.valid() || spanPHits.valid()) && !IsZeroVec(targetPos)) {
                 const SilentAimDirection::Point targetPt{targetPos.x, targetPos.y, targetPos.z};
-                bool pinAlive = true;
+                bool handlerLost = false;
                 bool epochBroken = false;
-                if (ds_direct_epoch() == spanH.epoch && ds_direct_epoch() == spanI.epoch) {
+                bool needOffPageInfoPin = false;
+                uint64_t offPageInfoTarget = 0;
+                const int spinCount = g_silentFiringHint.load(std::memory_order_relaxed) ? 1024 : 384;
+
+                if ((!spanH.valid() || ds_direct_epoch() == spanH.epoch) &&
+                    (!spanI.valid() || ds_direct_epoch() == spanI.epoch) &&
+                    (!spanPHits.valid() || ds_direct_epoch() == spanPHits.epoch)) {
                     DSDirectGuard guard;
-                    for (int spin = 0; spin < 512; spin++) {
+                    for (int spin = 0; spin < spinCount; spin++) {
                         if (!g_silentHasTarget || s_lastLiveMatch == 0 || lp != s_locPawn) {
-                            pinAlive = false;
                             break;
                         }
-                        if (ds_direct_epoch() != spanH.epoch || ds_direct_epoch() != spanI.epoch) {
+                        if ((spanH.valid() && ds_direct_epoch() != spanH.epoch) ||
+                            (spanI.valid() && ds_direct_epoch() != spanI.epoch) ||
+                            (spanPHits.valid() && ds_direct_epoch() != spanPHits.epoch)) {
                             epochBroken = true;
                             break;
                         }
-                        if (!SilentDirectRewritePinned(spanH, pinnedWeaponVA,
-                                                       pinnedInfoVA, spanI,
-                                                       pinnedInfoKlass, targetPt)) {
-                            pinAlive = false;
-                            break;
+
+                        if (spanH.valid()) {
+                            const uint64_t curWeapon = spanH.read<uint64_t>(SilentAimWeapon::HandlerWeapon);
+                            if (curWeapon != pinnedWeaponVA) {
+                                handlerLost = true;
+                                break;
+                            }
+                            const uint64_t liveInfo = spanH.read<uint64_t>(SilentAimWeapon::HandlerInfo);
+                            if (liveInfo != pinnedInfoVA) {
+                                if (!isVaildPtr(liveInfo)) {
+                                    // Cleared between shots; don't unpin while in guard, let fallback handle.
+                                } else if (spanI.rebindSamePage(liveInfo, 0x60)) {
+                                    const uint64_t newKlass = spanI.read<uint64_t>(0);
+                                    if (isVaildPtr(newKlass)) {
+                                        pinnedInfoVA = liveInfo;
+                                        pinnedInfoKlass = newKlass;
+                                    }
+                                } else {
+                                    needOffPageInfoPin = true;
+                                    offPageInfoTarget = liveInfo;
+                                    break;
+                                }
+                            }
+                            if (spanI.valid() && liveInfo == pinnedInfoVA && pinnedInfoKlass != 0) {
+                                if (!SilentRewriteInfoSpan(spanI, pinnedInfoKlass, targetPt)) {
+                                    needOffPageInfoPin = true;
+                                    offPageInfoTarget = liveInfo;
+                                    break;
+                                }
+                            }
                         }
+
+                        if (spanPHits.valid()) {
+                            for (int si = 0; si < 2; si++) {
+                                if (!hitSlots[si].span.valid() || hitSlots[si].klass == 0) continue;
+                                if (ds_direct_epoch() != hitSlots[si].span.epoch) {
+                                    epochBroken = true;
+                                    break;
+                                }
+                                const uint64_t liveSlotVA = spanPHits.read<uint64_t>((size_t)si * 8u);
+                                if (liveSlotVA == hitSlots[si].va) {
+                                    SilentRewriteInfoSpan(hitSlots[si].span, hitSlots[si].klass, targetPt);
+                                } else if (isVaildPtr(liveSlotVA) && liveSlotVA != pinnedInfoVA &&
+                                           hitSlots[si].span.rebindSamePage(liveSlotVA, 0x60)) {
+                                    const uint64_t newKlass = hitSlots[si].span.read<uint64_t>(0);
+                                    if (isVaildPtr(newKlass)) {
+                                        hitSlots[si].va = liveSlotVA;
+                                        hitSlots[si].klass = newKlass;
+                                        SilentRewriteInfoSpan(hitSlots[si].span, hitSlots[si].klass, targetPt);
+                                    }
+                                }
+                            }
+                            if (epochBroken) break;
+                        }
+
                         #if defined(__aarch64__) || defined(__arm64__)
                         __asm__ volatile("yield" ::: "memory");
                         #endif
@@ -1498,78 +1683,43 @@ static void SilentAimThread(uint64_t localPlayer) {
                 } else {
                     epochBroken = true;
                 }
+
                 if (epochBroken) {
                     unpinAll();
                     forceResolveNow = true;
                     continue;
                 }
-                if (!pinAlive) {
-                    unpinAll();
+                if (handlerLost) {
+                    spanH.unpin();
+                    unpinInfo();
+                    pinnedHandlerVA = 0;
+                    pinnedWeaponVA = 0;
                     forceResolveNow = true;
                     continue;
                 }
-                // Brief 15-microsecond pause after 512 direct L1 checks so we keep CPU usage
-                // modest while never leaving a gap larger than the game's shot preparation.
-                std::this_thread::sleep_for(std::chrono::microseconds(15));
+                if (needOffPageInfoPin) {
+                    forceRebindInfoOnly = true;
+                    pendingInfoVA = offPageInfoTarget;
+                    continue;
+                }
+
+                // Cooperative yield without XNU timer-coalesced sleep latency when target is active.
+                sched_yield();
                 continue;
             }
 
-            // 4. Handler is pinned, watching lock-free for bullet #1 to populate HandlerInfo (+0x28).
-            if (spanH.valid() && !spanI.valid() && !IsZeroVec(targetPos)) {
-                bool sawNewInfo = false;
-                bool handlerBroken = false;
-                if (ds_direct_epoch() == spanH.epoch) {
-                    DSDirectGuard guard;
-                    for (int spin = 0; spin < 256; spin++) {
-                        if (!g_silentHasTarget || s_lastLiveMatch == 0 || lp != s_locPawn) {
-                            break;
-                        }
-                        if (ds_direct_epoch() != spanH.epoch) {
-                            handlerBroken = true;
-                            break;
-                        }
-                        const uint64_t curWeapon = spanH.read<uint64_t>(SilentAimWeapon::HandlerWeapon);
-                        if (curWeapon != pinnedWeaponVA) {
-                            handlerBroken = true;
-                            break;
-                        }
-                        const uint64_t liveInfo = spanH.read<uint64_t>(SilentAimWeapon::HandlerInfo);
-                        if (isVaildPtr(liveInfo)) {
-                            std::lock_guard<std::mutex> lk(g_silentWeaponMtx);
-                            g_silentCachedInfo = liveInfo;
-                            sawNewInfo = true;
-                            break;
-                        }
-                        #if defined(__aarch64__) || defined(__arm64__)
-                        __asm__ volatile("yield" ::: "memory");
-                        #endif
-                    }
-                } else {
-                    handlerBroken = true;
-                }
-                if (handlerBroken) {
-                    unpinAll();
-                    forceResolveNow = true;
-                    continue;
-                }
-                if (sawNewInfo) {
-                    forceResolveNow = true;
-                    continue;
-                }
-                std::this_thread::sleep_for(std::chrono::microseconds(30));
-                continue;
-            }
-
-            // Fallback when neither weapon handler nor HandlerInfo has resolved yet:
+            // Fallback when neither weapon handler nor Player HitObjectInfo has pinned yet:
             if (!IsZeroVec(targetPos)) {
                 SilentForcePrimary(lp, cachedFromNow, targetPos, /*verifyActiveWeapon=*/true);
             }
             forceResolveNow = true;
-            std::this_thread::sleep_for(std::chrono::microseconds(150));
+            sched_yield();
             continue;
         } else {
             unpinAll();
             forceResolveNow = true;
+            forceRebindInfoOnly = false;
+            pendingInfoVA = 0;
             g_lastAimingInfo = 0;
             cachedFromNow = Vector3{0, 0, 0};
             std::this_thread::sleep_for(std::chrono::milliseconds(4));
@@ -1587,10 +1737,36 @@ static void SilentAimSetTarget(uint64_t localPlayer, uint64_t enemy, const Vecto
     }
     if (posMode < 0) posMode = 0;
     if (posMode > 2) posMode = 2;
+    const uint64_t nowUS = SilentMonotonicMs() * 1000ULL;
     {
         std::lock_guard<std::mutex> lk(g_silentMtx);
+        if (g_silentHasTarget && g_silentLockedEnemy == enemy && g_silentPosUpdateUS > 0 &&
+            nowUS > g_silentPosUpdateUS) {
+            const float dt = (float)(nowUS - g_silentPosUpdateUS) * 1e-6f;
+            const float jump = Vector3::Distance(bonePos, g_silentTargetPos);
+            if (dt >= 0.004f && dt <= 0.12f && jump <= 1.5f) {
+                Vector3 instV = {
+                    (bonePos.x - g_silentTargetPos.x) / dt,
+                    (bonePos.y - g_silentTargetPos.y) / dt,
+                    (bonePos.z - g_silentTargetPos.z) / dt
+                };
+                const float spd = sqrtf(instV.x * instV.x + instV.y * instV.y + instV.z * instV.z);
+                if (spd > 16.0f && spd > 1e-4f) {
+                    const float inv = 16.0f / spd;
+                    instV.x *= inv; instV.y *= inv; instV.z *= inv;
+                }
+                g_silentTargetVel.x += 0.55f * (instV.x - g_silentTargetVel.x);
+                g_silentTargetVel.y += 0.55f * (instV.y - g_silentTargetVel.y);
+                g_silentTargetVel.z += 0.55f * (instV.z - g_silentTargetVel.z);
+            } else if (jump > 1.5f || dt > 0.12f) {
+                g_silentTargetVel = Vector3{0, 0, 0};
+            }
+        } else {
+            g_silentTargetVel = Vector3{0, 0, 0};
+        }
         g_silentTargetPos = bonePos;
         g_silentFromLoc = fromLoc;
+        g_silentPosUpdateUS = nowUS;
         g_silentHasTarget = true;
         g_silentLockedEnemy = enemy;
         g_silentLocalPlayer = localPlayer;
@@ -1607,16 +1783,20 @@ static void SilentAimSetTarget(uint64_t localPlayer, uint64_t enemy, const Vecto
 }
 
 static void SilentAimClearTarget(void) {
+    g_silentFiringHint.store(false, std::memory_order_relaxed);
     std::lock_guard<std::mutex> lk(g_silentMtx);
     g_silentHasTarget = false;
     g_silentLockedEnemy = 0;
     g_silentTargetPos = Vector3{0, 0, 0};
+    g_silentTargetVel = Vector3{0, 0, 0};
     g_silentFromLoc = Vector3{0, 0, 0};
+    g_silentPosUpdateUS = 0;
     g_silentLastLiveOrigin = Vector3{0, 0, 0};
     g_silentAimPosMode = 0;
 }
 
 static void SilentAimStop(void) {
+    g_silentFiringHint.store(false, std::memory_order_relaxed);
     g_silentKeepRunning = false;
     if (g_silentThread.joinable()) {
         try { g_silentThread.join(); } catch (...) {}
@@ -1633,7 +1813,9 @@ static void SilentAimStop(void) {
     g_silentLockedEnemy = 0;
     g_silentLocalPlayer = 0;
     g_silentTargetPos = Vector3{0, 0, 0};
+    g_silentTargetVel = Vector3{0, 0, 0};
     g_silentFromLoc = Vector3{0, 0, 0};
+    g_silentPosUpdateUS = 0;
     g_lastAimingInfo = 0;
     g_verifiedCGKJLKPMGDJKlass.store(0, std::memory_order_relaxed);
     g_lastProbedInfoKlass.store(0, std::memory_order_relaxed);
@@ -4747,6 +4929,7 @@ static inline uint64_t ESPPhaseNowUS(void) {
         }
 
         [CATransaction begin];
+        [CATransaction setDisableActions:YES];
         // Per-phase timing for the render loop. The overlay publishes at about
         // 35fps with a frame cost of 8 to 12ms, so the publish is not what
         // limits the rate any more: the loop that produces the geometry is.
@@ -5763,6 +5946,9 @@ static void EspEmitStatusLine(void) {
     uint64_t seenPawn[192];
     int seenPawnN = 0;
 
+    float matrixPre[16];
+    const bool hasMatrixPre = GetViewMatrixInto(camera, matrixPre);
+
     for (int i = 0; i < loopCount; i++) {
         if (dictLive >= liveBudget) { dictStopLive = 1; break; }
         dictIters++;
@@ -6393,21 +6579,14 @@ static void EspEmitStatusLine(void) {
         // be ~14KB of the same stack. Counted instead, because a silent drop is
         // invisible boxes and a counted one is a number on the [ESP] status line.
         if (snapN < 128) {
-            Vector3 drawHead = headBonePos;
-            Vector3 drawHip  = espHipPos;
-            if (wantDraw) {
-                EspStabilizeDisplayPair(PawnObject, headBonePos, espHipPos, treatAsVehicle, &drawHead, &drawHip);
-            }
+            // Direct live 3D bone positions (zero async extrapolation or EMA lag) so
+            // Head, Hip, Ankles, and the ViewMatrix stay 100% phase-locked on every frame.
             EspPawnSnap &s = snaps[snapN++];
             s.pawn = PawnObject;
             s.uid = ReadAddr<uint64_t>(PawnObject + kUserID);
-            s.head = drawHead;
-            s.hip = drawHip;
-            s.dispDelta = {
-                drawHead.x - headBonePos.x,
-                drawHead.y - headBonePos.y,
-                drawHead.z - headBonePos.z
-            };
+            s.head = headBonePos;
+            s.hip = espHipPos;
+            s.dispDelta = Vector3{0.0f, 0.0f, 0.0f};
             s.aimPos = aimPos;
             s.dis = dis;
             s.curHP = CurHP;
@@ -6470,6 +6649,52 @@ static void EspEmitStatusLine(void) {
             stats.aimAssistPath = NULL;
         }
         return stats;
+    }
+
+    // Detect mid-read Unity camera frame flip: if ViewMatrix changed during the dictionary
+    // walk, re-sample live head/hip/ankle transforms for the small drawn set and re-read
+    // ViewMatrix once so all boxes share the exact same game frame as matrixData.
+    if (hasMatrixPre && snapN > 0 && memcmp(matrixPre, matrixData, sizeof(matrixData)) != 0) {
+        BeginTransformFrame();
+        for (int si = 0; si < snapN; si++) {
+            EspPawnSnap &s = snaps[si];
+            if (!s.wantDraw && !s.canAim) continue;
+            Vector3 lh = getHeadWorld(s.pawn);
+            Vector3 lp = getHipWorld(s.pawn);
+            if (looksLikeWorldPos(lh)) {
+                s.head = lh;
+                if (looksLikeWorldPos(lp) &&
+                    Vector3::Distance(lh, lp) >= 0.28f &&
+                    Vector3::Distance(lh, lp) < 2.8f) {
+                    s.hip = lp;
+                } else {
+                    s.hip = lh;
+                    s.hip.y -= s.treatAsVehicle ? 1.05f : 0.85f;
+                }
+                if (s.canAim) {
+                    if (aimPosition == 0) {
+                        s.aimPos = lh;
+                    } else if (looksLikeWorldPos(lp)) {
+                        if (aimPosition == 1) {
+                            Vector3 neck = AimPoint::Neck(lh, lp);
+                            s.aimPos = (AimPoint::Valid(neck) && looksLikeWorldPos(neck)) ? neck : lh;
+                        } else {
+                            SilentAimDirection::Point chest = SilentAimPolicy::Chest(
+                                {lh.x, lh.y, lh.z}, {lp.x, lp.y, lp.z});
+                            Vector3 bodyPos(chest.x, chest.y, chest.z);
+                            s.aimPos = (SilentAimDirection::Finite(chest) && looksLikeWorldPos(bodyPos)) ? bodyPos : lh;
+                        }
+                    } else {
+                        s.aimPos = lh;
+                    }
+                }
+            }
+            if (s.wantDraw && isESP && useLocalDistance && s.dis >= 1.0f && s.dis <= 400.0f) {
+                (void)getPositionExt(getLeftAnkle(s.pawn));
+                (void)getPositionExt(getRightAnkle(s.pawn));
+            }
+        }
+        (void)GetViewMatrixInto(camera, matrixData);
     }
 
     // The edge-marker and name-plate paths. Allocated here rather than at the top of
@@ -7238,6 +7463,7 @@ static void EspEmitStatusLine(void) {
     const bool firingNow = isVaildPtr(myPawnObject) && get_IsFiring(myPawnObject);
 
     if (gAimLockTarget != 0 && isVaildPtr(gAimLockTarget)) {
+        const bool pureSilentSticky = (useSilent && !isAimbot && !useAssist);
         // Find locked pawn's score among this frame's candidates (recompute lightly).
         float lockedScore = FLT_MAX;
         Vector3 lockedHead{};
@@ -7253,7 +7479,9 @@ static void EspEmitStatusLine(void) {
             }
             const bool liveLos = allowThroughWall
                 ? true
-                : GameClearLosToEnemy(myPawnObject, gAimLockTarget, lb);
+                : (pureSilentSticky
+                    ? AimTargetVisibleStrictForSilent(myPawnObject, gAimLockTarget)
+                    : GameClearLosToEnemy(myPawnObject, gAimLockTarget, lb));
             if (liveLos) {
                 lockedFound = true;
                 lockedScore = rawBestScore;
@@ -7268,7 +7496,9 @@ static void EspEmitStatusLine(void) {
             }
             const bool liveLos = allowThroughWall
                 ? true
-                : GameClearLosToEnemy(myPawnObject, gAimLockTarget, lb);
+                : (pureSilentSticky
+                    ? AimTargetVisibleStrictForSilent(myPawnObject, gAimLockTarget)
+                    : GameClearLosToEnemy(myPawnObject, gAimLockTarget, lb));
             if (liveLos) {
                 lockedFound = true;
                 lockedScore = bestLosScore;
@@ -7302,16 +7532,6 @@ static void EspEmitStatusLine(void) {
                     if (hasLiveHead) lb = liveHeadTarget;
                 }
                 if (!IsZeroVec(lb) && looksLikeWorldPos(lb)) {
-                    // useLocalDistance, not iAmAlive alone. myLocation is {0,0,0}
-                    // when no local world anchor resolved, and every myLocation
-                    // consumer in the collect pass is gated on useLocalDistance for
-                    // that reason. Here it was not, so ld became the distance from the
-                    // world origin to the target, the range test below failed every
-                    // frame, and the sticky re-eval could never keep a lock. 10.f is
-                    // this line's existing sentinel for "no usable local position";
-                    // the guard just has to cover the unknown-anchor case too.
-                    // iAmAlive is not that guard -- it is `curHp >= 0`, which is true
-                    // for a dead local player and true when the HP read fails.
                     float ld = (iAmAlive && useLocalDistance)
                         ? Vector3::Distance(myLocation, lb) : 10.f;
                     if (ld <= aimDistance + 5.f && ld >= 0.15f) {
@@ -7325,15 +7545,10 @@ static void EspEmitStatusLine(void) {
                         }
                         bool inR = false;
                         const float baseFovSq = aimFovSq > 1.f ? aimFovSq : (150.f * 150.f);
-                        // x2.25 on the square while the lock is held, matching the
-                        // working reference (tipar-normal esp.mm:4936). 09fbf6da0
-                        // made this the ring's own radius after ten frames, which
-                        // is what stopped the aim: the target was acquired and then
-                        // failed this test on the following frame.
                         const float keepFovSq = baseFovSq * 2.25f;
                         if (!allowThroughWall) {
                             if (isAimbot && useAim180) inR = inF;
-                            else if (isAimbot) {
+                            else if (isAimbot || pureSilentSticky) {
                                 inR = inF && (dsq <= keepFovSq);
                             } else {
                                 inR = inF && (dsq <= assistRadiusSq * 1.5f);
@@ -7348,20 +7563,21 @@ static void EspEmitStatusLine(void) {
                             inR = inF && (dsq <= assistRadiusSq * 1.5f);
                         }
                         if (inR) {
-                            // Wall/ice-off: FOV alone is NOT enough. Re-check real LOS every
-                            // sticky re-eval. Old AimHasPositiveLos() always returned true →
-                            // kept locking targets behind bom keo after toggle OFF.
                             const bool liveLos = allowThroughWall
                                 ? true
-                                : GameClearLosToEnemy(myPawnObject, gAimLockTarget, lb);
+                                : (pureSilentSticky
+                                    ? AimTargetVisibleStrictForSilent(myPawnObject, gAimLockTarget)
+                                    : GameClearLosToEnemy(myPawnObject, gAimLockTarget, lb));
                             if (!liveLos) {
                                 // Drop sticky candidate this frame (behind wall/bom keo).
                             } else {
                                 float distanceNorm = ld / fmaxf(aimDistance, 1.f);
                                 float fovSq = fmaxf(aimFovSq > 1.f ? aimFovSq : (150.f * 150.f), 1.f);
-                                float rangeNorm = isAimbot ? (dsq / fovSq) : (dsq / fmaxf(assistRadiusSq, 1.f));
+                                float rangeNorm = (isAimbot || pureSilentSticky)
+                                    ? (dsq / fovSq)
+                                    : (dsq / fmaxf(assistRadiusSq, 1.f));
                                 float sc = rangeNorm * 0.85f + distanceNorm * 0.15f;
-                                sc *= 0.18f; // same lock bias
+                                if (!pureSilentSticky) sc *= 0.18f;
                                 lockedScore = sc;
                                 lockedHead = lb;
                                 lockedDist = ld;
@@ -7760,14 +7976,15 @@ static void EspEmitStatusLine(void) {
         if (!IsZeroVec(silentBone) && bestDistance >= 0.15f) {
             Vector3 fromNow = AimCameraOrigin(myPawnObject, myLocation);
             if (!looksLikeWorldPos(fromNow)) fromNow = myLocation;
+            g_silentFiringHint.store(silentFireWindow, std::memory_order_relaxed);
             SilentAimSetTarget(myPawnObject, bestTarget, silentBone, fromNow, silentPosMode);
             s_lastAimPawn = bestTarget;
             bestHeadPos = silentBone;
 
-            // SilentAimThread handles the high-frequency microsecond direction rewrite
-            // between frames; keep main-thread work lightweight (4 bursts on fire, 1 idle)
-            // so the main queue never stalls ESP rendering or starves SilentAimThread.
-            const int bursts = silentFireWindow ? 4 : 1;
+            // SilentAimThread handles the high-frequency lock-free direction rewrite
+            // between frames; keep main-thread work lightweight so the main queue
+            // never stalls ESP rendering or contends for g_pageCacheLock.
+            const int bursts = silentFireWindow ? 2 : 1;
             for (int burst = 0; burst < bursts; burst++) {
                 AimSyncFireHit(myPawnObject, fromNow, silentBone);
             }

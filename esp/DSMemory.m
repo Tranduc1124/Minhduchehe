@@ -596,7 +596,7 @@ uint64_t ds_translate_page(uint64_t page_va) {
 // finishes, which turns the interval between noticing a dead mapping from six seconds
 // into one cycle -- a couple of hundred milliseconds -- at a cost that is a few
 // hundred kernel reads per frame against the ~17,000 the render loop already makes.
-#define DS_VMO_SWEEP_PER_TICK 32
+#define DS_VMO_SWEEP_PER_TICK 12
 #define DS_VMO_SNAP_MAX       16384
 // Backoff before restarting after the map could not be read at all, so a torn or
 // absent map does not become a kread per frame.

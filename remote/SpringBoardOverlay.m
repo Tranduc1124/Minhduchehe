@@ -197,6 +197,8 @@ static pthread_mutex_t g_sbLock = PTHREAD_MUTEX_INITIALIZER;
 static uint64_t g_sbSetPathInv = 0;
 static uint64_t g_sbSetPathArgBuf = 0;
 static uint64_t g_sbPerformMainSel = 0;
+static uint64_t g_sbPerformMainModesSel = 0;
+static uint64_t g_sbCommonModesArr = 0;
 static uint64_t g_sbInvokeSel = 0;
 // Same pair for the text layer, which had no equivalent. It was going through
 // r_msg2_main, which builds a whole NSInvocation from scratch on every publish
@@ -1208,6 +1210,10 @@ static void sb_forget_local_paint_state(void) {
     g_iosLastPresentedMask = 0;
     g_iosStagedValid = 0;
     g_iosStagedHasContent = 0;
+    if (r_is_objc_ptr(g_sbCommonModesArr) && canCallRemote) {
+        r_msg2(g_sbCommonModesArr, "release", 0,0,0,0);
+    }
+    g_sbCommonModesArr = 0;
     pthread_mutex_lock(&g_iosMailMtx);
     if (g_iosHasPendingSnap) {
         sb_ios_release_snapshot(&g_iosPendingSnap);
@@ -1251,15 +1257,19 @@ static void sb_disable_layer_actions(uint64_t layer) {
     if (!r_is_objc_ptr(NSMutableDictionary) || !r_is_objc_ptr(NSNullCls)) return;
     uint64_t dict = r_msg2_main(NSMutableDictionary, "dictionary", 0,0,0,0);
     uint64_t nullObj = r_msg2_main(NSNullCls, "null", 0,0,0,0);
-    uint64_t keyPath = r_nsstr_retained("path");
-    uint64_t keyContents = r_nsstr_retained("contents");
+    static const char *const kActionKeys[] = {
+        "path", "contents", "contentsScale", "bounds", "position", "hidden", "opacity"
+    };
     if (r_is_objc_ptr(dict) && r_is_objc_ptr(nullObj)) {
-        if (r_is_objc_ptr(keyPath)) r_msg2_main(dict, "setObject:forKey:", nullObj, keyPath, 0, 0);
-        if (r_is_objc_ptr(keyContents)) r_msg2_main(dict, "setObject:forKey:", nullObj, keyContents, 0, 0);
+        for (size_t i = 0; i < sizeof(kActionKeys) / sizeof(kActionKeys[0]); i++) {
+            uint64_t key = r_nsstr_retained(kActionKeys[i]);
+            if (r_is_objc_ptr(key)) {
+                r_msg2_main(dict, "setObject:forKey:", nullObj, key, 0, 0);
+                r_msg2(key, "release", 0,0,0,0);
+            }
+        }
         r_msg2_main(layer, "setActions:", dict, 0,0,0);
     }
-    if (r_is_objc_ptr(keyPath)) r_msg2(keyPath, "release", 0,0,0,0);
-    if (r_is_objc_ptr(keyContents)) r_msg2(keyContents, "release", 0,0,0,0);
 }
 
 static uint64_t persistentPath(void) {
@@ -1592,6 +1602,21 @@ static BOOL sb_ensure_setcontents_invocation(void) {
     if (!g_sbPerformMainSel) {
         g_sbPerformMainSel = r_sel("performSelectorOnMainThread:withObject:waitUntilDone:");
     }
+    if (!g_sbPerformMainModesSel) {
+        g_sbPerformMainModesSel = r_sel("performSelectorOnMainThread:withObject:waitUntilDone:modes:");
+    }
+    if (!r_is_objc_ptr(g_sbCommonModesArr)) {
+        uint64_t modeStr = r_nsstr_retained("kCFRunLoopCommonModes");
+        uint64_t clsArr = r_class("NSArray");
+        if (r_is_objc_ptr(modeStr) && r_is_objc_ptr(clsArr)) {
+            uint64_t arr = r_msg2_main(clsArr, "arrayWithObject:", modeStr, 0, 0, 0);
+            if (r_is_objc_ptr(arr)) {
+                r_msg2(arr, "retain", 0, 0, 0, 0);
+                g_sbCommonModesArr = arr;
+            }
+        }
+        if (r_is_objc_ptr(modeStr)) r_msg2(modeStr, "release", 0, 0, 0, 0);
+    }
     if (!g_sbInvokeSel) {
         g_sbInvokeSel = r_sel("invoke");
     }
@@ -1665,14 +1690,18 @@ static void sb_invoke_ios_present_only(int bufIdx) {
         r_msg2_main_async(g_sbShape, "setContents:", surf, 0, 0, 0);
         return;
     }
-    if (g_sbPerformMainSel && g_sbInvokeSel) {
+    const uint64_t useSel = (g_sbPerformMainModesSel && r_is_objc_ptr(g_sbCommonModesArr))
+                            ? g_sbPerformMainModesSel
+                            : g_sbPerformMainSel;
+    const uint64_t modesArg = (useSel == g_sbPerformMainModesSel) ? g_sbCommonModesArr : 0;
+    if (useSel && g_sbInvokeSel) {
         sb_ios_ensure_surface_fns();
         if (g_iosObjcMsgSendAddr) {
             do_remote_call_stable_addr(RC_TIMEOUT_NORET, g_iosObjcMsgSendAddr, "objc_msgSend",
-                                       g_sbSetContentsInv[bufIdx], g_sbPerformMainSel, g_sbInvokeSel,
-                                       0, 0, 0, 0, 0);
+                                       g_sbSetContentsInv[bufIdx], useSel, g_sbInvokeSel,
+                                       0, 0, modesArg, 0, 0);
         } else {
-            r_msg(g_sbSetContentsInv[bufIdx], g_sbPerformMainSel, g_sbInvokeSel, 0, 0, 0);
+            r_msg(g_sbSetContentsInv[bufIdx], useSel, g_sbInvokeSel, 0, 0, modesArg);
         }
     }
 }
@@ -1819,7 +1848,6 @@ static BOOL sb_ios_capture_snapshot(UIView *espView, SbIosFrameSnapshot *outSnap
 
     CGPathRef counterPath = sb_text_glyph_path_for_frame(espView);
 
-    uint64_t curBandMask = 0;
     int curHasContent = 0;
     uint32_t subCount = 0;
 
@@ -1848,9 +1876,6 @@ static BOOL sb_ios_capture_snapshot(UIView *espView, SbIosFrameSnapshot *outSnap
         CGPathRef p = ((CAShapeLayer *)val).path;
         if (!p || CGPathIsEmpty(p)) continue;
 
-        uint64_t pm = sb_band_mask_for_cgpath(p, 3.5, g_iosScale, g_iosH);
-        if (!pm) continue;
-        curBandMask |= pm;
         curHasContent = 1;
         subCount++;
         if (i == SB_NAME_BG_INDEX) {
@@ -1865,20 +1890,9 @@ static BOOL sb_ios_capture_snapshot(UIView *espView, SbIosFrameSnapshot *outSnap
     }
 
     if (counterPath && !CGPathIsEmpty(counterPath)) {
-        CGRect cbb = CGPathGetBoundingBox(counterPath);
-        if (!CGRectIsNull(cbb) && !CGRectIsEmpty(cbb) &&
-            isfinite(cbb.origin.x) && isfinite(cbb.size.width)) {
-            uint64_t cm = sb_band_mask_for_xspan(
-                (double)cbb.origin.x - 3.5,
-                (double)(cbb.origin.x + cbb.size.width) + 3.5,
-                g_iosScale, g_iosH);
-            if (cm) {
-                curBandMask |= cm;
-                curHasContent = 1;
-                subCount++;
-                outSnap->counterPath = CGPathRetain(counterPath);
-            }
-        }
+        curHasContent = 1;
+        subCount++;
+        outSnap->counterPath = CGPathRetain(counterPath);
     }
 
     const uint32_t repSeq = __atomic_load_n(&g_iosRepublishReqSeq, __ATOMIC_ACQUIRE);
@@ -1894,7 +1908,7 @@ static BOOL sb_ios_capture_snapshot(UIView *espView, SbIosFrameSnapshot *outSnap
 
     outSnap->landW = landW;
     outSnap->landH = landH;
-    outSnap->bandMask = curBandMask;
+    outSnap->bandMask = 0;
     outSnap->hasContent = curHasContent;
     outSnap->subCount = subCount;
     outSnap->gen = __atomic_load_n(&g_iosSessionGen, __ATOMIC_ACQUIRE);
@@ -1903,8 +1917,35 @@ static BOOL sb_ios_capture_snapshot(UIView *espView, SbIosFrameSnapshot *outSnap
 }
 
 // Rasterize snapshot on g_iosPubQueue into single worker-owned bitmap (no pixel hashing).
-static void sb_ios_rasterize_snapshot_worker(const SbIosFrameSnapshot *snap) {
+static void sb_ios_rasterize_snapshot_worker(SbIosFrameSnapshot *snap) {
     if (!snap || !g_iosLocalBuf || !g_iosCtx || g_iosLocalSize == 0) return;
+
+    uint64_t bandMask = 0;
+    if (snap->hasContent) {
+        for (int k = 0; k < snap->geomCount; k++) {
+            bandMask |= sb_band_mask_for_cgpath(snap->geomPaths[k], 3.5, g_iosScale, g_iosH);
+        }
+        for (int k = 0; k < snap->hpCount; k++) {
+            bandMask |= sb_band_mask_for_cgpath(snap->hpPaths[k], 3.5, g_iosScale, g_iosH);
+        }
+        if (snap->nameBgPath) {
+            bandMask |= sb_band_mask_for_cgpath(snap->nameBgPath, 3.5, g_iosScale, g_iosH);
+        }
+        if (snap->nameTextPath) {
+            bandMask |= sb_band_mask_for_cgpath(snap->nameTextPath, 3.5, g_iosScale, g_iosH);
+        }
+        if (snap->counterPath) {
+            CGRect cbb = CGPathGetBoundingBox(snap->counterPath);
+            if (!CGRectIsNull(cbb) && !CGRectIsEmpty(cbb) &&
+                isfinite(cbb.origin.x) && isfinite(cbb.size.width)) {
+                bandMask |= sb_band_mask_for_xspan(
+                    (double)cbb.origin.x - 3.5,
+                    (double)(cbb.origin.x + cbb.size.width) + 3.5,
+                    g_iosScale, g_iosH);
+            }
+        }
+    }
+    snap->bandMask = bandMask;
 
     uint64_t prevRem = g_iosLocalBandMask;
     size_t clrStart = 0, clrEnd = 0;
@@ -1913,7 +1954,7 @@ static void sb_ios_rasterize_snapshot_worker(const SbIosFrameSnapshot *snap) {
     }
     g_iosLocalBandMask = 0;
 
-    if (snap->hasContent) {
+    if (snap->hasContent && bandMask != 0) {
         CGContextRef ctx = g_iosCtx;
         CGContextSaveGState(ctx);
         const CGFloat s = (CGFloat)g_iosScale;
@@ -1937,6 +1978,7 @@ static void sb_ios_rasterize_snapshot_worker(const SbIosFrameSnapshot *snap) {
         }
 
         if (snap->hpCount > 0) {
+            CGContextSetShouldAntialias(ctx, false);
             CGContextSetRGBFillColor(ctx, 0.0, 1.0, 0.0, 1.0);
             CGContextBeginPath(ctx);
             for (int k = 0; k < snap->hpCount; k++) {
@@ -1946,12 +1988,14 @@ static void sb_ios_rasterize_snapshot_worker(const SbIosFrameSnapshot *snap) {
         }
 
         if (snap->nameBgPath) {
+            CGContextSetShouldAntialias(ctx, false);
             CGContextSetRGBFillColor(ctx, 0.16, 0.16, 0.16, 0.82);
             CGContextBeginPath(ctx);
             CGContextAddPath(ctx, snap->nameBgPath);
             CGContextFillPath(ctx);
         }
 
+        CGContextSetShouldAntialias(ctx, true);
         if (snap->nameTextPath) {
             CGContextSetRGBFillColor(ctx, 1.0, 1.0, 1.0, 1.0);
             CGContextBeginPath(ctx);
@@ -1969,7 +2013,7 @@ static void sb_ios_rasterize_snapshot_worker(const SbIosFrameSnapshot *snap) {
         CGContextRestoreGState(ctx);
     }
 
-    g_iosLocalBandMask = snap->bandMask;
+    g_iosLocalBandMask = bandMask;
 }
 #endif
 
