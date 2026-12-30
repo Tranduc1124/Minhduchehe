@@ -16,6 +16,13 @@ MH_MAGIC_64 = 0xFEEDFACF
 LC_SEGMENT_64 = 0x19
 LC_LOAD_DYLINKER = 0x0E
 LC_MAIN = 0x80000028
+LC_DYLD_CHAINED_FIXUPS = 0x80000034
+
+DYLD_CHAINED_PTR_ARM64E = 1
+DYLD_CHAINED_PTR_64 = 2
+DYLD_CHAINED_PTR_64_OFFSET = 6
+DYLD_CHAINED_PTR_ARM64E_USERLAND = 7
+DYLD_CHAINED_PTR_ARM64E_USERLAND24 = 12
 
 DYLIB_AND_RPATH_CMDS = {
     0x0C,              # LC_LOAD_DYLIB
@@ -315,16 +322,75 @@ def arm64_prologue_check(buf: bytes | bytearray, foff: int, fn_va: int, text_sta
     return True, "OK"
 
 
-def verify_watched_objc_methods(buf: bytes | bytearray, segments: dict, all_sections: dict, label: str):
+def detect_chained_ptr_format(buf: bytes | bytearray, slice_off: int) -> int:
+    """Return dyld_chained_ptr format if LC_DYLD_CHAINED_FIXUPS is present, else 0."""
+    ncmds = struct.unpack_from("<I", buf, slice_off + 16)[0]
+    cmd_off = slice_off + 32
+    fixups_dataoff = None
+    for _ in range(ncmds):
+        cmd, cmdsize = struct.unpack_from("<II", buf, cmd_off)
+        if cmd == LC_DYLD_CHAINED_FIXUPS:
+            fixups_dataoff = struct.unpack_from("<I", buf, cmd_off + 8)[0]
+            break
+        cmd_off += cmdsize
+    if fixups_dataoff is None:
+        return 0
+    hdr_off = slice_off + fixups_dataoff
+    starts_offset = struct.unpack_from("<I", buf, hdr_off + 4)[0]
+    starts_img_off = hdr_off + starts_offset
+    seg_count = struct.unpack_from("<I", buf, starts_img_off)[0]
+    for i in range(seg_count):
+        seg_info_rel = struct.unpack_from("<I", buf, starts_img_off + 4 + i * 4)[0]
+        if seg_info_rel != 0:
+            seg_info_off = starts_img_off + seg_info_rel
+            # dyld_chained_starts_in_segment: size(4), page_size(2), pointer_format(2), ...
+            return struct.unpack_from("<H", buf, seg_info_off + 6)[0]
+    return DYLD_CHAINED_PTR_64_OFFSET
+
+
+def decode_macho_ptr(raw: int, t_vm: int, ptr_fmt: int) -> int:
+    """Decode on-disk pointer (supports legacy raw VA and dyld4 chained fixup rebases)."""
+    if raw == 0:
+        return 0
+    if ptr_fmt == DYLD_CHAINED_PTR_64_OFFSET:
+        if (raw >> 63) & 1:
+            return 0  # external bind
+        return t_vm + (raw & 0xFFFFFFFFF)
+    if ptr_fmt == DYLD_CHAINED_PTR_64:
+        if (raw >> 63) & 1:
+            return 0
+        return raw & 0xFFFFFFFFF
+    if ptr_fmt in (DYLD_CHAINED_PTR_ARM64E, DYLD_CHAINED_PTR_ARM64E_USERLAND, DYLD_CHAINED_PTR_ARM64E_USERLAND24):
+        is_auth = (raw >> 63) & 1
+        is_bind = (raw >> 62) & 1
+        if is_bind:
+            return 0
+        if is_auth:
+            return t_vm + (raw & 0xFFFFFFFF)
+        target = raw & 0x7FFFFFFFFFF
+        if ptr_fmt in (DYLD_CHAINED_PTR_ARM64E_USERLAND, DYLD_CHAINED_PTR_ARM64E_USERLAND24):
+            return t_vm + target
+        return target
+    # Legacy non-chained VA (or fallback if low-offset without __TEXT base)
+    va = raw & 0x0000007FFFFFFFFF
+    if 0 < va < t_vm:
+        return t_vm + va
+    return va
+
+
+def verify_watched_objc_methods(buf: bytes | bytearray, slice_off: int, segments: dict, all_sections: dict, label: str):
     """Build-time gate ensuring every watched ObjC method exists, is non-swizzled, and passes prologue checks."""
     if "__TEXT" not in segments:
         raise RuntimeError(f"[{label}] Missing __TEXT segment")
     t_vm, t_vs, _, _ = segments["__TEXT"]
     t_start, t_end = t_vm, t_vm + t_vs
+    ptr_fmt = detect_chained_ptr_format(buf, slice_off)
 
     def va_to_foff(va: int):
         va &= 0x0000007FFFFFFFFF
-        for _, (vm, vs, foff, _) in segments.items():
+        for segname, (vm, vs, foff, fs) in segments.items():
+            if segname == "__PAGEZERO" or fs == 0:
+                continue
             if vm <= va < vm + vs:
                 return foff + (va - vm)
         return None
@@ -352,15 +418,20 @@ def verify_watched_objc_methods(buf: bytes | bytearray, segments: dict, all_sect
             if is_small:
                 nrel, _, irel = struct.unpack_from("<iii", buf, off)
                 nfoff = va_to_foff(cur_va + nrel)
-                sname = read_cstr(struct.unpack_from("<Q", buf, nfoff)[0]) if nfoff is not None else None
+                if nfoff is not None:
+                    raw_sel = struct.unpack_from("<Q", buf, nfoff)[0]
+                    sname = read_cstr(decode_macho_ptr(raw_sel, t_vm, ptr_fmt))
+                else:
+                    sname = None
                 imp = (cur_va + 8) + irel
                 if sname:
                     res[sname] = imp
             else:
-                nva, _, iva = struct.unpack_from("<QQQ", buf, off)
-                sname = read_cstr(nva)
-                if sname:
-                    res[sname] = iva & 0x0000007FFFFFFFFF
+                raw_n, _, raw_i = struct.unpack_from("<QQQ", buf, off)
+                sname = read_cstr(decode_macho_ptr(raw_n, t_vm, ptr_fmt))
+                imp = decode_macho_ptr(raw_i, t_vm, ptr_fmt)
+                if sname and imp:
+                    res[sname] = imp
             off += entsize
             cur_va += entsize
         return res
@@ -370,22 +441,30 @@ def verify_watched_objc_methods(buf: bytes | bytearray, segments: dict, all_sect
         if (seg, "__objc_classlist") in all_sections:
             _, sz, foff = all_sections[(seg, "__objc_classlist")]
             for i in range(sz // 8):
-                cva = struct.unpack_from("<Q", buf, foff + i * 8)[0]
+                raw_cva = struct.unpack_from("<Q", buf, foff + i * 8)[0]
+                cva = decode_macho_ptr(raw_cva, t_vm, ptr_fmt)
                 cfoff = va_to_foff(cva)
                 if cfoff is None:
                     continue
-                isa, _, _, _, bits = struct.unpack_from("<QQQQQ", buf, cfoff)
-                ro_foff = va_to_foff(bits & 0x00007FFFFFFFFFF8)
+                raw_isa, _, _, _, raw_bits = struct.unpack_from("<QQQQQ", buf, cfoff)
+                ro_va = decode_macho_ptr(raw_bits, t_vm, ptr_fmt) & ~7
+                ro_foff = va_to_foff(ro_va)
                 if ro_foff is None:
                     continue
-                cname = read_cstr(struct.unpack_from("<Q", buf, ro_foff + 24)[0])
-                im = parse_ml(struct.unpack_from("<Q", buf, ro_foff + 32)[0])
+                raw_name = struct.unpack_from("<Q", buf, ro_foff + 24)[0]
+                raw_bm = struct.unpack_from("<Q", buf, ro_foff + 32)[0]
+                cname = read_cstr(decode_macho_ptr(raw_name, t_vm, ptr_fmt))
+                im = parse_ml(decode_macho_ptr(raw_bm, t_vm, ptr_fmt))
                 cm = {}
-                mfoff = va_to_foff(isa)
+                isa_va = decode_macho_ptr(raw_isa, t_vm, ptr_fmt)
+                mfoff = va_to_foff(isa_va)
                 if mfoff is not None:
-                    mro_foff = va_to_foff(struct.unpack_from("<Q", buf, mfoff + 32)[0] & 0x00007FFFFFFFFFF8)
+                    m_raw_bits = struct.unpack_from("<Q", buf, mfoff + 32)[0]
+                    mro_va = decode_macho_ptr(m_raw_bits, t_vm, ptr_fmt) & ~7
+                    mro_foff = va_to_foff(mro_va)
                     if mro_foff is not None:
-                        cm = parse_ml(struct.unpack_from("<Q", buf, mro_foff + 32)[0])
+                        m_raw_bm = struct.unpack_from("<Q", buf, mro_foff + 32)[0]
+                        cm = parse_ml(decode_macho_ptr(m_raw_bm, t_vm, ptr_fmt))
                 if cname:
                     objc_classes[cname] = (im, cm)
 
@@ -403,7 +482,7 @@ def verify_watched_objc_methods(buf: bytes | bytearray, segments: dict, all_sect
         if not ok:
             raise RuntimeError(f"[{label}] Watched ObjC prologue check FAILED for {cname}.{sel} @ 0x{imp:x}: {reason}")
 
-    print(f"[seal_binary] WATCH_GATE_OK {label}: {len(WATCHED_OBJC_METHODS)}/{len(WATCHED_OBJC_METHODS)} ObjC watches verified")
+    print(f"[seal_binary] WATCH_GATE_OK {label}: {len(WATCHED_OBJC_METHODS)}/{len(WATCHED_OBJC_METHODS)} ObjC watches verified (ptr_fmt={ptr_fmt})")
 
 
 def verify_info_plist(plist_path: str):
@@ -504,7 +583,7 @@ def seal_or_verify_slice(
                 f"lc_ok={got_lc_xor == exp_lc_xor}, text_ok={got_text_xor == exp_text_xor}, "
                 f"mat_ok={got_mat_xor == exp_mat_xor}, hmac_ok={got_hmac == auth_hmac})"
             )
-        verify_watched_objc_methods(buf, segments, all_sections, label)
+        verify_watched_objc_methods(buf, slice_off, segments, all_sections, label)
         print(
             f"[seal_binary] VERIFY_OK {label}: segs={seg_cnt} meta={meta_cnt} dylibs={dylib_cnt} "
             f"sections={len(sizes_log)} mat={mat_size}B lc={lc_digest.hex()[:12]}"
