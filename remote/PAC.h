@@ -19,5 +19,6 @@ void pac_invalidate_thread_keys(void);
 bool pac_is_local_active(void);
 bool pac_remote_oracle_ready(void);
 bool pac_probe_ios17_slot_with_mask(uint32_t flagOff, uint32_t clearMask);
+const char *pac_last_probe_diag(void);
 bool pac_verify_jop_offset_causal(uint64_t remoteThreadAddr, uint32_t candRopOff, uint32_t candJopOff,
                                   const char **outStage, int *outKr, uint64_t *outMutX16, uint64_t *outCtrl);
