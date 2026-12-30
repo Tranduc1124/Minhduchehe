@@ -17,12 +17,7 @@
 - (instancetype)init {
     self = [super initWithStyle:UITableViewStyleInsetGrouped];
     if (self) {
-        self.title = @"Game";
-        // Same order as the version cards the app used to have on Home.
-        // The icon sits beside the name rather than being chosen from it with a
-        // string comparison: `id == @"ffmax"` compares pointers, which is
-        // undefined behaviour and can pick the wrong branch, and a literal is
-        // not required to be identical across two occurrences.
+        self.title = @"Target Game";
         _ids = @[ @"ff" ];
         _titles = @[ @"Free Fire Vn" ];
         _subtitles = @[ @"vn.vng.freefireth" ];
@@ -35,9 +30,11 @@
     [super viewDidLoad];
     self.view.backgroundColor = MDThemeBg();
     self.tableView.backgroundColor = MDThemeBg();
-    self.tableView.separatorStyle = UITableViewCellSeparatorStyleNone;
+    self.tableView.separatorStyle = UITableViewCellSeparatorStyleSingleLine;
+    self.tableView.separatorColor = MDThemeLine();
+    self.tableView.separatorInset = UIEdgeInsetsMake(0.0f, 60.0f, 0.0f, 16.0f);
     self.tableView.rowHeight = UITableViewAutomaticDimension;
-    self.tableView.estimatedRowHeight = 74.0f;
+    self.tableView.estimatedRowHeight = 64.0f;
     [self.tableView registerClass:[MDIconRowCell class] forCellReuseIdentifier:@"game"];
     MDUIApplyNavigationBarStyle(self.navigationController.navigationBar);
 }
@@ -54,8 +51,12 @@
     return (NSInteger)_ids.count;
 }
 
+- (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
+    return @"SELECT TARGET";
+}
+
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
-    return @"Changing the game needs a new session before it applies.";
+    return @"Switching targets requires starting a new session.";
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tableView
@@ -65,7 +66,7 @@
     NSInteger i = indexPath.row;
     BOOL selected = GameTargetIsMax() == ([_ids[i] isEqualToString:@"ffmax"]);
 
-    [cell applyIconNamed:_icons[i] color:(selected ? MDThemeAccent() : MDThemePanel2())];
+    [cell applyIconNamed:_icons[i] color:(selected ? MDThemeAccent() : MDThemeMuted())];
     [cell applyTitle:_titles[i] subtitle:_subtitles[i] value:nil showsChevron:NO tappable:YES];
     cell.titleLabel.textColor = selected ? MDThemeText() : MDThemeMuted();
     cell.accessoryType = selected ? UITableViewCellAccessoryCheckmark : UITableViewCellAccessoryNone;
@@ -75,28 +76,24 @@
 
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
-    NSString *id = _ids[indexPath.row];
+    NSString *gameId = _ids[indexPath.row];
     BOOL wasMax = GameTargetIsMax();
-    if (wasMax == [id isEqualToString:@"ffmax"]) return;
+    if (wasMax == [gameId isEqualToString:@"ffmax"]) return;
 
-    GameTargetSetSelectedId(id);
+    GameTargetSetSelectedId(gameId);
     [tableView reloadData];
 
-    // A live session is bound to the old process and offset table, so offer
-    // the one action that makes the switch real instead of silently doing
-    // nothing until the user notices. IsESPSessionRunning, not IsHUDEnabled:
-    // the pid file does not cover the session that actually draws.
     if (IsESPSessionRunning()) {
         UIAlertController *alert =
             [UIAlertController alertControllerWithTitle:@"Restart session?"
-                                                message:@"ESP is on for the other game. Turn it off and on again to switch."
+                                                message:@"ESP is active on the previous target. Stop it now to switch?"
                                          preferredStyle:UIAlertControllerStyleAlert];
         [alert addAction:[UIAlertAction actionWithTitle:@"Cancel"
                                                   style:UIAlertActionStyleCancel
                                                 handler:nil]];
-        [alert addAction:[UIAlertAction actionWithTitle:@"Stop and Restart"
+        [alert addAction:[UIAlertAction actionWithTitle:@"Stop Session"
                                                   style:UIAlertActionStyleDestructive
-                                                handler:^(UIAlertAction *action) {
+                                                handler:^(__unused UIAlertAction *action) {
             StopESPSession();
             ESPPrefsSetBool(@"App_LocalHUDState", NO);
             ESPPrefsSync();

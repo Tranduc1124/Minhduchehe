@@ -3,18 +3,10 @@
 #import "MDTheme.h"
 #import "ESPPrefs.h"
 
-// title, pref key, default. Each of these does something today; none of them is
-// a placeholder.
-//
-// The first row used to read "Start ESP automatically on launch", which is not
-// what it does. It calls kernelBootStartKernelOnly, which runs the exploit, the
-// sandbox and KeepAlive and stops before the overlay and the ESP host, so no
-// ESP appears by itself. The label now says what the key actually does rather
-// than what it used to do.
 static NSArray<NSArray *> *LORows(void) {
     return @[
-        @[ @"Run the exploit on launch",     @"AutoBootOnLaunch", @NO ],
-        @[ @"Keep app alive in background",   @"KeepAliveOn",      @YES ],
+        @[ @"Auto exploit on launch",      @"AutoBootOnLaunch", @NO ],
+        @[ @"Keep alive in background",    @"KeepAliveOn",      @YES ],
     ];
 }
 
@@ -30,8 +22,10 @@ static NSArray<NSArray *> *LORows(void) {
     [super viewDidLoad];
     self.view.backgroundColor = MDThemeBg();
     self.tableView.backgroundColor = MDThemeBg();
-    self.tableView.separatorStyle = UITableViewCellSeparatorStyleNone;
-    self.tableView.rowHeight = 56.0f;
+    self.tableView.separatorStyle = UITableViewCellSeparatorStyleSingleLine;
+    self.tableView.separatorColor = MDThemeLine();
+    self.tableView.separatorInset = UIEdgeInsetsMake(0.0f, 16.0f, 0.0f, 16.0f);
+    self.tableView.rowHeight = 54.0f;
     MDUIApplyNavigationBarStyle(self.navigationController.navigationBar);
 }
 
@@ -48,11 +42,11 @@ static NSArray<NSArray *> *LORows(void) {
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
-    return @"LAUNCH OPTIONS";
+    return @"STARTUP & BACKGROUND";
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
-    return @"Run the exploit on launch prepares the kernel at startup. It does not start the ESP: that still takes a tap on Activate. Keeping the app alive in the background is what lets ESP keep working while you play, and turning it off may let iOS close the app.";
+    return @"Auto exploit prepares kernel r/w on startup (tap Start ESP to draw). Keep alive prevents iOS from suspending the overlay.";
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tableView
@@ -75,21 +69,16 @@ static NSArray<NSArray *> *LORows(void) {
 
     NSArray *row = LORows()[indexPath.row];
     cell.textLabel.text = row[0];
-    cell.textLabel.font = MDThemeFont(17.0f, UIFontWeightRegular);
+    cell.textLabel.font = MDThemeFont(15.5f, UIFontWeightMedium);
     cell.textLabel.textColor = MDThemeText();
     cell.detailTextLabel.text = nil;
 
-    // The pref key rides on the switch: the handler never has to look the row
-    // up, so a row added later cannot be wired to the wrong pref.
     UISwitch *sw = (UISwitch *)cell.accessoryView;
     sw.accessibilityIdentifier = row[1];
     sw.on = ESPPrefsBool(row[1], [row[2] boolValue]);
     return cell;
 }
 
-// No log line. Every switch here writes a pref the user just set and can
-// confirm by looking at the switch; a line per flip buried the boot steps
-// that are the reason the Log tab exists.
 - (void)switchChanged:(UISwitch *)sender {
     NSString *key = sender.accessibilityIdentifier;
     if (key.length == 0) return;

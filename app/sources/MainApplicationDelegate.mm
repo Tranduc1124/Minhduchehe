@@ -73,7 +73,7 @@ static void MDResetAccentPrefs(void) {
                                                            image:MDUISymbol(@"terminal.fill", 22.0f, UIFontWeightRegular)
                                                              tag:1];
         settingsNav.tabBarItem = [[UITabBarItem alloc] initWithTitle:@"Settings"
-                                                                image:MDUISymbol(@"gearshape.2.fill", 22.0f, UIFontWeightRegular)
+                                                                image:MDUISymbol(@"gearshape.fill", 22.0f, UIFontWeightRegular)
                                                                   tag:2];
     } else {
         gameNav.tabBarItem = [[UITabBarItem alloc] initWithTitle:@"Game" image:nil tag:0];

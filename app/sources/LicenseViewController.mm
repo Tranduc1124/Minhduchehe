@@ -16,6 +16,7 @@
 @property (nonatomic, strong) UIButton *activateBtn;
 @property (nonatomic, strong) UIActivityIndicatorView *spinner;
 @property (nonatomic, strong) UIView *statusCard;
+@property (nonatomic, strong) UIImageView *statusIcon;
 @property (nonatomic, strong) UILabel *statusLabel;
 @end
 
@@ -51,27 +52,29 @@
 
     // Header badge
     UIView *iconWrap = [[UIView alloc] init];
-    iconWrap.backgroundColor = MDThemeAccent();
-    iconWrap.layer.cornerRadius = 18.0f;
+    iconWrap.backgroundColor = MDThemeAccentSoft(0.14f);
+    iconWrap.layer.cornerRadius = 16.0f;
+    iconWrap.layer.borderWidth = 1.0f;
+    iconWrap.layer.borderColor = MDThemeAccentSoft(0.28f).CGColor;
     iconWrap.translatesAutoresizingMaskIntoConstraints = NO;
     [content addSubview:iconWrap];
 
-    UIImageView *iconImg = [[UIImageView alloc] initWithImage:MDUISymbol(@"key.fill", 30.0f, UIFontWeightSemibold)];
-    iconImg.tintColor = [UIColor whiteColor];
+    UIImageView *iconImg = [[UIImageView alloc] initWithImage:MDUISymbol(@"key.fill", 26.0f, UIFontWeightSemibold)];
+    iconImg.tintColor = MDThemeAccent();
     iconImg.contentMode = UIViewContentModeScaleAspectFit;
     iconImg.translatesAutoresizingMaskIntoConstraints = NO;
     [iconWrap addSubview:iconImg];
 
     UILabel *titleLbl = [[UILabel alloc] init];
     titleLbl.text = MDBrandActivationTitle();
-    titleLbl.font = MDThemeFont(24.0f, UIFontWeightBold);
+    titleLbl.font = MDThemeFont(22.0f, UIFontWeightBold);
     titleLbl.textColor = MDThemeText();
     titleLbl.textAlignment = NSTextAlignmentCenter;
     titleLbl.translatesAutoresizingMaskIntoConstraints = NO;
     [content addSubview:titleLbl];
 
     UILabel *subLbl = [[UILabel alloc] init];
-    subLbl.text = @"Nhập Key để kích hoạt và gắn chặt UUID máy.";
+    subLbl.text = @"Xác thực License theo UUID thiết bị";
     subLbl.font = MDThemeFont(14.0f, UIFontWeightRegular);
     subLbl.textColor = MDThemeMuted();
     subLbl.textAlignment = NSTextAlignmentCenter;
@@ -79,7 +82,7 @@
     subLbl.translatesAutoresizingMaskIntoConstraints = NO;
     [content addSubview:subLbl];
 
-    // Status Card
+    // Status Banner
     _statusCard = [[UIView alloc] init];
     _statusCard.backgroundColor = MDThemePanel();
     _statusCard.layer.cornerRadius = 12.0f;
@@ -89,78 +92,79 @@
     _statusCard.translatesAutoresizingMaskIntoConstraints = NO;
     [content addSubview:_statusCard];
 
+    _statusIcon = [[UIImageView alloc] init];
+    _statusIcon.contentMode = UIViewContentModeScaleAspectFit;
+    _statusIcon.translatesAutoresizingMaskIntoConstraints = NO;
+    [_statusCard addSubview:_statusIcon];
+
     _statusLabel = [[UILabel alloc] init];
     _statusLabel.font = MDThemeFont(13.0f, UIFontWeightMedium);
     _statusLabel.numberOfLines = 0;
     _statusLabel.translatesAutoresizingMaskIntoConstraints = NO;
     [_statusCard addSubview:_statusLabel];
 
-    // UUID Card
-    UIView *uuidCard = [[UIView alloc] init];
-    uuidCard.backgroundColor = MDThemePanel();
-    uuidCard.layer.cornerRadius = 14.0f;
-    uuidCard.translatesAutoresizingMaskIntoConstraints = NO;
-    [content addSubview:uuidCard];
+    // Main Activation Card
+    UIView *card = [[UIView alloc] init];
+    card.backgroundColor = MDThemePanel();
+    card.layer.cornerRadius = 16.0f;
+    card.layer.borderWidth = 1.0f;
+    card.layer.borderColor = MDThemeLine().CGColor;
+    card.layer.shadowColor = [UIColor blackColor].CGColor;
+    card.layer.shadowOpacity = 0.04f;
+    card.layer.shadowRadius = 10.0f;
+    card.layer.shadowOffset = CGSizeMake(0.0f, 4.0f);
+    card.translatesAutoresizingMaskIntoConstraints = NO;
+    [content addSubview:card];
 
     UILabel *uuidHdr = [[UILabel alloc] init];
-    uuidHdr.text = @"UUID THIẾT BỊ (CỐ ĐỊNH THEO MÁY)";
+    uuidHdr.text = @"DEVICE UUID";
     uuidHdr.font = MDThemeFont(11.0f, UIFontWeightBold);
     uuidHdr.textColor = MDThemeMuted();
     uuidHdr.translatesAutoresizingMaskIntoConstraints = NO;
-    [uuidCard addSubview:uuidHdr];
+    [card addSubview:uuidHdr];
+
+    _uuidCopyBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+    [_uuidCopyBtn setTitle:@"Copy" forState:UIControlStateNormal];
+    _uuidCopyBtn.titleLabel.font = MDThemeFont(12.0f, UIFontWeightSemibold);
+    [_uuidCopyBtn setTitleColor:MDThemeAccent() forState:UIControlStateNormal];
+    _uuidCopyBtn.backgroundColor = MDThemeAccentSoft(0.12f);
+    _uuidCopyBtn.layer.cornerRadius = 7.0f;
+    _uuidCopyBtn.contentEdgeInsets = UIEdgeInsetsMake(4.0f, 10.0f, 4.0f, 10.0f);
+    [_uuidCopyBtn addTarget:self action:@selector(copyUUIDTapped) forControlEvents:UIControlEventTouchUpInside];
+    _uuidCopyBtn.translatesAutoresizingMaskIntoConstraints = NO;
+    [card addSubview:_uuidCopyBtn];
 
     _uuidLabel = [[UILabel alloc] init];
     _uuidLabel.text = [MDLicenseManager shared].deviceUUID;
-    _uuidLabel.font = MDUIMonoFont(13.0f, UIFontWeightSemibold);
+    _uuidLabel.font = MDUIMonoFont(12.5f, UIFontWeightMedium);
     _uuidLabel.textColor = MDThemeText();
     _uuidLabel.numberOfLines = 0;
     _uuidLabel.translatesAutoresizingMaskIntoConstraints = NO;
-    [uuidCard addSubview:_uuidLabel];
+    [card addSubview:_uuidLabel];
 
-    _uuidCopyBtn = [UIButton buttonWithType:UIButtonTypeSystem];
-    [_uuidCopyBtn setTitle:@"Copy UUID" forState:UIControlStateNormal];
-    _uuidCopyBtn.titleLabel.font = MDThemeFont(13.0f, UIFontWeightSemibold);
-    [_uuidCopyBtn setTitleColor:MDThemeAccent() forState:UIControlStateNormal];
-    _uuidCopyBtn.backgroundColor = MDThemeAccentSoft(0.14f);
-    _uuidCopyBtn.layer.cornerRadius = 8.0f;
-    _uuidCopyBtn.contentEdgeInsets = UIEdgeInsetsMake(6, 12, 6, 12);
-    [_uuidCopyBtn addTarget:self action:@selector(copyUUIDTapped) forControlEvents:UIControlEventTouchUpInside];
-    _uuidCopyBtn.translatesAutoresizingMaskIntoConstraints = NO;
-    [uuidCard addSubview:_uuidCopyBtn];
-
-    UILabel *uuidNote = [[UILabel alloc] init];
-    uuidNote.text = @"UUID lấy 1 lần và giữ nguyên ngay cả khi xoá app tải lại.";
-    uuidNote.font = MDThemeFont(12.0f, UIFontWeightRegular);
-    uuidNote.textColor = MDThemeMuted();
-    uuidNote.numberOfLines = 0;
-    uuidNote.translatesAutoresizingMaskIntoConstraints = NO;
-    [uuidCard addSubview:uuidNote];
-
-    // Key Input Card
-    UIView *keyCard = [[UIView alloc] init];
-    keyCard.backgroundColor = MDThemePanel();
-    keyCard.layer.cornerRadius = 14.0f;
-    keyCard.translatesAutoresizingMaskIntoConstraints = NO;
-    [content addSubview:keyCard];
+    UIView *divider = [[UIView alloc] init];
+    divider.backgroundColor = MDThemeLine();
+    divider.translatesAutoresizingMaskIntoConstraints = NO;
+    [card addSubview:divider];
 
     UILabel *keyHdr = [[UILabel alloc] init];
-    keyHdr.text = @"NHẬP LICENSE KEY";
+    keyHdr.text = @"LICENSE KEY";
     keyHdr.font = MDThemeFont(11.0f, UIFontWeightBold);
     keyHdr.textColor = MDThemeMuted();
     keyHdr.translatesAutoresizingMaskIntoConstraints = NO;
-    [keyCard addSubview:keyHdr];
+    [card addSubview:keyHdr];
 
     UIView *fieldBox = [[UIView alloc] init];
     fieldBox.backgroundColor = MDThemePanel2();
-    fieldBox.layer.cornerRadius = 10.0f;
+    fieldBox.layer.cornerRadius = 12.0f;
     fieldBox.layer.borderWidth = 1.0f;
     fieldBox.layer.borderColor = MDThemeLine().CGColor;
     fieldBox.translatesAutoresizingMaskIntoConstraints = NO;
-    [keyCard addSubview:fieldBox];
+    [card addSubview:fieldBox];
 
     _keyField = [[UITextField alloc] init];
     _keyField.placeholder = MDBrandKeyPlaceholder();
-    _keyField.font = MDUIMonoFont(15.0f, UIFontWeightMedium);
+    _keyField.font = MDUIMonoFont(15.0f, UIFontWeightSemibold);
     _keyField.textColor = MDThemeText();
     _keyField.autocapitalizationType = UITextAutocapitalizationTypeAllCharacters;
     _keyField.autocorrectionType = UITextAutocorrectionTypeNo;
@@ -174,21 +178,26 @@
 
     _pasteBtn = [UIButton buttonWithType:UIButtonTypeSystem];
     [_pasteBtn setTitle:@"Dán" forState:UIControlStateNormal];
-    _pasteBtn.titleLabel.font = MDThemeFont(13.0f, UIFontWeightSemibold);
+    _pasteBtn.titleLabel.font = MDThemeFont(12.5f, UIFontWeightSemibold);
     [_pasteBtn setTitleColor:MDThemeAccent() forState:UIControlStateNormal];
+    _pasteBtn.backgroundColor = MDThemePanel();
+    _pasteBtn.layer.cornerRadius = 7.0f;
+    _pasteBtn.layer.borderWidth = 1.0f;
+    _pasteBtn.layer.borderColor = MDThemeLine().CGColor;
+    _pasteBtn.contentEdgeInsets = UIEdgeInsetsMake(5.0f, 10.0f, 5.0f, 10.0f);
     [_pasteBtn addTarget:self action:@selector(pasteKeyTapped) forControlEvents:UIControlEventTouchUpInside];
     _pasteBtn.translatesAutoresizingMaskIntoConstraints = NO;
     [fieldBox addSubview:_pasteBtn];
 
     _activateBtn = [UIButton buttonWithType:UIButtonTypeSystem];
     [_activateBtn setTitle:@"Kích hoạt Key" forState:UIControlStateNormal];
-    _activateBtn.titleLabel.font = MDThemeFont(16.0f, UIFontWeightBold);
+    _activateBtn.titleLabel.font = MDThemeFont(15.5f, UIFontWeightBold);
     [_activateBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
     _activateBtn.backgroundColor = MDThemeAccent();
-    _activateBtn.layer.cornerRadius = 11.0f;
+    _activateBtn.layer.cornerRadius = 12.0f;
     [_activateBtn addTarget:self action:@selector(activateTapped) forControlEvents:UIControlEventTouchUpInside];
     _activateBtn.translatesAutoresizingMaskIntoConstraints = NO;
-    [keyCard addSubview:_activateBtn];
+    [card addSubview:_activateBtn];
 
     _spinner = [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleMedium];
     _spinner.color = [UIColor whiteColor];
@@ -196,11 +205,20 @@
     _spinner.translatesAutoresizingMaskIntoConstraints = NO;
     [_activateBtn addSubview:_spinner];
 
+    UILabel *footnote = [[UILabel alloc] init];
+    footnote.text = @"UUID giữ nguyên kể cả khi xoá và cài lại app.";
+    footnote.font = MDThemeFont(12.0f, UIFontWeightRegular);
+    footnote.textColor = MDThemeMuted();
+    footnote.textAlignment = NSTextAlignmentCenter;
+    footnote.numberOfLines = 0;
+    footnote.translatesAutoresizingMaskIntoConstraints = NO;
+    [content addSubview:footnote];
+
     UIButton *contactBtn = nil;
     if (MDBrandShowContact()) {
         contactBtn = [UIButton buttonWithType:UIButtonTypeSystem];
         [contactBtn setTitle:MDBrandContactTitle() forState:UIControlStateNormal];
-        contactBtn.titleLabel.font = MDThemeFont(14.0f, UIFontWeightMedium);
+        contactBtn.titleLabel.font = MDThemeFont(13.5f, UIFontWeightSemibold);
         [contactBtn setTitleColor:MDThemeBlue() forState:UIControlStateNormal];
         [contactBtn addTarget:self action:@selector(contactTapped) forControlEvents:UIControlEventTouchUpInside];
         contactBtn.translatesAutoresizingMaskIntoConstraints = NO;
@@ -208,21 +226,21 @@
     }
 
     [NSLayoutConstraint activateConstraints:@[
-        [iconWrap.topAnchor constraintEqualToAnchor:content.topAnchor constant:36.0f],
+        [iconWrap.topAnchor constraintEqualToAnchor:content.topAnchor constant:38.0f],
         [iconWrap.centerXAnchor constraintEqualToAnchor:content.centerXAnchor],
-        [iconWrap.widthAnchor constraintEqualToConstant:64.0f],
-        [iconWrap.heightAnchor constraintEqualToConstant:64.0f],
+        [iconWrap.widthAnchor constraintEqualToConstant:56.0f],
+        [iconWrap.heightAnchor constraintEqualToConstant:56.0f],
 
         [iconImg.centerXAnchor constraintEqualToAnchor:iconWrap.centerXAnchor],
         [iconImg.centerYAnchor constraintEqualToAnchor:iconWrap.centerYAnchor],
-        [iconImg.widthAnchor constraintEqualToConstant:32.0f],
-        [iconImg.heightAnchor constraintEqualToConstant:32.0f],
+        [iconImg.widthAnchor constraintEqualToConstant:26.0f],
+        [iconImg.heightAnchor constraintEqualToConstant:26.0f],
 
-        [titleLbl.topAnchor constraintEqualToAnchor:iconWrap.bottomAnchor constant:14.0f],
+        [titleLbl.topAnchor constraintEqualToAnchor:iconWrap.bottomAnchor constant:12.0f],
         [titleLbl.leadingAnchor constraintEqualToAnchor:content.leadingAnchor constant:20.0f],
         [titleLbl.trailingAnchor constraintEqualToAnchor:content.trailingAnchor constant:-20.0f],
 
-        [subLbl.topAnchor constraintEqualToAnchor:titleLbl.bottomAnchor constant:6.0f],
+        [subLbl.topAnchor constraintEqualToAnchor:titleLbl.bottomAnchor constant:4.0f],
         [subLbl.leadingAnchor constraintEqualToAnchor:content.leadingAnchor constant:24.0f],
         [subLbl.trailingAnchor constraintEqualToAnchor:content.trailingAnchor constant:-24.0f],
 
@@ -230,71 +248,74 @@
         [_statusCard.leadingAnchor constraintEqualToAnchor:content.leadingAnchor constant:16.0f],
         [_statusCard.trailingAnchor constraintEqualToAnchor:content.trailingAnchor constant:-16.0f],
 
-        [_statusLabel.topAnchor constraintEqualToAnchor:_statusCard.topAnchor constant:12.0f],
-        [_statusLabel.leadingAnchor constraintEqualToAnchor:_statusCard.leadingAnchor constant:14.0f],
-        [_statusLabel.trailingAnchor constraintEqualToAnchor:_statusCard.trailingAnchor constant:-14.0f],
-        [_statusLabel.bottomAnchor constraintEqualToAnchor:_statusCard.bottomAnchor constant:-12.0f],
+        [_statusIcon.leadingAnchor constraintEqualToAnchor:_statusCard.leadingAnchor constant:12.0f],
+        [_statusIcon.centerYAnchor constraintEqualToAnchor:_statusCard.centerYAnchor],
+        [_statusIcon.widthAnchor constraintEqualToConstant:18.0f],
+        [_statusIcon.heightAnchor constraintEqualToConstant:18.0f],
 
-        [uuidCard.topAnchor constraintEqualToAnchor:_statusCard.bottomAnchor constant:14.0f],
-        [uuidCard.leadingAnchor constraintEqualToAnchor:content.leadingAnchor constant:16.0f],
-        [uuidCard.trailingAnchor constraintEqualToAnchor:content.trailingAnchor constant:-16.0f],
+        [_statusLabel.topAnchor constraintEqualToAnchor:_statusCard.topAnchor constant:11.0f],
+        [_statusLabel.leadingAnchor constraintEqualToAnchor:_statusIcon.trailingAnchor constant:10.0f],
+        [_statusLabel.trailingAnchor constraintEqualToAnchor:_statusCard.trailingAnchor constant:-12.0f],
+        [_statusLabel.bottomAnchor constraintEqualToAnchor:_statusCard.bottomAnchor constant:-11.0f],
 
-        [uuidHdr.topAnchor constraintEqualToAnchor:uuidCard.topAnchor constant:14.0f],
-        [uuidHdr.leadingAnchor constraintEqualToAnchor:uuidCard.leadingAnchor constant:16.0f],
-        [uuidHdr.trailingAnchor constraintEqualToAnchor:uuidCard.trailingAnchor constant:-16.0f],
+        [card.topAnchor constraintEqualToAnchor:_statusCard.bottomAnchor constant:14.0f],
+        [card.leadingAnchor constraintEqualToAnchor:content.leadingAnchor constant:16.0f],
+        [card.trailingAnchor constraintEqualToAnchor:content.trailingAnchor constant:-16.0f],
 
-        [_uuidLabel.topAnchor constraintEqualToAnchor:uuidHdr.bottomAnchor constant:6.0f],
-        [_uuidLabel.leadingAnchor constraintEqualToAnchor:uuidCard.leadingAnchor constant:16.0f],
-        [_uuidLabel.trailingAnchor constraintEqualToAnchor:uuidCard.trailingAnchor constant:-16.0f],
+        [uuidHdr.topAnchor constraintEqualToAnchor:card.topAnchor constant:16.0f],
+        [uuidHdr.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:16.0f],
 
-        [_uuidCopyBtn.topAnchor constraintEqualToAnchor:_uuidLabel.bottomAnchor constant:10.0f],
-        [_uuidCopyBtn.leadingAnchor constraintEqualToAnchor:uuidCard.leadingAnchor constant:16.0f],
+        [_uuidCopyBtn.centerYAnchor constraintEqualToAnchor:uuidHdr.centerYAnchor],
+        [_uuidCopyBtn.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-16.0f],
 
-        [uuidNote.topAnchor constraintEqualToAnchor:_uuidCopyBtn.bottomAnchor constant:10.0f],
-        [uuidNote.leadingAnchor constraintEqualToAnchor:uuidCard.leadingAnchor constant:16.0f],
-        [uuidNote.trailingAnchor constraintEqualToAnchor:uuidCard.trailingAnchor constant:-16.0f],
-        [uuidNote.bottomAnchor constraintEqualToAnchor:uuidCard.bottomAnchor constant:-14.0f],
+        [_uuidLabel.topAnchor constraintEqualToAnchor:uuidHdr.bottomAnchor constant:8.0f],
+        [_uuidLabel.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:16.0f],
+        [_uuidLabel.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-16.0f],
 
-        [keyCard.topAnchor constraintEqualToAnchor:uuidCard.bottomAnchor constant:14.0f],
-        [keyCard.leadingAnchor constraintEqualToAnchor:content.leadingAnchor constant:16.0f],
-        [keyCard.trailingAnchor constraintEqualToAnchor:content.trailingAnchor constant:-16.0f],
+        [divider.topAnchor constraintEqualToAnchor:_uuidLabel.bottomAnchor constant:14.0f],
+        [divider.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:16.0f],
+        [divider.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-16.0f],
+        [divider.heightAnchor constraintEqualToConstant:1.0f],
 
-        [keyHdr.topAnchor constraintEqualToAnchor:keyCard.topAnchor constant:14.0f],
-        [keyHdr.leadingAnchor constraintEqualToAnchor:keyCard.leadingAnchor constant:16.0f],
-        [keyHdr.trailingAnchor constraintEqualToAnchor:keyCard.trailingAnchor constant:-16.0f],
+        [keyHdr.topAnchor constraintEqualToAnchor:divider.bottomAnchor constant:14.0f],
+        [keyHdr.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:16.0f],
+        [keyHdr.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-16.0f],
 
-        [fieldBox.topAnchor constraintEqualToAnchor:keyHdr.bottomAnchor constant:10.0f],
-        [fieldBox.leadingAnchor constraintEqualToAnchor:keyCard.leadingAnchor constant:16.0f],
-        [fieldBox.trailingAnchor constraintEqualToAnchor:keyCard.trailingAnchor constant:-16.0f],
+        [fieldBox.topAnchor constraintEqualToAnchor:keyHdr.bottomAnchor constant:8.0f],
+        [fieldBox.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:16.0f],
+        [fieldBox.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-16.0f],
         [fieldBox.heightAnchor constraintEqualToConstant:48.0f],
 
         [_keyField.leadingAnchor constraintEqualToAnchor:fieldBox.leadingAnchor constant:12.0f],
         [_keyField.centerYAnchor constraintEqualToAnchor:fieldBox.centerYAnchor],
         [_keyField.trailingAnchor constraintEqualToAnchor:_pasteBtn.leadingAnchor constant:-8.0f],
 
-        [_pasteBtn.trailingAnchor constraintEqualToAnchor:fieldBox.trailingAnchor constant:-12.0f],
+        [_pasteBtn.trailingAnchor constraintEqualToAnchor:fieldBox.trailingAnchor constant:-8.0f],
         [_pasteBtn.centerYAnchor constraintEqualToAnchor:fieldBox.centerYAnchor],
-        [_pasteBtn.widthAnchor constraintGreaterThanOrEqualToConstant:40.0f],
 
         [_activateBtn.topAnchor constraintEqualToAnchor:fieldBox.bottomAnchor constant:14.0f],
-        [_activateBtn.leadingAnchor constraintEqualToAnchor:keyCard.leadingAnchor constant:16.0f],
-        [_activateBtn.trailingAnchor constraintEqualToAnchor:keyCard.trailingAnchor constant:-16.0f],
-        [_activateBtn.heightAnchor constraintEqualToConstant:48.0f],
-        [_activateBtn.bottomAnchor constraintEqualToAnchor:keyCard.bottomAnchor constant:-16.0f],
+        [_activateBtn.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:16.0f],
+        [_activateBtn.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-16.0f],
+        [_activateBtn.heightAnchor constraintEqualToConstant:50.0f],
+        [_activateBtn.bottomAnchor constraintEqualToAnchor:card.bottomAnchor constant:-16.0f],
 
         [_spinner.trailingAnchor constraintEqualToAnchor:_activateBtn.trailingAnchor constant:-16.0f],
         [_spinner.centerYAnchor constraintEqualToAnchor:_activateBtn.centerYAnchor],
+
+        [footnote.topAnchor constraintEqualToAnchor:card.bottomAnchor constant:14.0f],
+        [footnote.leadingAnchor constraintEqualToAnchor:content.leadingAnchor constant:24.0f],
+        [footnote.trailingAnchor constraintEqualToAnchor:content.trailingAnchor constant:-24.0f],
     ]];
 
     if (contactBtn) {
         [NSLayoutConstraint activateConstraints:@[
-            [contactBtn.topAnchor constraintEqualToAnchor:keyCard.bottomAnchor constant:18.0f],
+            [contactBtn.topAnchor constraintEqualToAnchor:footnote.bottomAnchor constant:12.0f],
             [contactBtn.centerXAnchor constraintEqualToAnchor:content.centerXAnchor],
-            [contactBtn.bottomAnchor constraintEqualToAnchor:content.bottomAnchor constant:-32.0f],
+            [contactBtn.bottomAnchor constraintEqualToAnchor:content.bottomAnchor constant:-28.0f],
         ]];
     } else {
         [NSLayoutConstraint activateConstraints:@[
-            [keyCard.bottomAnchor constraintEqualToAnchor:content.bottomAnchor constant:-32.0f],
+            [footnote.bottomAnchor constraintEqualToAnchor:content.bottomAnchor constant:-28.0f],
         ]];
     }
 
@@ -321,6 +342,7 @@
 
 - (void)setLoading:(BOOL)loading title:(NSString *)title {
     _activateBtn.enabled = !loading;
+    _activateBtn.alpha = loading ? 0.85f : 1.0f;
     _keyField.enabled = !loading;
     _pasteBtn.enabled = !loading;
     if (loading) {
@@ -340,18 +362,22 @@
     _statusCard.hidden = NO;
     _statusLabel.text = message;
     if (isError) {
+        _statusIcon.image = MDUISymbol(@"exclamationmark.triangle.fill", 16.0f, UIFontWeightSemibold);
+        _statusIcon.tintColor = MDThemeRed();
         _statusLabel.textColor = MDThemeRed();
-        _statusCard.layer.borderColor = MDThemeRed().CGColor;
+        _statusCard.layer.borderColor = [MDThemeRed() colorWithAlphaComponent:0.35f].CGColor;
         _statusCard.backgroundColor = [MDThemeRed() colorWithAlphaComponent:0.08f];
     } else {
+        _statusIcon.image = MDUISymbol(@"checkmark.circle.fill", 16.0f, UIFontWeightSemibold);
+        _statusIcon.tintColor = MDThemeAccent();
         _statusLabel.textColor = MDThemeAccent();
-        _statusCard.layer.borderColor = MDThemeAccent().CGColor;
+        _statusCard.layer.borderColor = MDThemeAccentSoft(0.35f).CGColor;
         _statusCard.backgroundColor = MDThemeAccentSoft(0.10f);
     }
 }
 
 - (void)beginAutoVerifySavedKey {
-    [self setLoading:YES title:@"Đang kiểm tra Key đã lưu..."];
+    [self setLoading:YES title:@"Đang kiểm tra Key..."];
     [self showStatus:@"Đang xác thực thiết bị với máy chủ..." isError:NO];
 
     __weak __typeof(self) weakSelf = self;
@@ -374,9 +400,9 @@
 
 - (void)copyUUIDTapped {
     [UIPasteboard generalPasteboard].string = [MDLicenseManager shared].deviceUUID ?: @"";
-    [_uuidCopyBtn setTitle:@"Đã copy UUID ✓" forState:UIControlStateNormal];
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.8 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        [self.uuidCopyBtn setTitle:@"Copy UUID" forState:UIControlStateNormal];
+    [_uuidCopyBtn setTitle:@"Copied ✓" forState:UIControlStateNormal];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.6 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        [self.uuidCopyBtn setTitle:@"Copy" forState:UIControlStateNormal];
     });
 }
 
