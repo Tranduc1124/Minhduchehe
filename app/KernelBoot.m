@@ -256,8 +256,8 @@ static void kernelBootStartEx(BOOL kernelOnly) {
 
         L(@"RUN 3/6 Initializing kernel r/w primitives.");
         int kret = -1;
-        if (SYSTEM_VERSION_GREATER_THAN_OR_EQUAL_TO(@"27.0")) {
-            L(@"KRW Starting Terminus backend (iOS 27)...");
+        if (SYSTEM_VERSION_GREATER_THAN_OR_EQUAL_TO(@"27.0.1")) {
+            L(@"KRW Starting iOS 27 backend...");
             offsets_init();
             g_kbBootStage3Active = 1;
             kret = terminus_kexploit_init(^(NSString *line) {
@@ -281,7 +281,7 @@ static void kernelBootStartEx(BOOL kernelOnly) {
             g_kbBootStage3Active = 0;
             if (kret == 0) {
                 g_kexploit_ready = true;
-                L(@"[verify] backend=Terminus target=%@", terminus_profile_summary() ?: @"unknown");
+                L(@"[verify] backend=ios27 target=%@", terminus_profile_summary() ?: @"unknown");
                 L(@"[verify] slide=0x%llx kbase=0x%llx pidhash=0x%llx",
                   terminus_kernel_slide(), terminus_kernel_base(), terminus_pid_hash_addr());
             }
