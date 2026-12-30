@@ -120,6 +120,14 @@ static size_t   g_iosPrevLocalMaxOff   = 0;
 static size_t   g_iosPrevRemoteMinOff[SB_IOS_BUFFERS] = {0}; // dirty byte range in each SB surface from its last write
 static size_t   g_iosPrevRemoteMaxOff[SB_IOS_BUFFERS] = {0};
 static int      g_iosWasEmpty          = 1;      // 1 when the currently displayed surface in SB is already empty
+static int      g_iosCommittedValid    = 0;
+static uint64_t g_iosCommittedHash     = 0;
+static size_t   g_iosCommittedMin      = 0;
+static size_t   g_iosCommittedMax      = 0;
+static int      g_iosCommittedHasContent = 0;
+static int      g_iosCommittedW        = 0;
+static int      g_iosCommittedH        = 0;
+static uint64_t g_iosPendingHash       = 0;
 static uint64_t g_sbSetContentsInv[SB_IOS_BUFFERS]    = {0};
 static uint64_t g_sbSetContentsArgBuf[SB_IOS_BUFFERS] = {0};
 #endif
@@ -1162,6 +1170,12 @@ static void sb_forget_local_paint_state(void) {
     g_iosPrevLocalMinOff = 0;
     g_iosPrevLocalMaxOff = 0;
     g_iosWasEmpty = 1;
+    g_iosCommittedValid = 0;
+    g_iosCommittedHash = 0;
+    g_iosCommittedMin = 0;
+    g_iosCommittedMax = 0;
+    g_iosCommittedHasContent = 0;
+    g_iosPendingHash = 0;
 #endif
     g_sbPathHash = 0;
     g_sbLastPathBytes = 0;
@@ -1522,7 +1536,13 @@ static BOOL sb_ensure_setcontents_invocation(void) {
                 r_msg2(sInv, "release", 0, 0, 0, 0);
                 return NO;
             }
+            remote_clear_shmem_cache();
             remote_write64(sBuf, g_iosSbSurf[i]);
+            if (remote_read64(sBuf) != g_iosSbSurf[i]) {
+                r_msg2(sInv, "release", 0, 0, 0, 0);
+                dlsym_remote("free", sBuf, 0,0,0,0,0,0,0);
+                return NO;
+            }
             r_msg2(sInv, "setArgument:atIndex:", sBuf, 2, 0, 0);
             r_msg2(sInv, "retainArguments", 0, 0, 0, 0);
             g_sbSetContentsInv[i] = sInv;
@@ -1805,8 +1825,32 @@ static BOOL sb_ios_render_frame(UIView *espView,
     g_iosPrevLocalMinOff = curMinOff;
     g_iosPrevLocalMaxOff = curMaxOff;
 
+    uint64_t frameHash = 0xcbf29ce484222325ULL;
+    if (curMaxOff > curMinOff) {
+        const uint8_t *pBytes = (const uint8_t *)g_iosLocalBuf + curMinOff;
+        size_t len = curMaxOff - curMinOff;
+        size_t qCount = len >> 3;
+        const uint64_t *pQ = (const uint64_t *)pBytes;
+        for (size_t qi = 0; qi < qCount; qi++) {
+            frameHash ^= pQ[qi];
+            frameHash *= 0x100000001b3ULL;
+        }
+        for (size_t bi = (qCount << 3); bi < len; bi++) {
+            frameHash ^= (uint64_t)pBytes[bi];
+            frameHash *= 0x100000001b3ULL;
+        }
+    }
+    if (g_iosCommittedValid &&
+        g_iosW == g_iosCommittedW &&
+        g_iosH == g_iosCommittedH &&
+        curHasContent == g_iosCommittedHasContent &&
+        curMinOff == g_iosCommittedMin &&
+        curMaxOff == g_iosCommittedMax &&
+        frameHash == g_iosCommittedHash) {
+        return NO;
+    }
+
     const int bufIdx = g_iosBackIdx % SB_IOS_BUFFERS;
-    g_iosBackIdx = (bufIdx + 1) % SB_IOS_BUFFERS;
     const size_t prevRemMin = g_iosPrevRemoteMinOff[bufIdx];
     const size_t prevRemMax = (g_iosPrevRemoteMaxOff[bufIdx] <= g_iosLocalSize)
                             ? g_iosPrevRemoteMaxOff[bufIdx] : g_iosLocalSize;
@@ -1827,6 +1871,8 @@ static BOOL sb_ios_render_frame(UIView *espView,
         return NO;
     }
 
+    g_iosBackIdx = (bufIdx + 1) % SB_IOS_BUFFERS;
+    g_iosPendingHash = frameHash;
     *outBufIdx = bufIdx;
     *outMinOff = dirtyMin;
     *outMaxOff = dirtyMax;
@@ -3092,6 +3138,7 @@ void SBRemotePushESPFrame(UIView *espView) {
             g_sbSummarySkips++;
             return;
         }
+        const uint64_t frameHash = g_iosPendingHash;
         g_sbNextPublishUS = t;
 
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
@@ -3109,6 +3156,7 @@ void SBRemotePushESPFrame(UIView *espView) {
     if (!gotLock) {
         NSLog(@"[SBOverlay] teardown skipped: g_sbIoLock busy during app exit");
         sb_forget_local_paint_state();
+        __sync_lock_release(&s_remoteBusy);
         return;
     }
             const uint64_t lockUS = now_us() - tPubStart;
@@ -3139,6 +3187,7 @@ void SBRemotePushESPFrame(UIView *espView) {
                     if (lockOk && remote_call_current_success()) {
                         sb_ios_unlock_surface(g_iosSbSurf[bufIdx]);
                     }
+                    g_iosCommittedValid = 0;
                     if (++g_sbConsecFail >= 3) {
                         NSLog(@"[PUSH-DEAD] IOSurface remote_write failed %d times — rebuilding",
                               g_sbConsecFail);
@@ -3154,6 +3203,17 @@ void SBRemotePushESPFrame(UIView *espView) {
                 const uint64_t tPres0 = now_us();
                 sb_invoke_ios_present_cached(bufIdx);
                 const uint64_t presentUS = now_us() - tPres0;
+                if (remote_call_current_success()) {
+                    g_iosCommittedHash = frameHash;
+                    g_iosCommittedMin = curMinOff;
+                    g_iosCommittedMax = curMaxOff;
+                    g_iosCommittedHasContent = (curMaxOff > curMinOff) ? 1 : 0;
+                    g_iosCommittedW = g_iosW;
+                    g_iosCommittedH = g_iosH;
+                    g_iosCommittedValid = 1;
+                } else {
+                    g_iosCommittedValid = 0;
+                }
                 const uint64_t pubUS = now_us() - tPubStart;
 
                 g_sbSummaryUpdates++;
@@ -3295,6 +3355,7 @@ void SBRemotePushESPFrame(UIView *espView) {
     if (!gotLock) {
         NSLog(@"[SBOverlay] teardown skipped: g_sbIoLock busy during app exit");
         sb_forget_local_paint_state();
+        __sync_lock_release(&s_remoteBusy);
         return;
     }
         // Time spent waiting behind the text thread or another publish. This is
@@ -4479,6 +4540,7 @@ void SBoardStopOverlay(void) {
                     g_iosPrevLocalMinOff = 0;
                     g_iosPrevLocalMaxOff = 0;
                     g_iosWasEmpty = 1;
+                    g_iosCommittedValid = 0;
                 }
 #endif
                 if (r_is_objc_ptr(win)) r_msg2_main(win, "setHidden:", 1, 0,0,0);

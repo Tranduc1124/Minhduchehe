@@ -34,6 +34,7 @@ kernel_boot_log_fn kernelBootLog = NULL;
 
 static BOOL  g_booting   = NO;
 static BOOL  g_ready     = NO;
+static volatile int32_t g_kbBootStage3Active = 0;
 // A Start tapped while a boot already owns the queue. The tap cannot start a
 // second boot, so it arms this and the in-flight boot runs stages 5 and 6 when
 // it gets there. See the g_booting branch in kernelBootStartEx.
@@ -256,12 +257,26 @@ static void kernelBootStartEx(BOOL kernelOnly) {
         if (SYSTEM_VERSION_GREATER_THAN_OR_EQUAL_TO(@"27.0")) {
             L(@"KRW Starting Terminus backend (iOS 27)...");
             offsets_init();
+            g_kbBootStage3Active = 1;
             kret = terminus_kexploit_init(^(NSString *line) {
-                NSLog(@"[Terminus] %@", line);
+                if (g_kbBootStage3Active) {
+                    NSLog(@"[Terminus] %@", line);
+                    if (kb_is_important_krw_line(line)) {
+                        L(@"KRW %@", line);
+                    }
+                    return;
+                }
                 if (kb_is_important_krw_line(line)) {
-                    L(@"KRW %@", line);
+                    static CFAbsoluteTime s_lastRuntimeKrwLog = 0;
+                    CFAbsoluteTime nowT = CFAbsoluteTimeGetCurrent();
+                    if (nowT - s_lastRuntimeKrwLog >= 5.0) {
+                        s_lastRuntimeKrwLog = nowT;
+                        NSLog(@"[Terminus] %@", line);
+                        L(@"WARN %@", line);
+                    }
                 }
             });
+            g_kbBootStage3Active = 0;
             if (kret == 0) {
                 g_kexploit_ready = true;
                 L(@"[verify] backend=Terminus target=%@", terminus_profile_summary() ?: @"unknown");
