@@ -105,29 +105,40 @@ static BOOL g_sbOverlayOn = NO;
 static BOOL     g_iosReady             = NO;
 static uint64_t g_iosSbSurf[SB_IOS_BUFFERS]  = {0}; // Triple-buffered IOSurfaces in SB process
 static uint64_t g_iosSbBase[SB_IOS_BUFFERS]  = {0}; // Base addresses of the IOSurfaces in SB
-static int      g_iosBackIdx           = 0;      // Which buffer (0..SB_IOS_BUFFERS-1) is the next back buffer
+static int      g_iosLastPresentedBuf  = 0;      // Most recently presented SB surface index
 static size_t   g_iosBpr               = 0;      // bytes per row
 static int      g_iosW                 = 0;      // surface pixel width (portrait)
 static int      g_iosH                 = 0;      // surface pixel height (portrait)
-static double   g_iosScale             = 2.0;    // pixel scale factor (1.5x -> ~192 pages/buffer, ~576 total < 1024 shmem cache)
+static double   g_iosScale             = 2.0;    // pixel scale factor (1.5x -> ~192 pages/buffer)
 static CGFloat  g_iosLandW             = 0;      // landscape width in points (= portrait H)
 static CGFloat  g_iosLandH             = 0;      // landscape height in points (= portrait W)
-static void    *g_iosLocalBuf          = NULL;   // malloc'd local draw buffer (app process)
+static void    *g_iosLocalBuf[SB_IOS_BUFFERS] = {NULL}; // 3 local render buffers (zero-copy mailbox)
 static size_t   g_iosLocalSize         = 0;
-static CGContextRef g_iosCtx           = NULL;   // persistent CGBitmapContext over g_iosLocalBuf
-static size_t   g_iosPrevLocalMinOff   = 0;      // dirty byte range in g_iosLocalBuf from prev frame
-static size_t   g_iosPrevLocalMaxOff   = 0;
-static size_t   g_iosPrevRemoteMinOff[SB_IOS_BUFFERS] = {0}; // dirty byte range in each SB surface from its last write
-static size_t   g_iosPrevRemoteMaxOff[SB_IOS_BUFFERS] = {0};
-static int      g_iosWasEmpty          = 1;      // 1 when the currently displayed surface in SB is already empty
-static int      g_iosCommittedValid    = 0;
-static uint64_t g_iosCommittedHash     = 0;
-static size_t   g_iosCommittedMin      = 0;
-static size_t   g_iosCommittedMax      = 0;
-static int      g_iosCommittedHasContent = 0;
-static int      g_iosCommittedW        = 0;
-static int      g_iosCommittedH        = 0;
-static uint64_t g_iosPendingHash       = 0;
+static CGContextRef g_iosCtx[SB_IOS_BUFFERS]  = {NULL}; // CGBitmapContext per local buffer
+static uint64_t g_iosLocalBandMask[SB_IOS_BUFFERS]      = {0}; // 64-band dirty mask per local buffer
+static uint64_t g_iosPrevRemoteBandMask[SB_IOS_BUFFERS] = {0}; // 64-band dirty mask per SB surface
+static uint64_t g_iosLastPresentedMask = 0;      // Band mask of the surface currently shown in SB
+static uint64_t g_iosStagedMask        = 0;
+static uint64_t g_iosStagedHash        = 0;
+static int      g_iosStagedHasContent  = 0;
+static int      g_iosStagedW           = 0;
+static int      g_iosStagedH           = 0;
+static int      g_iosStagedValid       = 0;
+static uint32_t g_iosSessionGen        = 1;
+static uint32_t g_iosMailPendingGen    = 0;
+static uint32_t g_iosRepublishReqSeq   = 0;
+static uint32_t g_iosRepublishAckSeq   = 0;
+static pthread_mutex_t g_iosRenderMtx  = PTHREAD_MUTEX_INITIALIZER;
+static pthread_mutex_t g_iosMailMtx    = PTHREAD_MUTEX_INITIALIZER;
+static int      g_iosMailPendingSlot   = -1;
+static int      g_iosMailReadingSlot   = -1;
+static int      g_iosWorkerRunning     = 0;
+static uint64_t g_iosMailPendingMask   = 0;
+static uint64_t g_iosMailPendingHash   = 0;
+static uint32_t g_iosMailPendingSubCount = 0;
+static uint64_t g_iosMailAcquireUS     = 0;
+static uint64_t g_iosMailRenderUS      = 0;
+static dispatch_queue_t g_iosPubQueue  = nil;
 static uint64_t g_sbSetContentsInv[SB_IOS_BUFFERS]    = {0};
 static uint64_t g_sbSetContentsArgBuf[SB_IOS_BUFFERS] = {0};
 #endif
@@ -1169,20 +1180,16 @@ static void sb_forget_local_paint_state(void) {
         g_sbSetContentsArgBuf[i] = 0;
         g_iosSbSurf[i] = 0;
         g_iosSbBase[i] = 0;
-        g_iosPrevRemoteMinOff[i] = 0;
-        g_iosPrevRemoteMaxOff[i] = 0;
+        g_iosPrevRemoteBandMask[i] = 0;
     }
     g_iosReady = NO;
-    g_iosBackIdx = 0;
-    g_iosPrevLocalMinOff = 0;
-    g_iosPrevLocalMaxOff = 0;
-    g_iosWasEmpty = 1;
-    g_iosCommittedValid = 0;
-    g_iosCommittedHash = 0;
-    g_iosCommittedMin = 0;
-    g_iosCommittedMax = 0;
-    g_iosCommittedHasContent = 0;
-    g_iosPendingHash = 0;
+    g_iosLastPresentedBuf = 0;
+    g_iosLastPresentedMask = 0;
+    g_iosStagedValid = 0;
+    g_iosStagedHash = 0;
+    g_iosStagedMask = 0;
+    g_iosStagedHasContent = 0;
+    __atomic_add_fetch(&g_iosRepublishReqSeq, 1, __ATOMIC_RELEASE);
 #endif
     g_sbPathHash = 0;
     g_sbLastPathBytes = 0;
@@ -1626,15 +1633,10 @@ static void sb_ios_unlock_surface(uint64_t surf) {
     }
 }
 
-static void sb_invoke_ios_present_cached(int bufIdx) {
+static void sb_invoke_ios_present_only(int bufIdx) {
     if (bufIdx < 0 || bufIdx >= SB_IOS_BUFFERS) return;
     const uint64_t surf = g_iosSbSurf[bufIdx];
     if (!r_is_objc_ptr(surf) || !r_is_objc_ptr(g_sbShape)) return;
-    // Unlock with RC_TIMEOUT_NORET so Thread 10 runs unlock before dispatching setContents:
-    // without paying a second return exception wait. Triple buffering (SB_IOS_BUFFERS = 3)
-    // lets us present with waitUntilDone: NO (0) so SpringBoard's background main RunLoop
-    // never stalls the publisher at 15-40ms/frame while still leaving displayed/queued buffers untouched.
-    sb_ios_unlock_surface(surf);
     if (!sb_ensure_setcontents_invocation()) {
         r_msg2_main_async(g_sbShape, "setContents:", surf, 0, 0, 0);
         return;
@@ -1644,14 +1646,145 @@ static void sb_invoke_ios_present_cached(int bufIdx) {
     }
 }
 
+static void sb_invoke_ios_present_cached(int bufIdx) {
+    if (bufIdx < 0 || bufIdx >= SB_IOS_BUFFERS) return;
+    const uint64_t surf = g_iosSbSurf[bufIdx];
+    if (!r_is_objc_ptr(surf) || !r_is_objc_ptr(g_sbShape)) return;
+    // Unlock with RC_TIMEOUT_NORET so Thread 10 runs unlock before dispatching setContents:
+    // without paying a second return exception wait. Triple buffering (SB_IOS_BUFFERS = 3)
+    // lets us present with waitUntilDone: NO (0) so SpringBoard's background main RunLoop
+    // never stalls the publisher at 15-40ms/frame while still leaving displayed/queued buffers untouched.
+    sb_ios_unlock_surface(surf);
+    sb_invoke_ios_present_only(bufIdx);
+}
+
+#define SB_IOS_BANDS 64
+
+static inline int sb_band_row_start(int b, int iosH) {
+    return (b * iosH) / SB_IOS_BANDS;
+}
+
+static inline int sb_band_row_end(int b, int iosH) {
+    int r = ((b + 1) * iosH + (SB_IOS_BANDS - 1)) / SB_IOS_BANDS;
+    return (r > iosH) ? iosH : r;
+}
+
+static inline uint64_t sb_band_mask_for_xspan(double minSx, double maxSx, double scale, int iosH) {
+    if (iosH <= 0 || maxSx < minSx) return 0;
+    int minRow = (int)floor(minSx * scale);
+    int maxRow = (int)ceil(maxSx * scale);
+    if (maxRow <= 0 || minRow >= iosH) return 0;
+    if (minRow < 0) minRow = 0;
+    if (maxRow > iosH) maxRow = iosH;
+    if (maxRow <= minRow) return 0;
+    int b0 = (minRow * SB_IOS_BANDS) / iosH;
+    int b1 = ((maxRow - 1) * SB_IOS_BANDS) / iosH;
+    if (b0 < 0) b0 = 0;
+    if (b1 >= SB_IOS_BANDS) b1 = SB_IOS_BANDS - 1;
+    if (b1 < b0) return 0;
+    int span = b1 - b0 + 1;
+    return (span >= 64) ? ~0ULL : (((1ULL << span) - 1ULL) << b0);
+}
+
+static inline int sb_next_band_run(uint64_t *remMask, size_t bpr, int iosH, size_t localSize,
+                                     size_t *outOffStart, size_t *outOffEnd) {
+    uint64_t m = *remMask;
+    if (!m) return 0;
+    int b0 = __builtin_ctzll(m);
+    uint64_t shifted = m >> b0;
+    int len = (shifted == ~0ULL) ? (64 - b0) : __builtin_ctzll(~shifted);
+    if (len <= 0) len = 1;
+    int b1 = b0 + len - 1;
+    if (b1 >= SB_IOS_BANDS) {
+        b1 = SB_IOS_BANDS - 1;
+        len = b1 - b0 + 1;
+    }
+    uint64_t clr = (len >= 64) ? ~0ULL : (((1ULL << len) - 1ULL) << b0);
+    *remMask = m & ~clr;
+
+    size_t s = (size_t)sb_band_row_start(b0, iosH) * bpr;
+    size_t e = (size_t)sb_band_row_end(b1, iosH) * bpr;
+    if (s > localSize) s = localSize;
+    if (e > localSize) e = localSize;
+    *outOffStart = s;
+    *outOffEnd = e;
+    return (e > s) ? 1 : 0;
+}
+
+typedef struct {
+    double pad;
+    double scale;
+    int iosH;
+    double subMinX;
+    double subMaxX;
+    int hasSub;
+    uint64_t mask;
+} SbBandApplyCtx;
+
+static void sb_band_cgpath_cb(void *info, const CGPathElement *el) {
+    SbBandApplyCtx *c = (SbBandApplyCtx *)info;
+    const CGPoint *pts = el->points;
+    switch (el->type) {
+        case kCGPathElementMoveToPoint:
+            if (c->hasSub) {
+                c->mask |= sb_band_mask_for_xspan(c->subMinX - c->pad, c->subMaxX + c->pad, c->scale, c->iosH);
+            }
+            c->subMinX = c->subMaxX = (double)pts[0].x;
+            c->hasSub = 1;
+            break;
+        case kCGPathElementAddLineToPoint:
+            if (c->hasSub) {
+                double x = (double)pts[0].x;
+                if (x < c->subMinX) c->subMinX = x;
+                if (x > c->subMaxX) c->subMaxX = x;
+            }
+            break;
+        case kCGPathElementAddQuadCurveToPoint:
+            if (c->hasSub) {
+                for (int k = 0; k < 2; k++) {
+                    double x = (double)pts[k].x;
+                    if (x < c->subMinX) c->subMinX = x;
+                    if (x > c->subMaxX) c->subMaxX = x;
+                }
+            }
+            break;
+        case kCGPathElementAddCurveToPoint:
+            if (c->hasSub) {
+                for (int k = 0; k < 3; k++) {
+                    double x = (double)pts[k].x;
+                    if (x < c->subMinX) c->subMinX = x;
+                    if (x > c->subMaxX) c->subMaxX = x;
+                }
+            }
+            break;
+        case kCGPathElementCloseSubpath:
+            if (c->hasSub) {
+                c->mask |= sb_band_mask_for_xspan(c->subMinX - c->pad, c->subMaxX + c->pad, c->scale, c->iosH);
+                c->hasSub = 0;
+            }
+            break;
+    }
+}
+
+static inline uint64_t sb_band_mask_for_cgpath(CGPathRef p, double pad, double scale, int iosH) {
+    if (!p) return 0;
+    SbBandApplyCtx ctx = { pad, scale, iosH, 0.0, 0.0, 0, 0 };
+    CGPathApply(p, &ctx, sb_band_cgpath_cb);
+    if (ctx.hasSub) {
+        ctx.mask |= sb_band_mask_for_xspan(ctx.subMinX - ctx.pad, ctx.subMaxX + ctx.pad, ctx.scale, ctx.iosH);
+    }
+    return ctx.mask;
+}
+
 static BOOL sb_ios_render_frame(UIView *espView,
-                                int *outBufIdx,
-                                size_t *outMinOff,
-                                size_t *outMaxOff,
-                                size_t *outCurMinOff,
-                                size_t *outCurMaxOff,
+                                int localSlot,
+                                uint64_t *outBandMask,
+                                uint64_t *outHash,
                                 uint32_t *outSubCount) {
-    if (!g_iosReady || !g_iosLocalBuf || !g_iosCtx || g_iosLocalSize == 0) {
+    if (localSlot < 0 || localSlot >= SB_IOS_BUFFERS) return NO;
+    void *localBuf = g_iosLocalBuf[localSlot];
+    CGContextRef ctx = g_iosCtx[localSlot];
+    if (!g_iosReady || !localBuf || !ctx || g_iosLocalSize == 0) {
         return NO;
     }
     for (int b = 0; b < SB_IOS_BUFFERS; b++) {
@@ -1663,15 +1796,16 @@ static BOOL sb_ios_render_frame(UIView *espView,
     const CGFloat landH = (vb.size.width  > vb.size.height) ? vb.size.height : vb.size.width;
     if (landW <= 0 || landH <= 0) return NO;
 
-    // 1. Clear only the dirty byte range in g_iosLocalBuf from the previous frame.
-    const size_t prevLocalMin = g_iosPrevLocalMinOff;
-    const size_t prevLocalMax = (g_iosPrevLocalMaxOff <= g_iosLocalSize) ? g_iosPrevLocalMaxOff : g_iosLocalSize;
-    if (prevLocalMax > prevLocalMin) {
-        memset((uint8_t *)g_iosLocalBuf + prevLocalMin, 0, prevLocalMax - prevLocalMin);
+    // 1. Clear only the dirty band runs previously painted in this local buffer.
+    uint64_t prevRem = g_iosLocalBandMask[localSlot];
+    size_t clrStart = 0, clrEnd = 0;
+    while (sb_next_band_run(&prevRem, g_iosBpr, g_iosH, g_iosLocalSize, &clrStart, &clrEnd)) {
+        memset((uint8_t *)localBuf + clrStart, 0, clrEnd - clrStart);
     }
+    g_iosLocalBandMask[localSlot] = 0;
 
-    // 2. Collect non-empty paths from espView on the caller (main) thread and
-    //    compute their union bounding box in landscape coordinates.
+    // 2. Collect non-empty paths from espView on caller thread and compute
+    //    sparse 64-band dirty mask in portrait bitmap space.
     CGPathRef geomPaths[16];
     int geomCount = 0;
     CGPathRef hpPaths[3];
@@ -1680,8 +1814,7 @@ static BOOL sb_ios_render_frame(UIView *espView,
     CGPathRef nameTextPath = NULL;
     CGPathRef counterPath = sb_text_glyph_path_for_frame(espView);
 
-    CGRect unionBB = CGRectNull;
-    int haveBB = 0;
+    uint64_t curBandMask = 0;
     int curHasContent = 0;
     uint32_t subCount = 0;
 
@@ -1710,132 +1843,109 @@ static BOOL sb_ios_render_frame(UIView *espView,
         CGPathRef p = ((CAShapeLayer *)val).path;
         if (!p || CGPathIsEmpty(p)) continue;
 
-        CGRect bb = CGPathGetBoundingBox(p);
-        if (!CGRectIsNull(bb) && !CGRectIsEmpty(bb) &&
-            isfinite(bb.origin.x) && isfinite(bb.origin.y) &&
-            isfinite(bb.size.width) && isfinite(bb.size.height)) {
-            unionBB = haveBB ? CGRectUnion(unionBB, bb) : bb;
-            haveBB = 1;
-            curHasContent = 1;
-            subCount++;
-            if (i == SB_NAME_BG_INDEX) {
-                nameBgPath = p;
-            } else if (i == SB_NAME_TEXT_INDEX) {
-                nameTextPath = p;
-            } else if (i >= 9 && i <= 11 && hpCount < 3) {
-                hpPaths[hpCount++] = p;
-            } else if (i < 16 && geomCount < 16) {
-                geomPaths[geomCount++] = p;
-            }
+        uint64_t pm = sb_band_mask_for_cgpath(p, 3.5, g_iosScale, g_iosH);
+        if (!pm) continue;
+        curBandMask |= pm;
+        curHasContent = 1;
+        subCount++;
+        if (i == SB_NAME_BG_INDEX) {
+            nameBgPath = p;
+        } else if (i == SB_NAME_TEXT_INDEX) {
+            nameTextPath = p;
+        } else if (i >= 9 && i <= 11 && hpCount < 3) {
+            hpPaths[hpCount++] = p;
+        } else if (i < 16 && geomCount < 16) {
+            geomPaths[geomCount++] = p;
         }
     }
 
     if (counterPath && !CGPathIsEmpty(counterPath)) {
-        CGRect bb = CGPathGetBoundingBox(counterPath);
-        if (!CGRectIsNull(bb) && !CGRectIsEmpty(bb) &&
-            isfinite(bb.origin.x) && isfinite(bb.origin.y) &&
-            isfinite(bb.size.width) && isfinite(bb.size.height)) {
-            unionBB = haveBB ? CGRectUnion(unionBB, bb) : bb;
-            haveBB = 1;
-            curHasContent = 1;
-            subCount++;
-        } else {
-            counterPath = NULL;
+        CGRect cbb = CGPathGetBoundingBox(counterPath);
+        if (!CGRectIsNull(cbb) && !CGRectIsEmpty(cbb) &&
+            isfinite(cbb.origin.x) && isfinite(cbb.size.width)) {
+            uint64_t cm = sb_band_mask_for_xspan(
+                (double)cbb.origin.x - 3.5,
+                (double)(cbb.origin.x + cbb.size.width) + 3.5,
+                g_iosScale, g_iosH);
+            if (cm) {
+                curBandMask |= cm;
+                curHasContent = 1;
+                subCount++;
+            }
         }
-    } else {
-        counterPath = NULL;
     }
 
-    if (!curHasContent && g_iosWasEmpty) {
-        g_iosPrevLocalMinOff = 0;
-        g_iosPrevLocalMaxOff = 0;
+    const uint32_t repSeq = __atomic_load_n(&g_iosRepublishReqSeq, __ATOMIC_ACQUIRE);
+    const BOOL forceRepublish = (repSeq != g_iosRepublishAckSeq);
+    if (!curHasContent && g_iosStagedValid && !g_iosStagedHasContent && !forceRepublish) {
         return NO;
     }
 
-    // 3. Render paths into the persistent CGBitmapContext:
-    //    - Geometry (boxes, snaplines, FOV, line-to-target): stroked white at 0.75pt
-    //    - Health bars (hpFillGreen/Orange/RedLayer, indices 9..11): filled green (0.0, 1.0, 0.0, 1.0) — fill only so 0.75pt stroke never bloats far targets
-    //    - Name plate (alertNumBGLayer): filled dark grey (0.16, 0.16, 0.16, 0.82)
-    //    - Name & distance glyphs (nameTextLayer): filled white (1.0, 1.0, 1.0, 1.0)
-    //    - Enemy counter digits (statusLayer): filled red (1.0, 0.0, 0.0, 1.0)
+    // 3. Render paths into the target local CGBitmapContext
     if (curHasContent) {
-        CGContextSaveGState(g_iosCtx);
+        CGContextSaveGState(ctx);
         const CGFloat s = (CGFloat)g_iosScale;
         CGAffineTransform ctm = CGAffineTransformMake(0.0, -s, -s, 0.0, landH * s, landW * s);
-        CGContextConcatCTM(g_iosCtx, ctm);
+        CGContextConcatCTM(ctx, ctm);
 
-        CGContextSetShouldAntialias(g_iosCtx, true);
-        CGContextSetAllowsAntialiasing(g_iosCtx, true);
-        CGContextSetLineJoin(g_iosCtx, kCGLineJoinRound);
-        CGContextSetLineCap(g_iosCtx, kCGLineCapRound);
-        CGContextSetLineWidth(g_iosCtx, 0.75);
+        CGContextSetShouldAntialias(ctx, true);
+        CGContextSetAllowsAntialiasing(ctx, true);
+        CGContextSetInterpolationQuality(ctx, kCGInterpolationNone);
+        CGContextSetLineJoin(ctx, kCGLineJoinBevel);
+        CGContextSetLineCap(ctx, kCGLineCapButt);
+        CGContextSetLineWidth(ctx, 0.75);
 
         if (geomCount > 0) {
-            CGContextSetRGBStrokeColor(g_iosCtx, 1.0, 1.0, 1.0, 1.0);
-            CGContextBeginPath(g_iosCtx);
+            CGContextSetRGBStrokeColor(ctx, 1.0, 1.0, 1.0, 1.0);
+            CGContextBeginPath(ctx);
             for (int k = 0; k < geomCount; k++) {
-                CGContextAddPath(g_iosCtx, geomPaths[k]);
+                CGContextAddPath(ctx, geomPaths[k]);
             }
-            CGContextStrokePath(g_iosCtx);
+            CGContextStrokePath(ctx);
         }
 
         if (hpCount > 0) {
-            CGContextSetRGBFillColor(g_iosCtx, 0.0, 1.0, 0.0, 1.0);
-            CGContextBeginPath(g_iosCtx);
+            CGContextSetRGBFillColor(ctx, 0.0, 1.0, 0.0, 1.0);
+            CGContextBeginPath(ctx);
             for (int k = 0; k < hpCount; k++) {
-                CGContextAddPath(g_iosCtx, hpPaths[k]);
+                CGContextAddPath(ctx, hpPaths[k]);
             }
-            CGContextFillPath(g_iosCtx);
+            CGContextFillPath(ctx);
         }
 
         if (nameBgPath) {
-            CGContextSetRGBFillColor(g_iosCtx, 0.16, 0.16, 0.16, 0.82);
-            CGContextBeginPath(g_iosCtx);
-            CGContextAddPath(g_iosCtx, nameBgPath);
-            CGContextFillPath(g_iosCtx);
+            CGContextSetRGBFillColor(ctx, 0.16, 0.16, 0.16, 0.82);
+            CGContextBeginPath(ctx);
+            CGContextAddPath(ctx, nameBgPath);
+            CGContextFillPath(ctx);
         }
 
         if (nameTextPath) {
-            CGContextSetRGBFillColor(g_iosCtx, 1.0, 1.0, 1.0, 1.0);
-            CGContextBeginPath(g_iosCtx);
-            CGContextAddPath(g_iosCtx, nameTextPath);
-            CGContextFillPath(g_iosCtx);
+            CGContextSetRGBFillColor(ctx, 1.0, 1.0, 1.0, 1.0);
+            CGContextBeginPath(ctx);
+            CGContextAddPath(ctx, nameTextPath);
+            CGContextFillPath(ctx);
         }
 
         if (counterPath) {
-            CGContextSetRGBFillColor(g_iosCtx, 1.0, 0.0, 0.0, 1.0);
-            CGContextBeginPath(g_iosCtx);
-            CGContextAddPath(g_iosCtx, counterPath);
-            CGContextFillPath(g_iosCtx);
+            CGContextSetRGBFillColor(ctx, 1.0, 0.0, 0.0, 1.0);
+            CGContextBeginPath(ctx);
+            CGContextAddPath(ctx, counterPath);
+            CGContextFillPath(ctx);
         }
 
-        CGContextRestoreGState(g_iosCtx);
+        CGContextRestoreGState(ctx);
     }
 
-    // 4. Compute dirty memory row range in portrait bitmap space (row = sx * scale)
-    //    and union it with the previous dirty range of the target back buffer.
-    size_t curMinOff = 0;
-    size_t curMaxOff = 0;
-    if (curHasContent && haveBB) {
-        const double pad = 4.0;
-        double minPy = (double)unionBB.origin.x - pad;
-        double maxPy = (double)(unionBB.origin.x + unionBB.size.width) + pad;
-        int minRow = (int)floor(minPy * g_iosScale);
-        int maxRow = (int)ceil(maxPy * g_iosScale);
-        if (minRow < 0) minRow = 0;
-        if (maxRow > g_iosH) maxRow = g_iosH;
-        if (maxRow < minRow) maxRow = minRow;
-        curMinOff = (size_t)minRow * g_iosBpr;
-        curMaxOff = (size_t)maxRow * g_iosBpr;
-        if (curMaxOff > g_iosLocalSize) curMaxOff = g_iosLocalSize;
-    }
-    g_iosPrevLocalMinOff = curMinOff;
-    g_iosPrevLocalMaxOff = curMaxOff;
+    g_iosLocalBandMask[localSlot] = curBandMask;
 
-    uint64_t frameHash = 0xcbf29ce484222325ULL;
-    if (curMaxOff > curMinOff) {
-        const uint8_t *pBytes = (const uint8_t *)g_iosLocalBuf + curMinOff;
-        size_t len = curMaxOff - curMinOff;
+    uint64_t frameHash = 0xcbf29ce484222325ULL ^ curBandMask;
+    frameHash *= 0x100000001b3ULL;
+    uint64_t hashRem = curBandMask;
+    size_t hStart = 0, hEnd = 0;
+    while (sb_next_band_run(&hashRem, g_iosBpr, g_iosH, g_iosLocalSize, &hStart, &hEnd)) {
+        const uint8_t *pBytes = (const uint8_t *)localBuf + hStart;
+        size_t len = hEnd - hStart;
         size_t qCount = len >> 3;
         const uint64_t *pQ = (const uint64_t *)pBytes;
         for (size_t qi = 0; qi < qCount; qi++) {
@@ -1847,44 +1957,27 @@ static BOOL sb_ios_render_frame(UIView *espView,
             frameHash *= 0x100000001b3ULL;
         }
     }
-    if (g_iosCommittedValid &&
-        g_iosW == g_iosCommittedW &&
-        g_iosH == g_iosCommittedH &&
-        curHasContent == g_iosCommittedHasContent &&
-        curMinOff == g_iosCommittedMin &&
-        curMaxOff == g_iosCommittedMax &&
-        frameHash == g_iosCommittedHash) {
+
+    if (!forceRepublish &&
+        g_iosStagedValid &&
+        g_iosW == g_iosStagedW &&
+        g_iosH == g_iosStagedH &&
+        curHasContent == g_iosStagedHasContent &&
+        curBandMask == g_iosStagedMask &&
+        frameHash == g_iosStagedHash) {
         return NO;
     }
 
-    const int bufIdx = g_iosBackIdx % SB_IOS_BUFFERS;
-    const size_t prevRemMin = g_iosPrevRemoteMinOff[bufIdx];
-    const size_t prevRemMax = (g_iosPrevRemoteMaxOff[bufIdx] <= g_iosLocalSize)
-                            ? g_iosPrevRemoteMaxOff[bufIdx] : g_iosLocalSize;
+    g_iosStagedValid = 1;
+    g_iosStagedW = g_iosW;
+    g_iosStagedH = g_iosH;
+    g_iosStagedHasContent = curHasContent;
+    g_iosStagedMask = curBandMask;
+    g_iosStagedHash = frameHash;
+    g_iosRepublishAckSeq = repSeq;
 
-    size_t dirtyMin = 0;
-    size_t dirtyMax = 0;
-    if (curMaxOff > curMinOff && prevRemMax > prevRemMin) {
-        dirtyMin = (curMinOff < prevRemMin) ? curMinOff : prevRemMin;
-        dirtyMax = (curMaxOff > prevRemMax) ? curMaxOff : prevRemMax;
-    } else if (curMaxOff > curMinOff) {
-        dirtyMin = curMinOff;
-        dirtyMax = curMaxOff;
-    } else if (prevRemMax > prevRemMin) {
-        dirtyMin = prevRemMin;
-        dirtyMax = prevRemMax;
-    }
-    if (dirtyMax <= dirtyMin) {
-        return NO;
-    }
-
-    g_iosBackIdx = (bufIdx + 1) % SB_IOS_BUFFERS;
-    g_iosPendingHash = frameHash;
-    *outBufIdx = bufIdx;
-    *outMinOff = dirtyMin;
-    *outMaxOff = dirtyMax;
-    if (outCurMinOff) *outCurMinOff = curMinOff;
-    if (outCurMaxOff) *outCurMaxOff = curMaxOff;
+    *outBandMask = curBandMask;
+    *outHash = frameHash;
     *outSubCount = subCount;
     return YES;
 }
@@ -2851,35 +2944,68 @@ int SBoardStartOverlay(void) {
                     r_msg2_main(shape, "setContents:", sbSurf[0], 0,0,0);
                     r_msg2_main_raw(shape, "setContentsScale:", &g_iosScale, 8, NULL,0,NULL,0,NULL,0);
 
-                    if (g_iosCtx) { CGContextRelease(g_iosCtx); g_iosCtx = NULL; }
-                    if (g_iosLocalBuf) { free(g_iosLocalBuf); g_iosLocalBuf = NULL; }
-                    g_iosLocalBuf = calloc(1, bufSize);
-                    if (g_iosLocalBuf) {
+                    pthread_mutex_lock(&g_iosRenderMtx);
+                    pthread_mutex_lock(&g_iosMailMtx);
+                    BOOL sameGeom = (g_iosW == iosW && g_iosH == iosH && g_iosBpr == (size_t)sbBpr &&
+                                     g_iosLocalSize == bufSize && g_iosLocalBuf[0] != NULL && g_iosCtx[0] != NULL);
+                    int localOk = 1;
+                    if (!sameGeom) {
+                        for (int b = 0; b < SB_IOS_BUFFERS; b++) {
+                            if (g_iosCtx[b]) { CGContextRelease(g_iosCtx[b]); g_iosCtx[b] = NULL; }
+                            if (g_iosLocalBuf[b]) { free(g_iosLocalBuf[b]); g_iosLocalBuf[b] = NULL; }
+                            g_iosLocalBandMask[b] = 0;
+                        }
                         CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
-                        g_iosCtx = CGBitmapContextCreate(
-                            g_iosLocalBuf, (size_t)iosW, (size_t)iosH, 8, (size_t)sbBpr, cs,
-                            (CGBitmapInfo)kCGImageAlphaPremultipliedFirst |
-                            (CGBitmapInfo)kCGBitmapByteOrder32Little);
+                        for (int b = 0; b < SB_IOS_BUFFERS; b++) {
+                            g_iosLocalBuf[b] = calloc(1, bufSize);
+                            if (g_iosLocalBuf[b]) {
+                                g_iosCtx[b] = CGBitmapContextCreate(
+                                    g_iosLocalBuf[b], (size_t)iosW, (size_t)iosH, 8, (size_t)sbBpr, cs,
+                                    (CGBitmapInfo)kCGImageAlphaPremultipliedFirst |
+                                    (CGBitmapInfo)kCGBitmapByteOrder32Little);
+                            }
+                            if (!g_iosLocalBuf[b] || !g_iosCtx[b]) {
+                                localOk = 0;
+                                break;
+                            }
+                        }
                         CGColorSpaceRelease(cs);
+                    } else {
+                        for (int b = 0; b < SB_IOS_BUFFERS; b++) {
+                            uint64_t pm = g_iosLocalBandMask[b];
+                            size_t rs = 0, re = 0;
+                            while (sb_next_band_run(&pm, g_iosBpr, g_iosH, g_iosLocalSize, &rs, &re)) {
+                                memset((uint8_t *)g_iosLocalBuf[b] + rs, 0, re - rs);
+                            }
+                            g_iosLocalBandMask[b] = 0;
+                        }
                     }
-                    if (g_iosLocalBuf && g_iosCtx) {
+
+                    if (localOk) {
                         for (int b = 0; b < SB_IOS_BUFFERS; b++) {
                             g_iosSbSurf[b] = sbSurf[b];
                             g_iosSbBase[b] = sbBase[b];
-                            g_iosPrevRemoteMinOff[b] = 0;
-                            g_iosPrevRemoteMaxOff[b] = 0;
+                            g_iosPrevRemoteBandMask[b] = 0;
                         }
-                        g_iosBackIdx = 1; // surf[0] is on screen initially; next write goes to surf[1], then surf[2]
+                        g_iosLastPresentedBuf = 0;
+                        g_iosLastPresentedMask = 0;
                         g_iosBpr = (size_t)sbBpr;
                         g_iosW = iosW;
                         g_iosH = iosH;
                         g_iosLandW = (bounds[3] > bounds[2]) ? bounds[3] : bounds[2];
                         g_iosLandH = (bounds[3] > bounds[2]) ? bounds[2] : bounds[3];
                         g_iosLocalSize = bufSize;
-                        g_iosPrevLocalMinOff = 0;
-                        g_iosPrevLocalMaxOff = 0;
-                        g_iosWasEmpty = 1;
+                        g_iosMailPendingSlot = -1;
+                        g_iosSessionGen++;
+                        if (g_iosSessionGen == 0) g_iosSessionGen = 1;
+                        g_iosStagedValid = 0;
+                        g_iosStagedMask = 0;
+                        g_iosStagedHash = 0;
+                        g_iosStagedHasContent = 0;
+                        __atomic_add_fetch(&g_iosRepublishReqSeq, 1, __ATOMIC_RELEASE);
                         g_iosReady = YES;
+                        pthread_mutex_unlock(&g_iosMailMtx);
+                        pthread_mutex_unlock(&g_iosRenderMtx);
                         (void)sb_ensure_setcontents_invocation();
                         sb_stage_log("IOSurface triple-buffer ready %dx%d scale=%.2f",
                                      iosW, iosH, g_iosScale);
@@ -2889,6 +3015,15 @@ int SBoardStartOverlay(void) {
                               (unsigned long long)sbSurf[2], (unsigned long long)sbBase[2],
                               iosW, iosH, (size_t)sbBpr, g_iosScale, (bufSize + 16383) / 16384);
                     } else {
+                        for (int b = 0; b < SB_IOS_BUFFERS; b++) {
+                            if (g_iosCtx[b]) { CGContextRelease(g_iosCtx[b]); g_iosCtx[b] = NULL; }
+                            if (g_iosLocalBuf[b]) { free(g_iosLocalBuf[b]); g_iosLocalBuf[b] = NULL; }
+                            g_iosLocalBandMask[b] = 0;
+                        }
+                        g_iosLocalSize = 0;
+                        g_iosW = 0; g_iosH = 0; g_iosBpr = 0;
+                        pthread_mutex_unlock(&g_iosMailMtx);
+                        pthread_mutex_unlock(&g_iosRenderMtx);
                         for (int b = 0; b < SB_IOS_BUFFERS; b++) {
                             if (r_is_objc_ptr(sbSurf[b])) r_msg2_main(sbSurf[b], "release", 0,0,0,0);
                         }
@@ -3247,157 +3382,253 @@ void SBRemotePushESPFrame(UIView *espView) {
     static int s_remoteBusy = 0;
 #if SB_IOSURFACE_RENDER
     if (g_iosReady) {
-        // ESP_View.frameTimer already owns 60Hz pacing and s_remoteBusy drops
-        // overlapping publishes; a second independent timer gate (g_sbNextPublishUS)
-        // skipped 16-22 valid ticks/s due to timer phase beat and caused frame-drop stutter.
         g_sbLastPublishUS = tGate;
-        if (__sync_lock_test_and_set(&s_remoteBusy, 1)) {
+        static dispatch_once_t s_iosQOnce;
+        dispatch_once(&s_iosQOnce, ^{
+            dispatch_queue_attr_t attr = dispatch_queue_attr_make_with_qos_class(
+                DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0);
+            g_iosPubQueue = dispatch_queue_create("com.md.ios.pub", attr);
+        });
+
+        pthread_mutex_lock(&g_iosRenderMtx);
+        pthread_mutex_lock(&g_iosMailMtx);
+        int writeSlot = -1;
+        for (int s = 0; s < SB_IOS_BUFFERS; s++) {
+            if (s != g_iosMailReadingSlot && s != g_iosMailPendingSlot) {
+                writeSlot = s;
+                break;
+            }
+        }
+        pthread_mutex_unlock(&g_iosMailMtx);
+
+        if (writeSlot < 0) {
+            pthread_mutex_unlock(&g_iosRenderMtx);
             g_sbBusyDrops++;
             g_sbSummarySkips++;
             return;
         }
+
         const uint64_t tAcquire = now_us();
         const uint64_t tRender0 = now_us();
-        int bufIdx = 0;
-        size_t dirtyMinOff = 0;
-        size_t dirtyMaxOff = 0;
-        size_t curMinOff = 0;
-        size_t curMaxOff = 0;
+        uint64_t bandMask = 0;
+        uint64_t frameHash = 0;
         uint32_t subCount = 0;
-        const BOOL shouldPush = sb_ios_render_frame(espView, &bufIdx, &dirtyMinOff, &dirtyMaxOff, &curMinOff, &curMaxOff, &subCount);
+        const BOOL shouldPush = sb_ios_render_frame(espView, writeSlot, &bandMask, &frameHash, &subCount);
         const uint64_t renderUS = now_us() - tRender0;
-        if (!shouldPush || dirtyMaxOff <= dirtyMinOff) {
-            __sync_lock_release(&s_remoteBusy);
+        if (!shouldPush) {
+            pthread_mutex_unlock(&g_iosRenderMtx);
             g_sbSummarySkips++;
             return;
         }
-        const uint64_t frameHash = g_iosPendingHash;
+
         g_sbNextPublishUS = t;
-
-        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-            @autoreleasepool {
-            const uint64_t tPubStart = now_us();
-            const uint64_t dispUS = tPubStart - tAcquire;
-            bool gotLock = false;
-    for (int i = 0; i < 16; i++) {
-        if (pthread_mutex_trylock(&g_sbIoLock) == 0) {
-            gotLock = true;
-            break;
+        BOOL needKick = NO;
+        pthread_mutex_lock(&g_iosMailMtx);
+        if (g_iosMailPendingSlot >= 0) {
+            g_sbBusyDrops++; // coalesced older unconsumed frame into fresher latest frame
         }
-        usleep(50000);
-    }
-    if (!gotLock) {
-        NSLog(@"[SBOverlay] teardown skipped: g_sbIoLock busy during app exit");
-        sb_forget_local_paint_state();
-        __sync_lock_release(&s_remoteBusy);
-        return;
-    }
-            const uint64_t lockUS = now_us() - tPubStart;
-            @try {
-                if (!remote_call_has_local_state() || !remote_call_current_success()) return;
-                if (!g_iosReady || !g_iosSbBase[bufIdx] || !g_iosLocalBuf) return;
+        g_iosMailPendingSlot = writeSlot;
+        g_iosMailPendingGen = g_iosSessionGen;
+        g_iosMailPendingMask = bandMask;
+        g_iosMailPendingHash = frameHash;
+        g_iosMailPendingSubCount = subCount;
+        g_iosMailAcquireUS = tAcquire;
+        g_iosMailRenderUS = renderUS;
+        if (!g_iosWorkerRunning) {
+            g_iosWorkerRunning = 1;
+            needKick = YES;
+        }
+        pthread_mutex_unlock(&g_iosMailMtx);
+        pthread_mutex_unlock(&g_iosRenderMtx);
 
+        if (needKick && g_iosPubQueue) {
+            dispatch_async(g_iosPubQueue, ^{
                 static uint32_t s_inUseConsecDrops = 0;
-                if (sb_ios_surface_in_use(g_iosSbSurf[bufIdx])) {
-                    usleep(1000);
-                    if (sb_ios_surface_in_use(g_iosSbSurf[bufIdx]) && s_inUseConsecDrops < 15) {
-                        s_inUseConsecDrops++;
-                        g_sbSummarySkips++;
-                        return;
-                    }
-                }
-                s_inUseConsecDrops = 0;
+                for (;;) {
+                    @autoreleasepool {
+                        int slot = -1;
+                        uint32_t slotGen = 0;
+                        uint64_t slotMask = 0;
+                        uint32_t slotSubCount = 0;
+                        uint64_t slotAcquireUS = 0;
+                        uint64_t slotRenderUS = 0;
 
-                const bool lockOk = sb_ios_lock_surface(g_iosSbSurf[bufIdx]);
-                const size_t writeLen = dirtyMaxOff - dirtyMinOff;
-                const uint64_t tWrite0 = now_us();
-                const bool wOk = lockOk && remote_call_current_success() &&
-                                 remote_write(g_iosSbBase[bufIdx] + dirtyMinOff,
-                                              (const uint8_t *)g_iosLocalBuf + dirtyMinOff,
-                                              writeLen);
-                const uint64_t writeUS = now_us() - tWrite0;
-                if (!wOk || !remote_call_current_success()) {
-                    if (lockOk && remote_call_current_success()) {
-                        sb_ios_unlock_surface(g_iosSbSurf[bufIdx]);
-                    }
-                    g_iosCommittedValid = 0;
-                    if (++g_sbConsecFail >= 3) {
-                        NSLog(@"[PUSH-DEAD] IOSurface remote_write failed %d times — rebuilding",
-                              g_sbConsecFail);
-                        sb_reset_broken_session_locked(2000000ULL);
-                    }
-                    return;
-                }
-                g_sbConsecFail = 0;
-                g_iosPrevRemoteMinOff[bufIdx] = curMinOff;
-                g_iosPrevRemoteMaxOff[bufIdx] = curMaxOff;
-                g_iosWasEmpty = (curMaxOff > curMinOff) ? 0 : 1;
+                        pthread_mutex_lock(&g_iosMailMtx);
+                        if (g_iosMailPendingSlot < 0) {
+                            g_iosMailReadingSlot = -1;
+                            g_iosWorkerRunning = 0;
+                            pthread_mutex_unlock(&g_iosMailMtx);
+                            break;
+                        }
+                        slot = g_iosMailPendingSlot;
+                        slotGen = g_iosMailPendingGen;
+                        slotMask = g_iosMailPendingMask;
+                        slotSubCount = g_iosMailPendingSubCount;
+                        slotAcquireUS = g_iosMailAcquireUS;
+                        slotRenderUS = g_iosMailRenderUS;
+                        g_iosMailPendingSlot = -1;
+                        g_iosMailReadingSlot = slot;
+                        pthread_mutex_unlock(&g_iosMailMtx);
 
-                const uint64_t tPres0 = now_us();
-                sb_invoke_ios_present_cached(bufIdx);
-                const uint64_t presentUS = now_us() - tPres0;
-                if (remote_call_current_success()) {
-                    g_iosCommittedHash = frameHash;
-                    g_iosCommittedMin = curMinOff;
-                    g_iosCommittedMax = curMaxOff;
-                    g_iosCommittedHasContent = (curMaxOff > curMinOff) ? 1 : 0;
-                    g_iosCommittedW = g_iosW;
-                    g_iosCommittedH = g_iosH;
-                    g_iosCommittedValid = 1;
-                } else {
-                    g_iosCommittedValid = 0;
-                }
-                const uint64_t pubUS = now_us() - tPubStart;
+                        if (slotGen != __atomic_load_n(&g_iosSessionGen, __ATOMIC_ACQUIRE)) {
+                            pthread_mutex_lock(&g_iosMailMtx);
+                            g_iosMailReadingSlot = -1;
+                            pthread_mutex_unlock(&g_iosMailMtx);
+                            continue;
+                        }
 
-                g_sbSummaryUpdates++;
-                g_sbLastPublishUS = now_us();
-                g_sbRearmBackoffUS = 5000000ULL;
-                g_sbLastSubpaths = subCount;
-                g_sbLastCalls = 3;
-                g_sbWinMergeUS += renderUS;
-                g_sbWinDispUS += dispUS;
-                g_sbWinLockUS += lockUS;
-                g_sbWinDecodeUS += writeUS;
-                g_sbWinPresentUS += presentUS;
-                g_sbWinPubUS += pubUS;
-                if (pubUS > g_sbWinPubMaxUS) g_sbWinPubMaxUS = pubUS;
+                        const uint64_t tPubStart = now_us();
+                        const uint64_t dispUS = (tPubStart > slotAcquireUS) ? (tPubStart - slotAcquireUS) : 0;
 
-                static uint64_t s_iosWinStartUS = 0;
-                static uint64_t s_iosWinUpd = 0, s_iosWinDrops = 0;
-                static uint64_t s_iosWinRender = 0, s_iosWinWrite = 0, s_iosWinPres = 0, s_iosWinPub = 0;
-                const uint64_t nowS = now_us();
-                if (nowS - s_iosWinStartUS >= 1000000ULL) {
-                    const uint64_t winUS = nowS - s_iosWinStartUS;
-                    const uint64_t updWin = g_sbSummaryUpdates - s_iosWinUpd;
-                    const double hz = (double)updWin * 1e6 / (double)winUS;
-                    const double bdropHz = (double)(g_sbBusyDrops - s_iosWinDrops) * 1e6 / (double)winUS;
-                    const double n = updWin ? (double)updWin : 1.0;
-                    const double avgRenderMS = (double)(g_sbWinMergeUS - s_iosWinRender) / n / 1000.0;
-                    const double avgWriteMS  = (double)(g_sbWinDecodeUS - s_iosWinWrite) / n / 1000.0;
-                    const double avgPresMS   = (double)(g_sbWinPresentUS - s_iosWinPres) / n / 1000.0;
-                    const double avgPubMS    = (double)(g_sbWinPubUS - s_iosWinPub) / n / 1000.0;
-                    s_iosWinStartUS = nowS;
-                    s_iosWinUpd = g_sbSummaryUpdates;
-                    s_iosWinDrops = g_sbBusyDrops;
-                    s_iosWinRender = g_sbWinMergeUS;
-                    s_iosWinWrite = g_sbWinDecodeUS;
-                    s_iosWinPres = g_sbWinPresentUS;
-                    s_iosWinPub = g_sbWinPubUS;
-                    NSLog(@"[SB-PUSH] IOSURFACE-TB hz=%.1f bdropsHz=%.1f ups=%llu "
-                          @"render=%.2fms write=%.2fms present=%.2fms pubavg=%.2fms "
-                          @"dirtyKB=%zu layers=%u buf=%d",
-                          hz, bdropHz, (unsigned long long)updWin,
-                          avgRenderMS, avgWriteMS, avgPresMS, avgPubMS,
-                          writeLen / 1024, subCount, bufIdx);
-                    g_sbWinPubMaxUS = 0;
+                        pthread_mutex_lock(&g_sbIoLock);
+                        const uint64_t lockUS = now_us() - tPubStart;
+                        @try {
+                            BOOL canUpload = (remote_call_has_local_state() &&
+                                              remote_call_current_success() &&
+                                              g_iosReady &&
+                                              g_iosLocalBuf[slot] != NULL);
+                            int bufIdx = 0;
+                            if (canUpload) {
+                                const int c1 = (g_iosLastPresentedBuf + 1) % SB_IOS_BUFFERS;
+                                const int c2 = (g_iosLastPresentedBuf + 2) % SB_IOS_BUFFERS;
+                                bufIdx = c1;
+                                if (sb_ios_surface_in_use(g_iosSbSurf[c1])) {
+                                    if (!sb_ios_surface_in_use(g_iosSbSurf[c2])) {
+                                        bufIdx = c2;
+                                    } else {
+                                        usleep(400);
+                                        if (!sb_ios_surface_in_use(g_iosSbSurf[c1])) {
+                                            bufIdx = c1;
+                                        } else if (!sb_ios_surface_in_use(g_iosSbSurf[c2])) {
+                                            bufIdx = c2;
+                                        } else if (s_inUseConsecDrops < 6) {
+                                            s_inUseConsecDrops++;
+                                            g_sbSummarySkips++;
+                                            __atomic_add_fetch(&g_iosRepublishReqSeq, 1, __ATOMIC_RELEASE);
+                                            canUpload = NO;
+                                        }
+                                    }
+                                }
+                            }
+                            if (canUpload) {
+                                s_inUseConsecDrops = 0;
+                                if (!g_iosSbBase[bufIdx] || !g_iosSbSurf[bufIdx]) canUpload = NO;
+                            }
+                            uint64_t uploadMask = canUpload ? (slotMask | g_iosPrevRemoteBandMask[bufIdx]) : 0;
+                            if (canUpload && uploadMask != 0) {
+                                const bool lockOk = sb_ios_lock_surface(g_iosSbSurf[bufIdx]);
+                                const uint64_t tWrite0 = now_us();
+                                bool wOk = lockOk && remote_call_current_success();
+                                size_t writeLen = 0;
+                                if (wOk) {
+                                    size_t rStart = 0, rEnd = 0;
+                                    uint64_t runRem = uploadMask;
+                                    while (sb_next_band_run(&runRem, g_iosBpr, g_iosH, g_iosLocalSize, &rStart, &rEnd)) {
+                                        size_t chunk = rEnd - rStart;
+                                        if (!remote_write(g_iosSbBase[bufIdx] + rStart,
+                                                          (const uint8_t *)g_iosLocalBuf[slot] + rStart,
+                                                          chunk) ||
+                                            !remote_call_current_success()) {
+                                            wOk = false;
+                                            break;
+                                        }
+                                        writeLen += chunk;
+                                    }
+                                }
+                                const uint64_t writeUS = now_us() - tWrite0;
+                                if (!wOk || !remote_call_current_success()) {
+                                    if (lockOk && remote_call_current_success()) {
+                                        sb_ios_unlock_surface(g_iosSbSurf[bufIdx]);
+                                    }
+                                    __atomic_add_fetch(&g_iosRepublishReqSeq, 1, __ATOMIC_RELEASE);
+                                    if (++g_sbConsecFail >= 3) {
+                                        NSLog(@"[PUSH-DEAD] IOSurface remote_write failed %d times — rebuilding",
+                                              g_sbConsecFail);
+                                        sb_reset_broken_session_locked(2000000ULL);
+                                    }
+                                } else {
+                                    g_sbConsecFail = 0;
+                                    g_iosPrevRemoteBandMask[bufIdx] = slotMask;
+
+                                    const uint64_t tPres0 = now_us();
+                                    sb_invoke_ios_present_cached(bufIdx);
+                                    const uint64_t presentUS = now_us() - tPres0;
+                                    if (remote_call_current_success()) {
+                                        g_iosLastPresentedBuf = bufIdx;
+                                        g_iosLastPresentedMask = slotMask;
+                                    } else {
+                                        __atomic_add_fetch(&g_iosRepublishReqSeq, 1, __ATOMIC_RELEASE);
+                                    }
+                                    const uint64_t pubUS = now_us() - tPubStart;
+
+                                    g_sbSummaryUpdates++;
+                                    g_sbLastPublishUS = now_us();
+                                    g_sbRearmBackoffUS = 5000000ULL;
+                                    g_sbLastSubpaths = slotSubCount;
+                                    g_sbLastCalls = 3;
+                                    g_sbWinMergeUS += slotRenderUS;
+                                    g_sbWinDispUS += dispUS;
+                                    g_sbWinLockUS += lockUS;
+                                    g_sbWinDecodeUS += writeUS;
+                                    g_sbWinPresentUS += presentUS;
+                                    g_sbWinPubUS += pubUS;
+                                    if (pubUS > g_sbWinPubMaxUS) g_sbWinPubMaxUS = pubUS;
+
+                                    static uint64_t s_iosWinStartUS = 0;
+                                    static uint64_t s_iosWinUpd = 0, s_iosWinDrops = 0;
+                                    static uint64_t s_iosWinRender = 0, s_iosWinWrite = 0, s_iosWinPres = 0, s_iosWinPub = 0;
+                                    const uint64_t nowS = now_us();
+                                    if (nowS - s_iosWinStartUS >= 1000000ULL) {
+                                        const uint64_t winUS = nowS - s_iosWinStartUS;
+                                        const uint64_t updWin = g_sbSummaryUpdates - s_iosWinUpd;
+                                        const double hz = (double)updWin * 1e6 / (double)winUS;
+                                        const double bdropHz = (double)(g_sbBusyDrops - s_iosWinDrops) * 1e6 / (double)winUS;
+                                        const double n = updWin ? (double)updWin : 1.0;
+                                        const double avgRenderMS = (double)(g_sbWinMergeUS - s_iosWinRender) / n / 1000.0;
+                                        const double avgWriteMS  = (double)(g_sbWinDecodeUS - s_iosWinWrite) / n / 1000.0;
+                                        const double avgPresMS   = (double)(g_sbWinPresentUS - s_iosWinPres) / n / 1000.0;
+                                        const double avgPubMS    = (double)(g_sbWinPubUS - s_iosWinPub) / n / 1000.0;
+                                        s_iosWinStartUS = nowS;
+                                        s_iosWinUpd = g_sbSummaryUpdates;
+                                        s_iosWinDrops = g_sbBusyDrops;
+                                        s_iosWinRender = g_sbWinMergeUS;
+                                        s_iosWinWrite = g_sbWinDecodeUS;
+                                        s_iosWinPres = g_sbWinPresentUS;
+                                        s_iosWinPub = g_sbWinPubUS;
+                                        NSLog(@"[SB-PUSH] IOSURFACE-TB hz=%.1f bdropsHz=%.1f ups=%llu "
+                                              @"render=%.2fms write=%.2fms present=%.2fms pubavg=%.2fms "
+                                              @"dirtyKB=%zu layers=%u buf=%d",
+                                              hz, bdropHz, (unsigned long long)updWin,
+                                              avgRenderMS, avgWriteMS, avgPresMS, avgPubMS,
+                                              writeLen / 1024, slotSubCount, bufIdx);
+                                        g_sbWinPubMaxUS = 0;
+                                    }
+                                }
+                            } else if (canUpload && uploadMask == 0 && (slotMask != 0 || g_iosLastPresentedMask != 0)) {
+                                // Target SB surface is already blank from earlier frames, while the
+                                // currently displayed surface still has geometry: swap without remote_write.
+                                const uint64_t tPres0 = now_us();
+                                sb_invoke_ios_present_only(bufIdx);
+                                const uint64_t presentUS = now_us() - tPres0;
+                                if (remote_call_current_success()) {
+                                    g_iosLastPresentedBuf = bufIdx;
+                                    g_iosLastPresentedMask = 0;
+                                    g_sbSummaryUpdates++;
+                                    g_sbLastPublishUS = now_us();
+                                    g_sbRearmBackoffUS = 5000000ULL;
+                                    g_sbWinPresentUS += presentUS;
+                                } else {
+                                    __atomic_add_fetch(&g_iosRepublishReqSeq, 1, __ATOMIC_RELEASE);
+                                }
+                            }
+                        } @finally {
+                            pthread_mutex_unlock(&g_sbIoLock);
+                            g_sbHoldUS += (slotAcquireUS > 0) ? (now_us() - slotAcquireUS) : 0;
+                        }
+                    } // @autoreleasepool
                 }
-            } @finally {
-                pthread_mutex_unlock(&g_sbIoLock);
-                g_sbHoldUS += now_us() - tAcquire;
-                __sync_lock_release(&s_remoteBusy);
-            }
-            } // @autoreleasepool
-        });
+            });
+        }
         return;
     }
 #endif
@@ -4583,28 +4814,49 @@ void SBClearESPNameLayers(void) {
     // Same nil hand-over as the publish's off edges, one crossing per layer.
     @try {
 #if SB_IOSURFACE_RENDER
-        if (g_iosReady && g_iosSbBase[0] && g_iosSbBase[1] && g_iosSbBase[2] && g_iosLocalBuf && g_iosLocalSize > 0) {
-            const size_t lMin = g_iosPrevLocalMinOff;
-            const size_t lMax = (g_iosPrevLocalMaxOff <= g_iosLocalSize) ? g_iosPrevLocalMaxOff : g_iosLocalSize;
-            if (lMax > lMin) {
-                memset((uint8_t *)g_iosLocalBuf + lMin, 0, lMax - lMin);
+        if (g_iosReady && g_iosSbBase[0] && g_iosSbBase[1] && g_iosSbBase[2] &&
+            g_iosLocalBuf[0] && g_iosLocalSize > 0) {
+            pthread_mutex_lock(&g_iosRenderMtx);
+            pthread_mutex_lock(&g_iosMailMtx);
+            for (int b = 0; b < SB_IOS_BUFFERS; b++) {
+                if (g_iosLocalBuf[b]) {
+                    uint64_t pm = g_iosLocalBandMask[b];
+                    size_t rs = 0, re = 0;
+                    while (sb_next_band_run(&pm, g_iosBpr, g_iosH, g_iosLocalSize, &rs, &re)) {
+                        memset((uint8_t *)g_iosLocalBuf[b] + rs, 0, re - rs);
+                    }
+                    g_iosLocalBandMask[b] = 0;
+                }
             }
-            const int bufIdx = g_iosBackIdx % SB_IOS_BUFFERS;
-            g_iosBackIdx = (bufIdx + 1) % SB_IOS_BUFFERS;
-            const size_t rMin = g_iosPrevRemoteMinOff[bufIdx];
-            const size_t rMax = (g_iosPrevRemoteMaxOff[bufIdx] <= g_iosLocalSize)
-                              ? g_iosPrevRemoteMaxOff[bufIdx] : g_iosLocalSize;
-            if (rMax > rMin) {
-                remote_write(g_iosSbBase[bufIdx] + rMin,
-                             (const uint8_t *)g_iosLocalBuf + rMin,
-                             rMax - rMin);
-                sb_invoke_ios_present_cached(bufIdx);
+            g_iosMailPendingSlot = -1;
+            g_iosStagedValid = 0;
+            g_iosStagedMask = 0;
+            g_iosStagedHasContent = 0;
+            __atomic_add_fetch(&g_iosRepublishReqSeq, 1, __ATOMIC_RELEASE);
+            pthread_mutex_unlock(&g_iosMailMtx);
+            pthread_mutex_unlock(&g_iosRenderMtx);
+
+            const int bufIdx = (g_iosLastPresentedBuf + 1) % SB_IOS_BUFFERS;
+            uint64_t clearMask = g_iosPrevRemoteBandMask[bufIdx];
+            if (clearMask != 0) {
+                if (sb_ios_lock_surface(g_iosSbSurf[bufIdx])) {
+                    size_t rs = 0, re = 0;
+                    uint64_t rem = clearMask;
+                    while (sb_next_band_run(&rem, g_iosBpr, g_iosH, g_iosLocalSize, &rs, &re)) {
+                        remote_write(g_iosSbBase[bufIdx] + rs,
+                                     (const uint8_t *)g_iosLocalBuf[0] + rs,
+                                     re - rs);
+                    }
+                    sb_invoke_ios_present_cached(bufIdx);
+                    g_iosPrevRemoteBandMask[bufIdx] = 0;
+                    g_iosLastPresentedBuf = bufIdx;
+                    g_iosLastPresentedMask = 0;
+                }
+            } else if (g_iosLastPresentedMask != 0) {
+                sb_invoke_ios_present_only(bufIdx);
+                g_iosLastPresentedBuf = bufIdx;
+                g_iosLastPresentedMask = 0;
             }
-            g_iosPrevLocalMinOff = 0;
-            g_iosPrevLocalMaxOff = 0;
-            g_iosPrevRemoteMinOff[bufIdx] = 0;
-            g_iosPrevRemoteMaxOff[bufIdx] = 0;
-            g_iosWasEmpty = 1;
             return;
         }
 #endif
@@ -4656,24 +4908,39 @@ void SBoardStopOverlay(void) {
         if (remote_call_has_local_state()) {
             if (remote_call_current_success()) {
 #if SB_IOSURFACE_RENDER
-                if (g_iosReady && g_iosLocalBuf && g_iosLocalSize > 0) {
-                    memset(g_iosLocalBuf, 0, g_iosLocalSize);
+                if (g_iosReady && g_iosLocalBuf[0] && g_iosLocalSize > 0) {
+                    pthread_mutex_lock(&g_iosRenderMtx);
+                    pthread_mutex_lock(&g_iosMailMtx);
                     for (int b = 0; b < SB_IOS_BUFFERS; b++) {
-                        const size_t rMin = g_iosPrevRemoteMinOff[b];
-                        const size_t rMax = (g_iosPrevRemoteMaxOff[b] <= g_iosLocalSize)
-                                          ? g_iosPrevRemoteMaxOff[b] : g_iosLocalSize;
-                        if (g_iosSbBase[b] && rMax > rMin) {
-                            remote_write(g_iosSbBase[b] + rMin,
-                                         (const uint8_t *)g_iosLocalBuf + rMin,
-                                         rMax - rMin);
+                        if (g_iosLocalBuf[b]) {
+                            memset(g_iosLocalBuf[b], 0, g_iosLocalSize);
                         }
-                        g_iosPrevRemoteMinOff[b] = 0;
-                        g_iosPrevRemoteMaxOff[b] = 0;
+                        g_iosLocalBandMask[b] = 0;
                     }
-                    g_iosPrevLocalMinOff = 0;
-                    g_iosPrevLocalMaxOff = 0;
-                    g_iosWasEmpty = 1;
-                    g_iosCommittedValid = 0;
+                    g_iosMailPendingSlot = -1;
+                    g_iosStagedValid = 0;
+                    g_iosStagedMask = 0;
+                    g_iosStagedHasContent = 0;
+                    __atomic_add_fetch(&g_iosRepublishReqSeq, 1, __ATOMIC_RELEASE);
+                    pthread_mutex_unlock(&g_iosMailMtx);
+                    pthread_mutex_unlock(&g_iosRenderMtx);
+
+                    for (int b = 0; b < SB_IOS_BUFFERS; b++) {
+                        uint64_t rem = g_iosPrevRemoteBandMask[b];
+                        if (g_iosSbBase[b] && rem != 0) {
+                            if (sb_ios_lock_surface(g_iosSbSurf[b])) {
+                                size_t rs = 0, re = 0;
+                                while (sb_next_band_run(&rem, g_iosBpr, g_iosH, g_iosLocalSize, &rs, &re)) {
+                                    remote_write(g_iosSbBase[b] + rs,
+                                                 (const uint8_t *)g_iosLocalBuf[0] + rs,
+                                                 re - rs);
+                                }
+                                sb_ios_unlock_surface(g_iosSbSurf[b]);
+                            }
+                        }
+                        g_iosPrevRemoteBandMask[b] = 0;
+                    }
+                    g_iosLastPresentedMask = 0;
                 }
 #endif
                 if (r_is_objc_ptr(win)) r_msg2_main(win, "setHidden:", 1, 0,0,0);

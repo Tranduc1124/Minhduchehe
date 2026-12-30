@@ -783,6 +783,7 @@ static uint64_t g_degradedUntilMs = 0;
 static uint32_t g_dsRecoverCount = 0;
 // Bumped once per outermost transaction, i.e. once per ESP frame.
 static uint64_t g_txnFrameStamp = 1;
+static uint64_t g_txnNowMs = 0;
 // A read refused because every slot in the table was already read this frame. This
 // is the direct measurement of "the working set exceeds the table", and it is what
 // would justify a bigger table rather than a bigger read budget.
@@ -1271,8 +1272,9 @@ void ds_begin_read_transaction(void) {
     g_readTxnDepth++;
     if (g_readTxnDepth == 1) {
         g_txnFrameStamp++;
+        const uint64_t nowMs = ds_now_ms();
+        g_txnNowMs = nowMs;
         static uint64_t s_lastLivenessCheckMs = 0;
-        uint64_t nowMs = ds_now_ms();
         if (K(g_ff_task) && (nowMs - s_lastLivenessCheckMs >= 200ULL)) {
             s_lastLivenessCheckMs = nowMs;
             if (!ds_verify_target_alive_in_kernel()) {
@@ -1327,40 +1329,27 @@ void ds_end_read_transaction(void) {
         // and calls ds_release_page_slot_locked; it costs no syscalls, being a binary
         // search per slot over the snapshot.
         if (passComplete) ds_vmo_publish_and_judge(sweepNowMs);
-        for (int i = 0; i < DS_PAGE_CACHE_SLOTS; i++) {
-            if (g_pageCache[i].useCount > 0) g_pageCache[i].useCount >>= 1;
-        }
 
-        // Expire mappings the game has stopped reading. The reference
-        // implementation carries a per-slot clock (shmemClock[256]) plus an
-        // eviction counter (shmemEvictions); this is the same shape. Without it
-        // a recycled VA is served from the same mapping forever, which is the
-        // "boxes are pinned to one direction" symptom.
-        //
-        // The clock is per-slot-last-use, not per-slot-insert. It used to be
-        // bornMs, which meant a mapping the game touched every single frame was
-        // still dropped the moment it reached two seconds old, and the next read
-        // of it went back through vm_map_remote_page. With a working set of any
-        // size that is the whole working set being remapped, and it happens on
-        // a two second timer, which reads as a hitch that arrives on its own
-        // schedule rather than as a cost. The VA the TTL actually needs to catch
-        // is one nothing has read for a while, and lastUseMs is that test.
-        //
-        // Only DS_MAX_EVICT_PER_TXN are dropped per transaction. The total per
-        // second is still ample — the render loop runs at ~60 Hz, so 4 per
-        // transaction is ~240 per second against a 256 slot cache — but the
-        // mach_port_deallocate calls stay spread out in time, which is the part
-        // that used to panic.
-        uint64_t nowMs = ds_now_ms();
-        int evicted = 0;
-        for (int i = 0; i < DS_PAGE_CACHE_SLOTS && evicted < DS_MAX_EVICT_PER_TXN; i++) {
-            if (!g_pageCache[i].localAddr) continue;
-            if (g_pageCache[i].pinCount > 0) continue;
-            if (nowMs - g_pageCache[i].lastUseMs < DS_PAGE_TTL_MS) continue;
-            ds_release_page_slot_locked(i);
-            evicted++;
+        // Throttle 2048-slot aging and TTL expiry sweeps to every 200ms rather than
+        // scanning every slot under g_pageCacheLock on every 60-120Hz frame.
+        uint64_t nowMs = sweepNowMs;
+        g_txnNowMs = nowMs;
+        static uint64_t s_lastAgeSweepMs = 0;
+        if (nowMs - s_lastAgeSweepMs >= 200ULL) {
+            s_lastAgeSweepMs = nowMs;
+            for (int i = 0; i < DS_PAGE_CACHE_SLOTS; i++) {
+                if (g_pageCache[i].useCount > 0) g_pageCache[i].useCount >>= 1;
+            }
+            int evicted = 0;
+            for (int i = 0; i < DS_PAGE_CACHE_SLOTS && evicted < DS_MAX_EVICT_PER_TXN; i++) {
+                if (!g_pageCache[i].localAddr) continue;
+                if (g_pageCache[i].pinCount > 0) continue;
+                if (nowMs - g_pageCache[i].lastUseMs < DS_PAGE_TTL_MS) continue;
+                ds_release_page_slot_locked(i);
+                evicted++;
+            }
+            g_dsEvictCount += (uint64_t)evicted;
         }
-        g_dsEvictCount += (uint64_t)evicted;
 
         // 1 Hz. remaps and evictions are the two halves of the TTL trade: a TTL
         // that is too long leaves stale pages in place, one that is too short
@@ -1435,7 +1424,7 @@ static inline uint64_t ds_page_hit(int i, uint64_t wantVA) {
     if (g_pageCache[i].pageVA != wantVA || g_pageCache[i].localAddr == 0) return 0;
     if (g_pageCache[i].useCount < 0xFFFFFFFFu) g_pageCache[i].useCount++;
     g_pageCache[i].lastUse = g_pageUseCounter++;
-    g_pageCache[i].lastUseMs = ds_now_ms();
+    g_pageCache[i].lastUseMs = (g_readTxnDepth > 0 && g_txnNowMs != 0) ? g_txnNowMs : ds_now_ms();
     g_pageCache[i].touchedFrame = (uint32_t)g_txnFrameStamp;
     g_dsHitCount++;
     return g_pageCache[i].localAddr;

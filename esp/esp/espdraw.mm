@@ -6,9 +6,24 @@
 #import <QuartzCore/QuartzCore.h>
 #import <UIKit/UIKit.h>
 #include <cmath>
+#include <cstdint>
+#include <climits>
 
 // Khai báo biến chứa mảng ảnh Súng từ WeaponTextures.mm
 extern NSMutableDictionary *gWeaponTextures;
+
+static constexpr int kEspAnkleStabSlots = 1024;
+struct ESPAnkleStabEntry {
+    uint64_t pawn = 0;
+    uint32_t touch = 0;
+    bool valid = false;
+    CFTimeInterval lastT = 0.0;
+    float bodyH = 0.0f;
+    float dx = 0.0f;
+    float dz = 0.0f;
+};
+static ESPAnkleStabEntry g_ankleStab[kEspAnkleStabSlots];
+static uint32_t g_ankleStabClock = 1;
 
 // NOTE: templates (ReadAddr<T>) and C++ types (Vector3) CANNOT be inside
 // extern "C" — so the imports stay above; only the ESP entry points that
@@ -17,6 +32,12 @@ extern NSMutableDictionary *gWeaponTextures;
 #ifdef __cplusplus
 extern "C" {
 #endif
+
+void ESPAnkleStabilizerReset(void);
+void ESPAnkleStabilizerReset(void) {
+    memset(g_ankleStab, 0, sizeof(g_ankleStab));
+    g_ankleStabClock = 1;
+}
 
 static inline float Clamp01f(float v) {
     if (v < 0.0f) return 0.0f;
@@ -367,6 +388,70 @@ static void ESPRenderPawnCore(
         feet = rightAnkle;
     }
     feet.y -= 0.08f;
+
+    // Collision-free world-space stabilization on vertical body span (Head.y - feet.y)
+    // and horizontal ankle midpoint relative to Head, eliminating footstep-bob pumping
+    // while snapping immediately on crouch/jump/knock stance transitions.
+    {
+        g_ankleStabClock++;
+        const CFTimeInterval nowA = CACurrentMediaTime();
+
+        uint64_t h = (PawnObject ^ (PawnObject >> 17) ^ (PawnObject >> 33)) * 0x9E3779B97F4A7C15ULL;
+        int base = (int)((h >> 32) & (kEspAnkleStabSlots - 1));
+        int slotIdx = -1;
+        int oldestIdx = base;
+        uint32_t oldestTouch = UINT32_MAX;
+        for (int p = 0; p < 8; p++) {
+            int idx = (base + p) & (kEspAnkleStabSlots - 1);
+            if (g_ankleStab[idx].pawn == PawnObject) { slotIdx = idx; break; }
+            if (g_ankleStab[idx].pawn == 0 || (nowA - g_ankleStab[idx].lastT) > 2.0) {
+                slotIdx = idx;
+                g_ankleStab[idx] = ESPAnkleStabEntry{};
+                g_ankleStab[idx].pawn = PawnObject;
+                break;
+            }
+            if (g_ankleStab[idx].touch < oldestTouch) {
+                oldestTouch = g_ankleStab[idx].touch;
+                oldestIdx = idx;
+            }
+        }
+        if (slotIdx < 0) {
+            slotIdx = oldestIdx;
+            g_ankleStab[slotIdx] = ESPAnkleStabEntry{};
+            g_ankleStab[slotIdx].pawn = PawnObject;
+        }
+
+        ESPAnkleStabEntry &ae = g_ankleStab[slotIdx];
+        const float rawH = fmaxf(0.35f, fminf(2.40f, HeadPos.y - feet.y));
+        const float rawDx = feet.x - HeadPos.x;
+        const float rawDz = feet.z - HeadPos.z;
+        const float dtA = (ae.lastT > 0.0) ? (float)(nowA - ae.lastT) : 0.0f;
+
+        if (!ae.valid || dtA <= 0.0f || dtA > 0.12f || fabsf(rawH - ae.bodyH) > 0.28f ||
+            fabsf(rawDx - ae.dx) > 0.55f || fabsf(rawDz - ae.dz) > 0.55f) {
+            ae.bodyH = rawH;
+            ae.dx = rawDx;
+            ae.dz = rawDz;
+            ae.valid = true;
+        } else {
+            const float dhRate = fabsf(rawH - ae.bodyH) / fmaxf(dtA, 0.001f);
+            const float cutoffH = 11.0f + 5.0f * fminf(dhRate, 8.0f);
+            const float tauH = 1.0f / (2.0f * 3.14159265f * cutoffH);
+            const float aH = 1.0f / (1.0f + tauH / dtA);
+            ae.bodyH += aH * (rawH - ae.bodyH);
+
+            const float cutoffXZ = 18.0f;
+            const float tauXZ = 1.0f / (2.0f * 3.14159265f * cutoffXZ);
+            const float aXZ = 1.0f / (1.0f + tauXZ / dtA);
+            ae.dx += aXZ * (rawDx - ae.dx);
+            ae.dz += aXZ * (rawDz - ae.dz);
+        }
+        ae.lastT = nowA;
+        ae.touch = g_ankleStabClock;
+        feet.y = HeadPos.y - ae.bodyH;
+        feet.x = HeadPos.x + ae.dx;
+        feet.z = HeadPos.z + ae.dz;
+    }
 
     Vector3 HeadTop = HeadPos;
     HeadTop.y += 0.14f;

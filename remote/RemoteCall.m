@@ -173,6 +173,7 @@ typedef struct RemoteCallState {
     uint64_t trojanMem;
     struct VMShmem shmemCache[SHMEM_CACHE_SIZE];
     uint64_t shmemUseCounter[SHMEM_CACHE_SIZE];
+    uint16_t shmemIndex[SHMEM_CACHE_SIZE][4]; // slot+1 (0=empty), 4-way set-associative index
     uint64_t shmemClock;
     uint64_t shmemEvictions;
     int firstExceptionTimeoutMS;
@@ -249,6 +250,7 @@ static void remote_call_pop_state(RemoteCallState *previous)
 #define g_RC_trojanMem             (remote_call_current_state()->trojanMem)
 #define g_RC_shmemCache            (remote_call_current_state()->shmemCache)
 #define g_RC_shmemUseCounter       (remote_call_current_state()->shmemUseCounter)
+#define g_RC_shmemIndex            (remote_call_current_state()->shmemIndex)
 #define g_RC_shmemClock            (remote_call_current_state()->shmemClock)
 #define g_RC_shmemEvictions        (remote_call_current_state()->shmemEvictions)
 #define g_RC_firstExceptionTimeoutMS (remote_call_current_state()->firstExceptionTimeoutMS)
@@ -588,9 +590,48 @@ static bool rc_vphone_bridge_write(uint64_t dst, const void *src, uint64_t size)
     return ok;
 }
 
+static inline int rc_shmem_bucket(uint64_t pageAddr)
+{
+    return (int)((pageAddr >> PAGE_SHIFT) & (uint64_t)(SHMEM_CACHE_SIZE - 1));
+}
+
+static inline void rc_shmem_index_insert(uint64_t pageAddr, int slot)
+{
+    const int b = rc_shmem_bucket(pageAddr);
+    const uint16_t tag = (uint16_t)(slot + 1);
+    for (int w = 0; w < 4; w++) {
+        if (g_RC_shmemIndex[b][w] == tag) return;
+    }
+    for (int w = 0; w < 4; w++) {
+        if (g_RC_shmemIndex[b][w] == 0) {
+            g_RC_shmemIndex[b][w] = tag;
+            return;
+        }
+    }
+    for (int w = 0; w < 3; w++) {
+        g_RC_shmemIndex[b][w] = g_RC_shmemIndex[b][w + 1];
+    }
+    g_RC_shmemIndex[b][3] = tag;
+}
+
+static inline void rc_shmem_index_remove(uint64_t pageAddr, int slot)
+{
+    if (!pageAddr) return;
+    const int b = rc_shmem_bucket(pageAddr);
+    const uint16_t tag = (uint16_t)(slot + 1);
+    for (int w = 0; w < 4; w++) {
+        if (g_RC_shmemIndex[b][w] == tag) {
+            g_RC_shmemIndex[b][w] = 0;
+        }
+    }
+}
+
 static void release_shmem_slot(int i)
 {
     if (i < 0 || i >= SHMEM_CACHE_SIZE) return;
+    if (g_RC_shmemCache[i].used && g_RC_shmemCache[i].remoteAddress) {
+        rc_shmem_index_remove(g_RC_shmemCache[i].remoteAddress, i);
+    }
     if (g_RC_shmemCache[i].localAddress) {
         mach_vm_deallocate(mach_task_self_,
                            (mach_vm_address_t)g_RC_shmemCache[i].localAddress,
@@ -608,6 +649,7 @@ static void clear_remote_shmem_cache(void)
     for (int i = 0; i < SHMEM_CACHE_SIZE; i++) {
         if (g_RC_shmemCache[i].used) release_shmem_slot(i);
     }
+    memset(g_RC_shmemIndex, 0, sizeof(g_RC_shmemIndex));
     g_RC_shmemClock = 0;
     g_RC_shmemEvictions = 0;
 }
@@ -2097,9 +2139,20 @@ bool remote_call_has_local_state(void) {
 
 struct VMShmem *get_shmem_from_cache(uint64_t pageAddr)
 {
+    const int b = rc_shmem_bucket(pageAddr);
+    for (int w = 0; w < 4; w++) {
+        const uint16_t tag = g_RC_shmemIndex[b][w];
+        if (tag == 0 || tag > SHMEM_CACHE_SIZE) continue;
+        const int idx = (int)(tag - 1);
+        if (g_RC_shmemCache[idx].used && g_RC_shmemCache[idx].remoteAddress == pageAddr) {
+            g_RC_shmemUseCounter[idx] = ++g_RC_shmemClock;
+            return &g_RC_shmemCache[idx];
+        }
+    }
     for (int i = 0; i < SHMEM_CACHE_SIZE; i++) {
         if (g_RC_shmemCache[i].used && g_RC_shmemCache[i].remoteAddress == pageAddr) {
             g_RC_shmemUseCounter[i] = ++g_RC_shmemClock;
+            rc_shmem_index_insert(pageAddr, i);
             return &g_RC_shmemCache[i];
         }
     }
@@ -2134,6 +2187,7 @@ struct VMShmem *put_shmem_in_cache(struct VMShmem *shmem)
     g_RC_shmemCache[slot] = *shmem;
     g_RC_shmemCache[slot].used = true;
     g_RC_shmemUseCounter[slot] = ++g_RC_shmemClock;
+    rc_shmem_index_insert(g_RC_shmemCache[slot].remoteAddress, slot);
     return &g_RC_shmemCache[slot];
 }
 

@@ -27,6 +27,7 @@
 #include <string>
 #include <vector>
 #include <cmath>
+#include <climits>
 #include <float.h>
 #import <mach/mach.h>
 #include <mutex>
@@ -85,8 +86,13 @@ void ClearProBoxScreenForPawn(uint64_t pawn);
 // app can offer it, and dispatch_source_set_timer can be called again on a
 // running source, so changing it does not mean rebuilding the view.
 #define ESP_TICK_MIN_HZ 30.0f
-#define ESP_TICK_MAX_HZ 60.0f
-#define ESP_TICK_DEFAULT_HZ 60.0f
+#define ESP_TICK_MAX_HZ 120.0f
+static inline float ESPDefaultTickHz(void) {
+    if (@available(iOS 10.3, *)) {
+        if ([UIScreen mainScreen].maximumFramesPerSecond >= 90) return 120.0f;
+    }
+    return 60.0f;
+}
 
 // frameTimer is private to the class extension further down, and this code
 // sits above it. Redeclaring the one property here is what lets the file-scope
@@ -96,7 +102,7 @@ void ClearProBoxScreenForPawn(uint64_t pawn);
 @end
 
 static float ESPTickHzFromPrefs(void) {
-    float hz = ESPPrefsFloat(MD_OBF_STR("EspTickHz"), ESP_TICK_DEFAULT_HZ);
+    float hz = ESPPrefsFloat(MD_OBF_STR("EspTickHz"), ESPDefaultTickHz());
     if (hz < ESP_TICK_MIN_HZ) hz = ESP_TICK_MIN_HZ;
     if (hz > ESP_TICK_MAX_HZ) hz = ESP_TICK_MAX_HZ;
     return hz;
@@ -3009,6 +3015,168 @@ static inline Vector3 EspSmoothDisplayPos(uint64_t pawn, Vector3 raw, bool isHea
     return out;
 }
 // ==============================================================
+// Per-pawn One-Euro world-space display stabilizer (collision-free, zero camera lag).
+// Smooths discrete bone/network sample micro-jitter while tracking fast sprints/teleports
+// immediately in world meters before projection against the fresh view matrix.
+// ==============================================================
+static constexpr int kEspStabSlots = 2048;
+
+struct EspOneEuroState {
+    uint64_t pawn = 0;
+    uint32_t gen = 0;
+    int lastFrame = 0;
+    bool hasHead = false;
+    bool hasHip = false;
+    bool wasVehicle = false;
+    CFTimeInterval lastT = 0.0;
+    Vector3 headFilt{};
+    Vector3 headPrevRaw{};
+    Vector3 headDerivFilt{};
+    Vector3 hipFilt{};
+    Vector3 hipPrevRaw{};
+};
+
+static EspOneEuroState g_espStabTable[kEspStabSlots];
+static uint32_t g_espStabGen = 1;
+
+extern "C" void ESPAnkleStabilizerReset(void);
+
+static void EspStabilizerReset(void) {
+    memset(g_espStabTable, 0, sizeof(g_espStabTable));
+    g_espStabGen++;
+    if (g_espStabGen == 0) g_espStabGen = 1;
+    ESPAnkleStabilizerReset();
+}
+
+static EspOneEuroState *EspStabilizerSlot(uint64_t pawn) {
+    if (!pawn) return nullptr;
+    uint64_t h = (pawn ^ (pawn >> 17) ^ (pawn >> 33)) * 0x9E3779B97F4A7C15ULL;
+    int base = (int)((h >> 32) & (kEspStabSlots - 1));
+    int oldestIdx = base;
+    int oldestFrame = INT_MAX;
+    for (int p = 0; p < 8; p++) {
+        int idx = (base + p) & (kEspStabSlots - 1);
+        EspOneEuroState &e = g_espStabTable[idx];
+        if (e.pawn == pawn && e.gen == g_espStabGen) {
+            return &e;
+        }
+        if (e.pawn == 0 || e.gen != g_espStabGen || (g_cacheFrameCounter - e.lastFrame) > 120) {
+            e = EspOneEuroState{};
+            e.pawn = pawn;
+            e.gen = g_espStabGen;
+            return &e;
+        }
+        if (e.lastFrame < oldestFrame) {
+            oldestFrame = e.lastFrame;
+            oldestIdx = idx;
+        }
+    }
+    EspOneEuroState &vict = g_espStabTable[oldestIdx];
+    vict = EspOneEuroState{};
+    vict.pawn = pawn;
+    vict.gen = g_espStabGen;
+    return &vict;
+}
+
+static inline float EspOneEuroAlpha(float dt, float cutoffHz) {
+    if (dt <= 0.0f) return 1.0f;
+    const float tau = 1.0f / (2.0f * 3.14159265f * cutoffHz);
+    return 1.0f / (1.0f + tau / dt);
+}
+
+static inline void EspStabilizeDisplayPair(uint64_t pawn, const Vector3 &rawHead, const Vector3 &rawHip,
+                                           bool isVehicle, Vector3 *outHead, Vector3 *outHip) {
+    *outHead = rawHead;
+    *outHip = rawHip;
+    if (!looksLikeWorldPos(rawHead) || !isVaildPtr(pawn)) return;
+
+    EspOneEuroState *st = EspStabilizerSlot(pawn);
+    if (!st) return;
+
+    const CFTimeInterval now = CACurrentMediaTime();
+    float dt = (st->lastT > 0.0) ? (float)(now - st->lastT) : 0.0f;
+    const bool bigJump = st->hasHead && Vector3::Distance(rawHead, st->headFilt) > 0.85f;
+    if (!st->hasHead || dt <= 0.0f || dt > 0.12f || bigJump || st->wasVehicle != isVehicle) {
+        st->headFilt = rawHead;
+        st->headPrevRaw = rawHead;
+        st->headDerivFilt = Vector3{0, 0, 0};
+        st->hasHead = true;
+        st->wasVehicle = isVehicle;
+        st->lastT = now;
+        st->lastFrame = g_cacheFrameCounter;
+        if (looksLikeWorldPos(rawHip)) {
+            st->hipFilt = rawHip;
+            st->hipPrevRaw = rawHip;
+            st->hasHip = true;
+        } else {
+            st->hasHip = false;
+        }
+        return;
+    }
+
+    if (dt < 0.0005f) dt = 0.0005f;
+    const Vector3 dRaw = {
+        (rawHead.x - st->headPrevRaw.x) / dt,
+        (rawHead.y - st->headPrevRaw.y) / dt,
+        (rawHead.z - st->headPrevRaw.z) / dt
+    };
+    const float aD = EspOneEuroAlpha(dt, 10.0f);
+    st->headDerivFilt.x += aD * (dRaw.x - st->headDerivFilt.x);
+    st->headDerivFilt.y += aD * (dRaw.y - st->headDerivFilt.y);
+    st->headDerivFilt.z += aD * (dRaw.z - st->headDerivFilt.z);
+
+    const float speed = sqrtf(st->headDerivFilt.x * st->headDerivFilt.x +
+                              st->headDerivFilt.y * st->headDerivFilt.y +
+                              st->headDerivFilt.z * st->headDerivFilt.z);
+    // High baseline cutoff keeps close strafes zero-lag while damping sub-pixel bone/read noise.
+    const float minCutoff = isVehicle ? 24.0f : 18.0f;
+    const float beta = isVehicle ? 5.0f : 4.2f;
+    const float cutoff = minCutoff + beta * fminf(speed, 16.0f);
+    const float aX = EspOneEuroAlpha(dt, cutoff);
+
+    st->headFilt.x += aX * (rawHead.x - st->headFilt.x);
+    st->headFilt.y += aX * (rawHead.y - st->headFilt.y);
+    st->headFilt.z += aX * (rawHead.z - st->headFilt.z);
+    st->headPrevRaw = rawHead;
+
+    // Tiny velocity phase lead cancels 1€ group delay on steady sprints without overshoot.
+    Vector3 finalHead = st->headFilt;
+    if (speed > 1.2f) {
+        const float leadT = fminf(dt * 0.45f, 0.0055f);
+        float lx = st->headDerivFilt.x * leadT;
+        float ly = st->headDerivFilt.y * leadT;
+        float lz = st->headDerivFilt.z * leadT;
+        const float leadMag = sqrtf(lx * lx + ly * ly + lz * lz);
+        if (leadMag > 0.045f) {
+            const float inv = 0.045f / leadMag;
+            lx *= inv; ly *= inv; lz *= inv;
+        }
+        finalHead.x += lx;
+        finalHead.y += ly;
+        finalHead.z += lz;
+    }
+    *outHead = finalHead;
+
+    if (looksLikeWorldPos(rawHip)) {
+        const bool hipJump = !st->hasHip || Vector3::Distance(rawHip, st->hipFilt) > 0.85f;
+        if (hipJump) {
+            st->hipFilt = rawHip;
+            st->hasHip = true;
+        } else {
+            st->hipFilt.x += aX * (rawHip.x - st->hipFilt.x);
+            st->hipFilt.y += aX * (rawHip.y - st->hipFilt.y);
+            st->hipFilt.z += aX * (rawHip.z - st->hipFilt.z);
+        }
+        st->hipPrevRaw = rawHip;
+        *outHip = st->hipFilt;
+    } else {
+        st->hasHip = false;
+    }
+
+    st->lastT = now;
+    st->lastFrame = g_cacheFrameCounter;
+}
+// ==============================================================
 
 static void TipaEspTrace(int tag, NSString *fmt, ...) { (void)tag; (void)fmt; }
 
@@ -3697,7 +3865,7 @@ void ESPSyncFromPrefs(void) {
     }
     isAimIgnoreKnock = ESPPrefsBool(MD_OBF_STR("AimIgnoreKnock"), NO);
     isAimBehindWall = ESPPrefsBool(MD_OBF_STR("AimBehindWall"), NO);
-    ESPPrefsSetBool(MD_OBF_STR("AimBehindIceWall"), NO);
+    if (ESPPrefsBool(MD_OBF_STR("AimBehindIceWall"), NO)) ESPPrefsSetBool(MD_OBF_STR("AimBehindIceWall"), NO);
     isAimRage = ESPPrefsBool(MD_OBF_STR("AimRage"), NO);
     if (ESPPrefsBool(MD_OBF_STR("Aimbot"), NO))      ESPPrefsSetBool(MD_OBF_STR("Aimbot"), NO);
     if (ESPPrefsBool(MD_OBF_STR("AimAssist"), NO))   ESPPrefsSetBool(MD_OBF_STR("AimAssist"), NO);
@@ -3721,8 +3889,8 @@ void ESPSyncFromPrefs(void) {
     isFastReload = ESPPrefsBool(@"FastReload", NO);
     fastReloadSpeed = ESPPrefsFloat(@"FastReloadSpeed", 1.0f);
     // Legacy: force-off removed InstantHeal / Fast Weapon Switch prefs.
-    ESPPrefsSetBool(@"InstantHeal", NO);
-    ESPPrefsSetBool(@"FastWeaponSwitch", NO);
+    if (ESPPrefsBool(@"InstantHeal", NO)) ESPPrefsSetBool(@"InstantHeal", NO);
+    if (ESPPrefsBool(@"FastWeaponSwitch", NO)) ESPPrefsSetBool(@"FastWeaponSwitch", NO);
     // CamPC is gone, not just unexposed. It wrote a float at (pawn + 0x628) + 0x70,
     // where 0x628 is read as a pointer by other code in this file and the offset
     // had no provenance of its own — the same shape of guess that wrote
@@ -4312,6 +4480,7 @@ static void ESPDiagHeartbeat(void) {
 }
 
 - (void)addText:(NSString *)text frame:(CGRect)frame color:(UIColor *)color fontSize:(CGFloat)fontSize leftAligned:(BOOL)leftAligned {
+    if (!self.window || self.window.alpha < 0.01f) return;
     if (text.length == 0) return;
     CATextLayer *layer = [self dequeueTextLayer];
     
@@ -4332,6 +4501,7 @@ static void ESPDiagHeartbeat(void) {
 }
 
 - (void)addImage:(UIImage *)image frame:(CGRect)frame {
+    if (!self.window || self.window.alpha < 0.01f) return;
     if (!image) return;
     CALayer *layer = [self dequeueImageLayer];
     CGImageRef cgImg = image.CGImage;
@@ -4549,6 +4719,7 @@ static inline uint64_t ESPPhaseNowUS(void) {
                         std::lock_guard<std::recursive_mutex> ptLk(g_posTrackMtx);
                         for (int pi = 0; pi < kPawnSlotCount; pi++) g_posTrack[pi] = PosTrack{};
                     }
+                    EspStabilizerReset();
                     SBClearESPNameLayers();
                 }
                 if (s_reattachCooldown > 0) {
@@ -5105,6 +5276,7 @@ static void EspEmitStatusLine(void) {
             s_lastMatchDiag = 0;
             s_lastMatchGame = 0;
             s_lastLiveMatch = 0;
+            EspStabilizerReset();
             // The plate and the names live on CAShapeLayers in SpringBoard that
             // keep whatever path they were last handed, and the publish that
             // clears them stops running the moment the ESP goes silent — which is
@@ -6217,11 +6389,16 @@ static void EspEmitStatusLine(void) {
         // be ~14KB of the same stack. Counted instead, because a silent drop is
         // invisible boxes and a counted one is a number on the [ESP] status line.
         if (snapN < 128) {
+            Vector3 drawHead = headBonePos;
+            Vector3 drawHip  = espHipPos;
+            if (wantDraw) {
+                EspStabilizeDisplayPair(PawnObject, headBonePos, espHipPos, treatAsVehicle, &drawHead, &drawHip);
+            }
             EspPawnSnap &s = snaps[snapN++];
             s.pawn = PawnObject;
             s.uid = ReadAddr<uint64_t>(PawnObject + kUserID);
-            s.head = headBonePos;
-            s.hip = espHipPos;
+            s.head = drawHead;
+            s.hip = drawHip;
             s.aimPos = aimPos;
             s.dis = dis;
             s.curHP = CurHP;
@@ -6674,7 +6851,10 @@ static void EspEmitStatusLine(void) {
                 hipP = s.head;
                 hipP.y -= s.treatAsVehicle ? 1.05f : 0.85f;
             }
-            RenderESPForPawnEx(buffers, ESPViewAddTextCallback, ESPViewAddImageCallback,
+            const BOOL hostVisible = (self.window != nil && self.window.alpha >= 0.01f);
+            RenderESPForPawnEx(buffers,
+                               hostVisible ? ESPViewAddTextCallback : NULL,
+                               hostVisible ? ESPViewAddImageCallback : NULL,
                                (__bridge void *)self, s.pawn, s.curHP, s.maxHP, s.dis, matrixData,
                                (float)viewWidth, (float)viewHeight, (float)matrixVpWidth, (float)matrixVpHeight,
                                s.head.x, s.head.y, s.head.z,

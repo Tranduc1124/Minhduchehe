@@ -195,6 +195,7 @@
     [_valuePill addSubview:_valueLabel];
 
     _stepper = [[UIStepper alloc] initWithFrame:CGRectZero];
+    _stepper.stepValue = 15.0;
     _stepper.translatesAutoresizingMaskIntoConstraints = NO;
     [_stepper addTarget:self
                   action:@selector(stepperChanged:)
@@ -361,9 +362,15 @@ typedef NS_ENUM(NSInteger, ESPSection) {
 #pragma mark - Rows
 
 - (NSArray<NSArray *> *)rowsInSection:(NSInteger)section {
+    float defaultHz = 60.0f;
+    if (@available(iOS 10.3, *)) {
+        if ([UIScreen mainScreen].maximumFramesPerSecond >= 90) {
+            defaultHz = 120.0f;
+        }
+    }
     switch (section) {
         case ESPSectionRate:
-            return @[ @[ @"n", MD_OBF_STR("Refresh Rate"), MD_OBF_STR("EspTickHz"), @(30.0f), @(60.0f), @(60.0f) ] ];
+            return @[ @[ @"n", MD_OBF_STR("Refresh Rate"), MD_OBF_STR("EspTickHz"), @(30.0f), @(120.0f), @(defaultHz) ] ];
 
         case ESPSectionScreen:
             return @[ @[ @"s", MD_OBF_STR("Hide Screenshot/Recording"), MD_OBF_STR("StreamerMode"), @NO ] ];
@@ -423,7 +430,7 @@ typedef NS_ENUM(NSInteger, ESPSection) {
 - (UIView *)tableView:(UITableView *)tableView viewForFooterInSection:(NSInteger)section {
     NSString *text = nil;
     if (section == ESPSectionRate) {
-        text = @"Overlay redraw cadence (30–60 Hz). Lower if frame pacing feels heavy.";
+        text = @"Overlay redraw cadence (30–120 Hz). Defaults to ProMotion 120 Hz when supported; lower to conserve battery.";
     } else if (section == ESPSectionScreen) {
         text = @"Hides overlay layers from screenshots and screen recordings.";
     }
