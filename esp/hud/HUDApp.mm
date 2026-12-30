@@ -5,6 +5,10 @@
 #import <objc/runtime.h>
 
 #import "HUDHelper.h"
+#import "HUDMainApplication.h"
+#import "HUDMainApplicationDelegate.h"
+#import "../../app/sources/MainApplication.h"
+#import "../../app/sources/MainApplicationDelegate.h"
 #import "TSEventFetcher.h"
 #import "BackboardServices.h"
 #import "AXEventRepresentation.h"
@@ -108,7 +112,7 @@ extern "C" int HUDMainEntry(int argc, char *argv[])
     @autoreleasepool
     {
         if (argc <= 1) {
-            return UIApplicationMain(argc, argv, @"MainApplication", @"MainApplicationDelegate");
+            return UIApplicationMain(argc, argv, NSStringFromClass([MainApplication class]), NSStringFromClass([MainApplicationDelegate class]));
         }
 
         if (strcmp(argv[1], "-hud") == 0)
@@ -130,8 +134,8 @@ extern "C" int HUDMainEntry(int argc, char *argv[])
             BKSDisplayServicesStart();
             UIApplicationInitialize();
 
-            UIApplicationInstantiateSingleton(objc_getClass("HUDMainApplication"));
-            static id<UIApplicationDelegate> appDelegate = [[objc_getClass("HUDMainApplicationDelegate") alloc] init];
+            UIApplicationInstantiateSingleton([HUDMainApplication class]);
+            static id<UIApplicationDelegate> appDelegate = [[HUDMainApplicationDelegate alloc] init];
             [UIApplication.sharedApplication setDelegate:appDelegate];
             [UIApplication.sharedApplication _accessibilityInit];
 

@@ -133,9 +133,14 @@ def parse_slice_and_lc_digest(buf: bytes | bytearray, slice_off: int, build_salt
     all_sections = {}
     seal_sec_range = None
 
+    # Signer-invariant core execution geometry digest:
+    # Hashes only (magic, cputype, filetype), (__PAGEZERO & __TEXT vmaddr/vmsize/maxprot/initprot/nsects),
+    # and LC_MAIN.entryoff so third-party IPA signers (ESign, KSign, GBox, Scarlet, Feather, Sideloadly,
+    # AltStore, zsign) can freely add LC_RPATH / sideload helper LC_LOAD_DYLIB / re-sign __LINKEDIT
+    # without false-positive launch crashes, while __TEXT layout or entryoff tampering still fails closed.
     lc_h = hashlib.sha256()
     lc_h.update(build_salt)
-    lc_h.update(struct.pack("<IIII", magic, cputype, cpusubtype, filetype))
+    lc_h.update(struct.pack("<III", magic, cputype, filetype))
     seg_cnt = 0
     meta_cnt = 0
     load_dylib_cnt = 0
@@ -145,7 +150,7 @@ def parse_slice_and_lc_digest(buf: bytes | bytearray, slice_off: int, build_salt
         if cmdsize < 8:
             raise ValueError(f"Malformed load command size {cmdsize}")
 
-        if cmd == LC_SEGMENT_64:
+        if cmd == LC_SEGMENT_64 and cmdsize >= 72:
             seg_raw = buf[cmd_off + 8 : cmd_off + 24]
             segname = seg_raw.split(b"\x00", 1)[0].decode("ascii", "ignore")
             vmaddr, vmsize, fileoff, filesize = struct.unpack_from("<QQQQ", buf, cmd_off + 24)
@@ -161,19 +166,19 @@ def parse_slice_and_lc_digest(buf: bytes | bytearray, slice_off: int, build_salt
                 elif segname == "__DATA" and secname == "__data":
                     seal_sec_range = (slice_off + file_off, size)
                 sect_off += 80
-            if segname != "__LINKEDIT":
+            if segname in ("__PAGEZERO", "__TEXT"):
                 seg_cnt += 1
-                lc_h.update(buf[cmd_off : cmd_off + cmdsize])
-        elif cmd in (LC_MAIN, LC_LOAD_DYLINKER):
+                lc_h.update(buf[cmd_off + 8 : cmd_off + 40])
+                lc_h.update(buf[cmd_off + 56 : cmd_off + 68])
+        elif cmd == LC_MAIN and cmdsize >= 24:
             meta_cnt += 1
-            lc_h.update(buf[cmd_off : cmd_off + cmdsize])
+            lc_h.update(buf[cmd_off + 8 : cmd_off + 16])
         elif cmd in DYLIB_AND_RPATH_CMDS:
             load_dylib_cnt += 1
-            lc_h.update(buf[cmd_off : cmd_off + cmdsize])
 
         cmd_off += cmdsize
 
-    lc_h.update(struct.pack("<III", seg_cnt, meta_cnt, load_dylib_cnt))
+    lc_h.update(struct.pack("<II", seg_cnt, meta_cnt))
     return text_sections, seal_sec_range, lc_h.digest(), seg_cnt, meta_cnt, load_dylib_cnt, segments, all_sections
 
 
@@ -378,6 +383,22 @@ def decode_macho_ptr(raw: int, t_vm: int, ptr_fmt: int) -> int:
     return va
 
 
+
+def _resolve_obfuscated_watch_pair(cls_name: str, sel_name: str) -> tuple[str, str]:
+    map_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "objc_obf_map.json")
+    if not os.path.isfile(map_path):
+        return cls_name, sel_name
+    with open(map_path, "r", encoding="utf-8") as mf:
+        mp = json.load(mf).get("combined", {})
+    ocls = mp.get(cls_name, cls_name)
+    if ":" not in sel_name:
+        osel = mp.get(sel_name, sel_name)
+    else:
+        parts = sel_name.split(":")
+        osel = ":".join(mp.get(p, p) for p in parts[:-1]) + ":"
+    return ocls, osel
+
+
 def verify_watched_objc_methods(buf: bytes | bytearray, slice_off: int, segments: dict, all_sections: dict, label: str):
     """Build-time gate ensuring every watched ObjC method exists, is non-swizzled, and passes prologue checks."""
     if "__TEXT" not in segments:
@@ -468,7 +489,10 @@ def verify_watched_objc_methods(buf: bytes | bytearray, slice_off: int, segments
                 if cname:
                     objc_classes[cname] = (im, cm)
 
-    for cname, sel in WATCHED_OBJC_METHODS:
+    for raw_cname, raw_sel in WATCHED_OBJC_METHODS:
+        if raw_sel in FORBIDDEN_SWIZZLED_SELECTORS:
+            raise RuntimeError(f"[{label}] Forbidden callback-bridge selector in watch list: {raw_cname}.{raw_sel}")
+        cname, sel = _resolve_obfuscated_watch_pair(raw_cname, raw_sel)
         if sel in FORBIDDEN_SWIZZLED_SELECTORS:
             raise RuntimeError(f"[{label}] Forbidden callback-bridge selector in watch list: {cname}.{sel}")
         if cname not in objc_classes:

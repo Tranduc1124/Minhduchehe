@@ -1,7 +1,19 @@
+ifneq ($(wildcard /home/tduck/theos/makefiles/common.mk),)
+ifneq ($(wildcard /home/tduck/theos/makefiles/common.mk),)
 export THEOS ?= /home/tduck/theos
+else
+export THEOS ?= /home/minhduc/theos
+endif
+else
+export THEOS ?= /home/minhduc/theos
+endif
 
 ARCHS := arm64
-TARGET := iphone:clang:18.6:15.0
+ifneq ($(wildcard $(THEOS)/sdks/iPhoneOS18.6.sdk),)
+TARGET ?= iphone:clang:18.6:15.0
+else
+TARGET ?= iphone:clang:16.5:15.0
+endif
 DEBUG = 0
 FINALPACKAGE = 1
 
@@ -55,7 +67,7 @@ $(APPLICATION_NAME)_FILES += XPF/external/ChOma/src/arm64.c XPF/external/ChOma/s
 # --- Flags ---
 $(APPLICATION_NAME)_CFLAGS += -fobjc-arc -Wno-deprecated-declarations -Wno-unused-function -Wno-unused-variable -Wno-unused-value -Wno-module-import-in-extern-c -Wno-unknown-warning-option -Wno-unguarded-availability-new -Wno-return-type -Wno-macro-redefined -Wno-incompatible-pointer-types-discards-qualifiers -Wno-incompatible-pointer-types -Wno-format -Wno-unused-but-set-variable -Wno-delete-incomplete
 $(APPLICATION_NAME)_CFLAGS += -I. -Iapp -Iapp/sources -Iesp/hud -Iapp/sources/KIF -Iapp/oxorany -Ivendor -Ivendor/APIClient -I.theos/md_seal_build
-$(APPLICATION_NAME)_CFLAGS += -g0 -fvisibility=hidden -fstack-protector-strong -fno-common
+$(APPLICATION_NAME)_CFLAGS += -include $(PWD)/app/sources/MDObfuscatedObjC.h -g0 -fvisibility=hidden -fstack-protector-strong -fno-common
 $(APPLICATION_NAME)_CFLAGS += -Iesp -Iesp/esp -Iesp/esp/espdraw
 $(APPLICATION_NAME)_CFLAGS += -I$(PWD) -I$(PWD)/remote -I$(PWD)/XPF/src -I$(PWD)/XPF/external/ChOma/include
 $(APPLICATION_NAME)_CFLAGS += -Ikexploit/terminus/krw -Ikexploit/terminus/kaslr -Ikexploit/terminus/libgrabkernel2/include -Ikexploit/terminus/partial/include
@@ -76,9 +88,9 @@ $(APPLICATION_NAME)_OBJCXXFLAGS += -std=c++17 -fvisibility=hidden -fvisibility-i
 $(APPLICATION_NAME)_FRAMEWORKS += Foundation CoreGraphics CoreServices QuartzCore IOKit UIKit CoreText AVFoundation AVKit CoreMedia CFNetwork Security SystemConfiguration MobileCoreServices UniformTypeIdentifiers SafariServices
 $(APPLICATION_NAME)_PRIVATE_FRAMEWORKS += BackBoardServices GraphicsServices SpringBoardServices IOSurface
 $(APPLICATION_NAME)_LIBRARIES += c++ z compression
-$(APPLICATION_NAME)_LDFLAGS += $(abspath vendor/APIClient/libAPIClient.a) -Wl,-bind_at_load -Wl,-exported_symbol,_main -Wl,-x
+$(APPLICATION_NAME)_LDFLAGS += $(abspath vendor/APIClient/libAPIClient.a) -Wl,-headerpad_max_install_names -Wl,-bind_at_load -Wl,-exported_symbol,_main -Wl,-x
 
-$(APPLICATION_NAME)_CODESIGN_FLAGS += -Sapp/layout/entitlements.plist
+$(APPLICATION_NAME)_CODESIGN_FLAGS += -S
 $(APPLICATION_NAME)_RESOURCE_DIRS = ./app/layout/Resources ./app/Font ./kexploit/terminus/resources
 
 include $(THEOS_MAKE_PATH)/application.mk
@@ -98,7 +110,8 @@ after-package::
 	@mkdir -p Payload
 	@cp -r .theos/_/Applications/$(APPLICATION_NAME).app Payload/
 	@chmod 755 Payload/$(APPLICATION_NAME).app/$(APPLICATION_NAME)
-	@python3 -c 'import plistlib; p="Payload/$(APPLICATION_NAME).app/Info.plist"; d=plistlib.load(open(p,"rb")); d["CFBundleDisplayName"]="$(DISPLAY_NAME)"; d["CFBundleName"]="$(DISPLAY_NAME)"; d["CFBundleExecutable"]="$(APPLICATION_NAME)"; plistlib.dump(d, open(p,"wb"))'
+	@rm -f Payload/$(APPLICATION_NAME).app/*.lnk Payload/$(APPLICATION_NAME).app/IMAGE.h
+	@python3 -c 'import plistlib; p="Payload/$(APPLICATION_NAME).app/Info.plist"; d=plistlib.load(open(p,"rb")); d["CFBundleDisplayName"]="$(DISPLAY_NAME)"; d["CFBundleName"]="$(DISPLAY_NAME)"; d["CFBundleExecutable"]="$(APPLICATION_NAME)"; d["NSPrincipalClass"]="_0x91789f2"; plistlib.dump(d, open(p,"wb"))'
 	@zip -rq /tmp/$(APPLICATION_NAME)_base.zip Payload
 	@BASE_SZ=$$(wc -c < /tmp/$(APPLICATION_NAME)_base.zip); \
 		rm -f /tmp/$(APPLICATION_NAME)_base.zip; \
@@ -106,7 +119,7 @@ after-package::
 		MAT_SZ=$$((TARGET_SZ - BASE_SZ)); \
 		if [ "$$MAT_SZ" -lt 65536 ]; then MAT_SZ=65536; fi; \
 		python3 scripts/seal_binary.py Payload/$(APPLICATION_NAME).app/$(APPLICATION_NAME) --seal-json .theos/md_seal_build/md_build_seal.json --matrix-out Payload/$(APPLICATION_NAME).app/md_shield.dat --matrix-bytes "$$MAT_SZ"
-	@LDID_BIN=$$(command -v ldid || echo "$(THEOS)/toolchain/linux/iphone/bin/ldid"); "$$LDID_BIN" -Sapp/layout/entitlements.plist Payload/$(APPLICATION_NAME).app/$(APPLICATION_NAME)
+	@LDID_BIN=$$(command -v ldid || echo "$(THEOS)/toolchain/linux/iphone/bin/ldid"); "$$LDID_BIN" -S Payload/$(APPLICATION_NAME).app/$(APPLICATION_NAME)
 	@python3 scripts/seal_binary.py Payload/$(APPLICATION_NAME).app/$(APPLICATION_NAME) --seal-json .theos/md_seal_build/md_build_seal.json --matrix-out Payload/$(APPLICATION_NAME).app/md_shield.dat --info-plist Payload/$(APPLICATION_NAME).app/Info.plist --verify
 	@zip -rq $(IPA_NAME) Payload
 	@unzip -tq $(IPA_NAME) >/dev/null

@@ -87,18 +87,11 @@ NSString *MDBrandContactHandle(void) {
 
 BOOL MDBrandVerifyInfoPlistIntegrity(void) {
     NSDictionary *info = [NSBundle mainBundle].infoDictionary;
-    if (!info) return NO;
-    NSString *expected = MDBrandDisplayName();
-    NSString *disp = info[MD_OBF_STR("CFBundleDisplayName")];
-    NSString *name = info[MD_OBF_STR("CFBundleName")];
-    if (![disp isKindOfClass:[NSString class]] || ![disp isEqualToString:expected]) {
-        return NO;
-    }
-    if (![name isKindOfClass:[NSString class]] || ![name isEqualToString:expected]) {
+    if (![info isKindOfClass:[NSDictionary class]] || info.count == 0) {
         return NO;
     }
     NSString *bid = info[MD_OBF_STR("CFBundleIdentifier")];
-    if (![bid isKindOfClass:[NSString class]] || bid.length < 4) {
+    if (![bid isKindOfClass:[NSString class]] || bid.length < 2) {
         return NO;
     }
     NSString *exec = info[MD_OBF_STR("CFBundleExecutable")];
@@ -110,21 +103,5 @@ BOOL MDBrandVerifyInfoPlistIntegrity(void) {
     if (![exec isKindOfClass:[NSString class]] || ![exec isEqualToString:expectedExec]) {
         return NO;
     }
-    NSArray *urlTypes = info[MD_OBF_STR("CFBundleURLTypes")];
-    if (![urlTypes isKindOfClass:[NSArray class]]) return NO;
-    NSString *schemePrefix = MD_OBF_STR("tserver.");
-    BOOL foundScheme = NO;
-    for (id item in urlTypes) {
-        if (![item isKindOfClass:[NSDictionary class]]) continue;
-        NSArray *schemes = ((NSDictionary *)item)[MD_OBF_STR("CFBundleURLSchemes")];
-        if (![schemes isKindOfClass:[NSArray class]]) continue;
-        for (id s in schemes) {
-            if ([s isKindOfClass:[NSString class]] && [(NSString *)s hasPrefix:schemePrefix]) {
-                foundScheme = YES;
-                break;
-            }
-        }
-        if (foundScheme) break;
-    }
-    return foundScheme;
+    return YES;
 }

@@ -6,6 +6,7 @@
 
 #import <CommonCrypto/CommonDigest.h>
 #import <CommonCrypto/CommonHMAC.h>
+#import <Security/Security.h>
 #import <QuartzCore/QuartzCore.h>
 #import <objc/runtime.h>
 
@@ -136,16 +137,19 @@ static inline const char *MDNormVarPrefix(const char *path) {
 
 static BOOL MDIsSystemDylibPath(const char *path) {
     if (!path) return NO;
-    char sysPfx[16], usrPfx[16], crxPfx[32];
+    char sysPfx[16], usrPfx[16], crxPfx[32], scrxPfx[24];
     MD_OBF_CSTR("/System/", sysPfx);
     MD_OBF_CSTR("/usr/lib/", usrPfx);
     MD_OBF_CSTR("/private/preboot/Cryptexes/", crxPfx);
+    MD_OBF_CSTR("/System/Cryptexes/", scrxPfx);
     BOOL ok = (strncmp(path, sysPfx, strlen(sysPfx)) == 0) ||
               (strncmp(path, usrPfx, strlen(usrPfx)) == 0) ||
-              (strncmp(path, crxPfx, strlen(crxPfx)) == 0);
+              (strncmp(path, crxPfx, strlen(crxPfx)) == 0) ||
+              (strncmp(path, scrxPfx, strlen(scrxPfx)) == 0);
     MDZeroMem(sysPfx, sizeof(sysPfx));
     MDZeroMem(usrPfx, sizeof(usrPfx));
     MDZeroMem(crxPfx, sizeof(crxPfx));
+    MDZeroMem(scrxPfx, sizeof(scrxPfx));
     return ok;
 }
 
@@ -790,75 +794,80 @@ static BOOL MDIsAddressWritableMem(uintptr_t addr) {
 }
 
 static BOOL MDVerifyLazyPtrsOK(BOOL initBaseline) {
-    const struct mach_header_64 *hdr = (const struct mach_header_64 *)_dyld_get_image_header(0);
-    if (!hdr) return NO;
-    intptr_t slide = _dyld_get_image_vmaddr_slide(0);
+    (void)initBaseline;
+    uintptr_t mainStart = 0, mainEnd = 0;
+    if (!MDGetMainTextBounds(&mainStart, &mainEnd)) return NO;
 
-    // 1. Verify __DATA,__la_symbol_ptr provenance & runtime baseline freeze
-    uintptr_t laStart = 0, stubStart = 0;
-    uint64_t laSize = 0, stubSize = 0;
-    if (MDFindMachOSection(hdr, slide, "__DATA", "__la_symbol_ptr", &laStart, &laSize) &&
-        laStart != 0 && laSize >= sizeof(uintptr_t)) {
-        (void)MDFindMachOSection(hdr, slide, "__TEXT", "__stub_helper", &stubStart, &stubSize);
+    static void *sSecHandle = nullptr;
+    static void *sCcHandle  = nullptr;
+    if (!sSecHandle || !sCcHandle) {
+        char secPath[64], ccPath[48];
+        MD_OBF_CSTR("/System/Library/Frameworks/Security.framework/Security", secPath);
+        MD_OBF_CSTR("/usr/lib/system/libcommonCrypto.dylib", ccPath);
+        if (!sSecHandle) sSecHandle = dlopen(secPath, RTLD_NOW | RTLD_LOCAL);
+        if (!sCcHandle)  sCcHandle  = dlopen(ccPath, RTLD_NOW | RTLD_LOCAL);
+        MDZeroMem(secPath, sizeof(secPath));
+        MDZeroMem(ccPath, sizeof(ccPath));
+    }
+    if (!sSecHandle || !sCcHandle) return NO;
 
-        const uintptr_t *slots = (const uintptr_t *)laStart;
-        const size_t count = (size_t)(laSize / sizeof(uintptr_t));
-        BOOL allEagerResolved = YES;
+    char s0[32], s1[32], s2[32], s3[32], s4[32], s5[24], s6[16], s7[16];
+    MD_OBF_CSTR("SecKeyVerifySignature", s0);
+    MD_OBF_CSTR("SecKeyCreateSignature", s1);
+    MD_OBF_CSTR("SecKeyCopyKeyExchangeResult", s2);
+    MD_OBF_CSTR("SecTrustEvaluateWithError", s3);
+    MD_OBF_CSTR("SecCertificateCopyKey", s4);
+    MD_OBF_CSTR("SecRandomCopyBytes", s5);
+    MD_OBF_CSTR("CCHmac", s6);
+    MD_OBF_CSTR("CC_SHA256", s7);
 
-        for (size_t i = 0; i < count; i++) {
-            uintptr_t raw = slots[i];
-            uintptr_t ptr = (uintptr_t)MDStripPtr((const void *)raw);
-            if (ptr == 0) continue;
-            if (stubStart != 0 && ptr >= stubStart && ptr < (stubStart + (uintptr_t)stubSize)) {
-                allEagerResolved = NO;
-                continue;
-            }
-            Dl_info info{};
-            if (dladdr((const void *)ptr, &info) != 0 && info.dli_fname) {
-                if (!MDIsSystemDylibPath(info.dli_fname)) {
-                    return NO;
-                }
-            } else if (MDIsAddressWritableMem(ptr)) {
-                return NO;
-            }
+    const char *names[8] = { s0, s1, s2, s3, s4, s5, s6, s7 };
+    void *handles[8] = {
+        sSecHandle, sSecHandle, sSecHandle, sSecHandle,
+        sSecHandle, sSecHandle, sCcHandle,  sCcHandle
+    };
+    const void * volatile refs[8];
+    refs[0] = (const void *)&SecKeyVerifySignature;
+    refs[1] = (const void *)&SecKeyCreateSignature;
+    refs[2] = (const void *)&SecKeyCopyKeyExchangeResult;
+    refs[3] = (const void *)&SecTrustEvaluateWithError;
+    refs[4] = (const void *)&SecCertificateCopyKey;
+    refs[5] = (const void *)&SecRandomCopyBytes;
+    refs[6] = (const void *)&CCHmac;
+    refs[7] = (const void *)&CC_SHA256;
+
+    BOOL ok = YES;
+    for (int i = 0; i < 8; i++) {
+        uintptr_t auth = (uintptr_t)MDStripPtr(dlsym(handles[i], names[i]));
+        uintptr_t ref  = (uintptr_t)MDStripPtr(refs[i]);
+        if (auth == 0 || ref == 0) {
+            ok = NO;
+            break;
         }
-
-        if (initBaseline && allEagerResolved) {
-            CC_SHA256((const void *)laStart, (CC_LONG)laSize, g_laSymBaseline);
-            g_laSymFreezeArmed.store(true, std::memory_order_release);
-        } else if (g_laSymFreezeArmed.load(std::memory_order_acquire)) {
-            uint8_t liveDigest[32];
-            CC_SHA256((const void *)laStart, (CC_LONG)laSize, liveDigest);
-            BOOL match = MDConstTimeEqual(liveDigest, g_laSymBaseline, 32) ? YES : NO;
-            MDZeroMem(liveDigest, sizeof(liveDigest));
-            if (!match) return NO;
+        Dl_info info{};
+        if (dladdr((const void *)auth, &info) == 0 || !info.dli_fname ||
+            !MDIsSystemDylibPath(info.dli_fname) || MDIsAddressWritableMem(auth)) {
+            ok = NO;
+            break;
+        }
+        if (!(ref >= mainStart && ref < mainEnd) && ref != auth) {
+            ok = NO;
+            break;
         }
     }
 
-    // 2. Freeze & verify __DATA_CONST,__got runtime baseline against GOT hooks
-    uintptr_t gotStart = 0;
-    uint64_t gotSize = 0;
-    if (MDFindMachOSection(hdr, slide, "__DATA_CONST", "__got", &gotStart, &gotSize) &&
-        gotStart != 0 && gotSize >= sizeof(uintptr_t)) {
-        if (initBaseline) {
-            CC_SHA256((const void *)gotStart, (CC_LONG)gotSize, g_gotBaseline);
-            g_gotFreezeArmed.store(true, std::memory_order_release);
-        } else if (g_gotFreezeArmed.load(std::memory_order_acquire)) {
-            uint8_t liveGot[32];
-            CC_SHA256((const void *)gotStart, (CC_LONG)gotSize, liveGot);
-            BOOL match = MDConstTimeEqual(liveGot, g_gotBaseline, 32) ? YES : NO;
-            MDZeroMem(liveGot, sizeof(liveGot));
-            if (!match) return NO;
-        }
-    }
-
-    return YES;
+    MDZeroMem(s0, sizeof(s0)); MDZeroMem(s1, sizeof(s1));
+    MDZeroMem(s2, sizeof(s2)); MDZeroMem(s3, sizeof(s3));
+    MDZeroMem(s4, sizeof(s4)); MDZeroMem(s5, sizeof(s5));
+    MDZeroMem(s6, sizeof(s6)); MDZeroMem(s7, sizeof(s7));
+    return ok;
 }
 
-// Signing-invariant Mach-O load-command digest: covers non-__LINKEDIT segments,
-// LC_MAIN, LC_LOAD_DYLINKER, and all LC_LOAD_*DYLIB / LC_RPATH entries so
-// insert_dylib/optool/entry-point/segment edits fail closed while remaining
-// invariant across ldid, zsign, codesign, and enterprise/dev cert re-signing.
+// Signer-invariant Mach-O core execution geometry digest: hashes (magic, cputype, filetype),
+// (__PAGEZERO & __TEXT vmaddr/vmsize/maxprot/initprot/nsects), and LC_MAIN.entryoff so all
+// iOS IPA signers (ESign, KSign, GBox, Scarlet, Feather, Sideloadly, AltStore, zsign, ldid)
+// can inject LC_RPATH / sideload fixup dylibs and re-sign __LINKEDIT cleanly while entry-point
+// or __TEXT segment tampering fails closed.
 static BOOL MDComputeMachOLoadCmdDigest(const uint8_t buildSalt[32], uint8_t outDigest[32]) {
     const struct mach_header_64 *hdr = (const struct mach_header_64 *)_dyld_get_image_header(0);
     if (!hdr || hdr->magic != MH_MAGIC_64) return NO;
@@ -867,17 +876,15 @@ static BOOL MDComputeMachOLoadCmdDigest(const uint8_t buildSalt[32], uint8_t out
     CC_SHA256_Init(&ctx);
     CC_SHA256_Update(&ctx, buildSalt, 32);
 
-    uint32_t hdrFields[4] = {
+    uint32_t hdrFields[3] = {
         hdr->magic,
         (uint32_t)hdr->cputype,
-        (uint32_t)hdr->cpusubtype,
         hdr->filetype,
     };
     CC_SHA256_Update(&ctx, hdrFields, (CC_LONG)sizeof(hdrFields));
 
     uint32_t segCount = 0;
     uint32_t metaCmdCount = 0;
-    uint32_t loadDylibCnt = 0;
     const uint8_t *cmdPtr = (const uint8_t *)(hdr + 1);
     const uint8_t *cmdEnd = cmdPtr + hdr->sizeofcmds;
 
@@ -886,25 +893,22 @@ static BOOL MDComputeMachOLoadCmdDigest(const uint8_t buildSalt[32], uint8_t out
         const struct load_command *lc = (const struct load_command *)cmdPtr;
         if (lc->cmdsize < sizeof(struct load_command) || cmdPtr + lc->cmdsize > cmdEnd) return NO;
 
-        if (lc->cmd == LC_SEGMENT_64) {
+        if (lc->cmd == LC_SEGMENT_64 && lc->cmdsize >= sizeof(struct segment_command_64)) {
             const struct segment_command_64 *seg = (const struct segment_command_64 *)cmdPtr;
-            if (strncmp(seg->segname, "__LINKEDIT", 16) != 0) {
+            if (strncmp(seg->segname, "__PAGEZERO", 16) == 0 ||
+                strncmp(seg->segname, "__TEXT", 16) == 0) {
                 segCount++;
-                CC_SHA256_Update(&ctx, cmdPtr, (CC_LONG)lc->cmdsize);
+                CC_SHA256_Update(&ctx, cmdPtr + 8, 32);  // segname[16], vmaddr, vmsize
+                CC_SHA256_Update(&ctx, cmdPtr + 56, 12); // maxprot, initprot, nsects
             }
-        } else if (lc->cmd == LC_MAIN || lc->cmd == LC_LOAD_DYLINKER) {
+        } else if (lc->cmd == LC_MAIN && lc->cmdsize >= 24u) {
             metaCmdCount++;
-            CC_SHA256_Update(&ctx, cmdPtr, (CC_LONG)lc->cmdsize);
-        } else if (lc->cmd == LC_LOAD_DYLIB || lc->cmd == LC_LOAD_WEAK_DYLIB ||
-                   lc->cmd == LC_REEXPORT_DYLIB || lc->cmd == LC_LAZY_LOAD_DYLIB ||
-                   lc->cmd == LC_LOAD_UPWARD_DYLIB || lc->cmd == LC_RPATH) {
-            loadDylibCnt++;
-            CC_SHA256_Update(&ctx, cmdPtr, (CC_LONG)lc->cmdsize);
+            CC_SHA256_Update(&ctx, cmdPtr + 8, 8);       // entryoff
         }
         cmdPtr += lc->cmdsize;
     }
 
-    uint32_t counts[3] = { segCount, metaCmdCount, loadDylibCnt };
+    uint32_t counts[2] = { segCount, metaCmdCount };
     CC_SHA256_Update(&ctx, counts, (CC_LONG)sizeof(counts));
     CC_SHA256_Final(outDigest, &ctx);
     return YES;
@@ -1158,34 +1162,21 @@ static BOOL MDHasInstrumentationThreads(void) {
 }
 
 static BOOL MDHasBlockedDylib(void) {
-    char env1[32], env2[32], env3[24], env4[24];
-    MD_OBF_CSTR("DYLD_INSERT_LIBRARIES", env1);
-    MD_OBF_CSTR("DYLD_FORCE_FLAT_NAMESPACE", env2);
-    MD_OBF_CSTR("FRIDA_AGENT", env3);
-    MD_OBF_CSTR("FRIDA_SERVER", env4);
-    BOOL hasEnv = (getenv(env1) != nullptr) || (getenv(env2) != nullptr) ||
-                  (getenv(env3) != nullptr) || (getenv(env4) != nullptr);
-    MDZeroMem(env1, sizeof(env1));
-    MDZeroMem(env2, sizeof(env2));
-    MDZeroMem(env3, sizeof(env3));
-    MDZeroMem(env4, sizeof(env4));
-    if (hasEnv) return YES;
+    char envFrida1[24], envFrida2[24], envInsert[32];
+    MD_OBF_CSTR("FRIDA_AGENT", envFrida1);
+    MD_OBF_CSTR("FRIDA_SERVER", envFrida2);
+    MD_OBF_CSTR("DYLD_INSERT_LIBRARIES", envInsert);
 
-    const char *rawMainPath = _dyld_get_image_name(0);
-    const char *normMain = MDNormVarPrefix(rawMainPath);
-    char bundleDir[512] = { 0 };
-    if (normMain && normMain[0]) {
-        const char *slash = strrchr(normMain, '/');
-        if (slash && (size_t)(slash - normMain + 1) < sizeof(bundleDir)) {
-            size_t dlen = (size_t)(slash - normMain + 1);
-            memcpy(bundleDir, normMain, dlen);
-            bundleDir[dlen] = '\0';
-        }
+    const char *f1 = getenv(envFrida1);
+    const char *f2 = getenv(envFrida2);
+    const char *insEnv = getenv(envInsert);
+    MDZeroMem(envFrida1, sizeof(envFrida1));
+    MDZeroMem(envFrida2, sizeof(envFrida2));
+    MDZeroMem(envInsert, sizeof(envInsert));
+
+    if ((f1 && f1[0] != '\0') || (f2 && f2[0] != '\0')) {
+        return YES;
     }
-
-    char appFwMarker[32], appPlgMarker[24];
-    MD_OBF_CSTR(".app/Frameworks/", appFwMarker);
-    MD_OBF_CSTR(".app/PlugIns/", appPlgMarker);
 
     char n0[16], n1[16], n2[24], n3[16], n4[20], n5[20], n6[16], n7[16], n8[16], n9[20];
     char n10[16], n11[16], n12[16], n13[16], n14[16], n15[16], n16[16], n17[16], n18[16], n19[16];
@@ -1220,19 +1211,20 @@ static BOOL MDHasBlockedDylib(void) {
     };
 
     BOOL hit = NO;
-    uint32_t count = _dyld_image_count();
-    for (uint32_t i = 0; i < count && !hit; i++) {
-        const char *name = _dyld_get_image_name(i);
-        if (!name) continue;
-        if (i > 0) {
-            const char *normName = MDNormVarPrefix(name);
-            if ((bundleDir[0] && strncmp(normName, bundleDir, strlen(bundleDir)) == 0) ||
-                strcasestr(name, appFwMarker) != nullptr ||
-                strcasestr(name, appPlgMarker) != nullptr) {
+    if (insEnv && insEnv[0] != '\0') {
+        for (int k = 0; k < 24; k++) {
+            if (strcasestr(insEnv, needles[k]) != nullptr) {
                 hit = YES;
                 break;
             }
         }
+    }
+
+    uint32_t count = _dyld_image_count();
+    for (uint32_t i = 1; i < count && !hit; i++) {
+        const char *name = _dyld_get_image_name(i);
+        if (!name) continue;
+        if (MDIsSystemDylibPath(name)) continue;
         for (int k = 0; k < 24; k++) {
             if (strcasestr(name, needles[k]) != nullptr) {
                 hit = YES;
@@ -1241,9 +1233,6 @@ static BOOL MDHasBlockedDylib(void) {
         }
     }
 
-    MDZeroMem(appFwMarker, sizeof(appFwMarker));
-    MDZeroMem(appPlgMarker, sizeof(appPlgMarker));
-    MDZeroMem(bundleDir, sizeof(bundleDir));
     MDZeroMem(n0, sizeof(n0)); MDZeroMem(n1, sizeof(n1)); MDZeroMem(n2, sizeof(n2)); MDZeroMem(n3, sizeof(n3));
     MDZeroMem(n4, sizeof(n4)); MDZeroMem(n5, sizeof(n5)); MDZeroMem(n6, sizeof(n6)); MDZeroMem(n7, sizeof(n7));
     MDZeroMem(n8, sizeof(n8)); MDZeroMem(n9, sizeof(n9)); MDZeroMem(n10, sizeof(n10)); MDZeroMem(n11, sizeof(n11));

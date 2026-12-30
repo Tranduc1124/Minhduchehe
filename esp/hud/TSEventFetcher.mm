@@ -1,4 +1,3 @@
-
 #import <dlfcn.h>
 #import <string.h>
 #import <CoreFoundation/CoreFoundation.h>
@@ -17,10 +16,15 @@ static UITouch *toStationarify = nil;
 
 static void __TSEventFetcherCallback(void *info)
 {
-  static UIApplication *app = [UIApplication sharedApplication];
+  (void)info;
+  UIApplication *app = [UIApplication sharedApplication];
+  if (!app || ![app respondsToSelector:@selector(_touchesEvent)]) return;
   UIEvent *event = [app _touchesEvent];
+  if (!event) return;
 
-  [event _clearTouches];
+  if ([event respondsToSelector:@selector(_clearTouches)]) {
+    [event _clearTouches];
+  }
 
   NSArray *myAry = _safeTouchAry;
   for (UITouch *aTouch in myAry)
@@ -37,34 +41,45 @@ static void __TSEventFetcherCallback(void *info)
       break;
     }
 
-    [event _addTouch:aTouch forDelayedDelivery:NO];
+    if ([event respondsToSelector:@selector(_addTouch:forDelayedDelivery:)]) {
+      [event _addTouch:aTouch forDelayedDelivery:NO];
+    }
   }
 
   [app sendEvent:event];
 }
 
-@implementation TSEventFetcher
-
-+ (void)load
+static void TSEventFetcherEnsureInitialized(void)
 {
-  _livingTouchAry = [[NSMutableArray alloc] init];
-  _touchAry = [[NSMutableArray alloc] init];
+  static dispatch_once_t onceToken;
+  dispatch_once(&onceToken, ^{
+    _livingTouchAry = [[NSMutableArray alloc] init];
+    _touchAry = [[NSMutableArray alloc] initWithCapacity:100];
 
-  for (NSInteger i = 0; i < 100; i++)
-  {
-    UITouch *touch = [[UITouch alloc] initTouch];
-    [touch setPhaseAndUpdateTimestamp:UITouchPhaseEnded];
-    [_touchAry addObject:touch];
-  }
+    for (NSInteger i = 0; i < 100; i++)
+    {
+      UITouch *touch = [[UITouch alloc] initTouch];
+      if (touch) {
+        [touch setPhaseAndUpdateTimestamp:UITouchPhaseEnded];
+        [_touchAry addObject:touch];
+      }
+    }
 
-  CFRunLoopSourceContext context;
-  memset(&context, 0, sizeof(CFRunLoopSourceContext));
-  context.perform = __TSEventFetcherCallback;
+    CFRunLoopSourceContext context;
+    memset(&context, 0, sizeof(CFRunLoopSourceContext));
+    context.perform = __TSEventFetcherCallback;
 
-  _source = CFRunLoopSourceCreate(kCFAllocatorDefault, -2, &context);
-  CFRunLoopRef loop = CFRunLoopGetMain();
-  CFRunLoopAddSource(loop, _source, kCFRunLoopCommonModes);
+    _source = CFRunLoopSourceCreate(kCFAllocatorDefault, -2, &context);
+    if (_source) {
+      CFRunLoopRef loop = CFRunLoopGetMain();
+      if (loop) {
+        CFRunLoopAddSource(loop, _source, kCFRunLoopCommonModes);
+      }
+    }
+  });
 }
+
+@implementation TSEventFetcher
 
 + (NSInteger)receiveAXEventID:(NSInteger)eventId
            atGlobalCoordinate:(CGPoint)coordinate
@@ -72,6 +87,9 @@ static void __TSEventFetcherCallback(void *info)
                      inWindow:(UIWindow *)window
                        onView:(UIView *)view
 {
+  TSEventFetcherEnsureInitialized();
+  if (!_touchAry || _touchAry.count == 0) return 0;
+
   BOOL deleted = NO;
   UITouch *touch = nil;
   BOOL needsCopy = NO;
@@ -87,7 +105,6 @@ static void __TSEventFetcherCallback(void *info)
 
   if (toStationarify != nil)
   {
-
     touch = toStationarify;
     toStationarify = nil;
     if (touch.phase == UITouchPhaseBegan)
@@ -95,8 +112,11 @@ static void __TSEventFetcherCallback(void *info)
   }
 
   eventId -= 1;
+  if (eventId < 0 || (NSUInteger)eventId >= _touchAry.count) {
+    return deleted;
+  }
 
-  touch = _touchAry[eventId];
+  touch = _touchAry[(NSUInteger)eventId];
   BOOL oldState = [_livingTouchAry containsObject:touch];
   BOOL newState = !oldState;
   if (newState)
@@ -104,8 +124,9 @@ static void __TSEventFetcherCallback(void *info)
     if (phase == UITouchPhaseEnded || phase == UITouchPhaseCancelled)
       return deleted;
     touch = [[UITouch alloc] initAtPoint:coordinate inWindow:window onView:view];
+    if (!touch) return deleted;
     [_livingTouchAry addObject:touch];
-    [_touchAry setObject:touch atIndexedSubscript:eventId];
+    [_touchAry setObject:touch atIndexedSubscript:(NSUInteger)eventId];
     needsCopy = YES;
   }
   else
@@ -119,12 +140,14 @@ static void __TSEventFetcherCallback(void *info)
 
   if (needsCopy)
   {
-    CFTypeRef delayRelease = CFBridgingRetain(_safeTouchAry);
+    CFTypeRef delayRelease = _safeTouchAry ? CFBridgingRetain(_safeTouchAry) : NULL;
     _safeTouchAry = [[NSArray alloc] initWithArray:_livingTouchAry copyItems:NO];
-    CFBridgingRelease(delayRelease);
+    if (delayRelease) CFBridgingRelease(delayRelease);
   }
 
-  CFRunLoopSourceSignal(_source);
+  if (_source) {
+    CFRunLoopSourceSignal(_source);
+  }
   return deleted;
 }
 

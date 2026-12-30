@@ -51,64 +51,66 @@ NSString * const MDLicenseDidChangeNotification = @"md.ev.lc";
     // Note: application:didFinishLaunchingWithOptions: and openURL: delegates are
     // intentionally wrapped by TserverCallbackBridgePrepare() at runtime, so we
     // watch non-wrapped lifecycle and UI transition entrypoints here.
-    Class appDelCls = NSClassFromString(MD_OBF_STR("MainApplicationDelegate"));
+    // Obfuscated ObjC method integrity watches (app + Tserver SDK)
+    // Obfuscated ObjC method integrity watches (app + Tserver SDK)
+    Class appDelCls = NSClassFromString(MD_OBF_STR("_0x9199375"));
     if (appDelCls) {
         MDShieldProtectHostMethod(appDelCls, NSSelectorFromString(MD_OBF_STR("applicationDidBecomeActive:")));
-        MDShieldProtectHostMethod(appDelCls, NSSelectorFromString(MD_OBF_STR("showMainTabsAnimated:")));
-        MDShieldProtectHostMethod(appDelCls, NSSelectorFromString(MD_OBF_STR("showGateBackdrop")));
-        MDShieldProtectHostMethod(appDelCls, NSSelectorFromString(MD_OBF_STR("buildMainTabController")));
+        MDShieldProtectHostMethod(appDelCls, NSSelectorFromString(MD_OBF_STR("_0x9284038:")));
+        MDShieldProtectHostMethod(appDelCls, NSSelectorFromString(MD_OBF_STR("_0x92ca523")));
+        MDShieldProtectHostMethod(appDelCls, NSSelectorFromString(MD_OBF_STR("_0x9228eba")));
     }
-    Class gvcCls = NSClassFromString(MD_OBF_STR("GameViewController"));
+    Class gvcCls = NSClassFromString(MD_OBF_STR("_0x91065d9"));
     if (gvcCls) {
-        MDShieldProtectHostMethod(gvcCls, NSSelectorFromString(MD_OBF_STR("actionTapped")));
-        MDShieldProtectHostMethod(gvcCls, NSSelectorFromString(MD_OBF_STR("presentBootLogAndStart")));
-        MDShieldProtectHostMethod(gvcCls, NSSelectorFromString(MD_OBF_STR("startHUDForRequest:")));
+        MDShieldProtectHostMethod(gvcCls, NSSelectorFromString(MD_OBF_STR("_0x92c4c4c")));
+        MDShieldProtectHostMethod(gvcCls, NSSelectorFromString(MD_OBF_STR("_0x92595c8")));
+        MDShieldProtectHostMethod(gvcCls, NSSelectorFromString(MD_OBF_STR("_0x926761a:")));
     }
-    Class espCls = NSClassFromString(MD_OBF_STR("ESP_View"));
+    Class espCls = NSClassFromString(MD_OBF_STR("_0x91ced25"));
     if (espCls) {
-        MDShieldProtectHostMethod(espCls, NSSelectorFromString(MD_OBF_STR("updateFrame")));
-        MDShieldProtectHostMethod(espCls, NSSelectorFromString(MD_OBF_STR("renderESPWithBuffers:viewWidth:viewHeight:matrixVpWidth:matrixVpHeight:screenCenter:")));
+        MDShieldProtectHostMethod(espCls, NSSelectorFromString(MD_OBF_STR("_0x922cb23")));
+        MDShieldProtectHostMethod(espCls, NSSelectorFromString(MD_OBF_STR("_0x9298822:viewWidth:viewHeight:matrixVpWidth:matrixVpHeight:screenCenter:")));
     }
-    Class aimCls = NSClassFromString(MD_OBF_STR("ESPAimViewController"));
+    Class aimCls = NSClassFromString(MD_OBF_STR("_0x9182cb3"));
     if (aimCls) {
-        MDShieldProtectHostMethod(aimCls, NSSelectorFromString(MD_OBF_STR("toggleChangedForKey:isOn:")));
+        MDShieldProtectHostMethod(aimCls, NSSelectorFromString(MD_OBF_STR("_0x922af3d:isOn:")));
     }
-    Class setCls = NSClassFromString(MD_OBF_STR("SettingsViewController"));
+    Class setCls = NSClassFromString(MD_OBF_STR("_0x91cbccc"));
     if (setCls) {
-        MDShieldProtectHostMethod(setCls, NSSelectorFromString(MD_OBF_STR("stopESP")));
+        MDShieldProtectHostMethod(setCls, NSSelectorFromString(MD_OBF_STR("_0x92f70b6")));
     }
-    Class loCls = NSClassFromString(MD_OBF_STR("LaunchOptionsViewController"));
+    Class loCls = NSClassFromString(MD_OBF_STR("_0x919bbae"));
     if (loCls) {
-        MDShieldProtectHostMethod(loCls, NSSelectorFromString(MD_OBF_STR("switchChanged:")));
+        MDShieldProtectHostMethod(loCls, NSSelectorFromString(MD_OBF_STR("_0x927333b:")));
     }
-    Class mmCls = NSClassFromString(MD_OBF_STR("ModMenuViewController"));
+    Class mmCls = NSClassFromString(MD_OBF_STR("_0x91672de"));
     if (mmCls) {
         MDShieldProtectHostMethod(mmCls, NSSelectorFromString(MD_OBF_STR("viewDidLoad")));
-        MDShieldProtectHostMethod(mmCls, NSSelectorFromString(MD_OBF_STR("switchChanged:")));
+        MDShieldProtectHostMethod(mmCls, NSSelectorFromString(MD_OBF_STR("_0x927333b:")));
     }
-    Class tsPinCls = NSClassFromString(MD_OBF_STR("TserverPinning"));
+    Class tsPinCls = NSClassFromString(MD_OBF_STR("_0x81eac0b"));
     if (tsPinCls) {
         MDShieldProtectHostMethod(tsPinCls, NSSelectorFromString(MD_OBF_STR("URLSession:didReceiveChallenge:completionHandler:")));
     }
-    Class tsAuthCls = NSClassFromString(MD_OBF_STR("TserverAuth"));
+    Class tsAuthCls = NSClassFromString(MD_OBF_STR("_0x81421db"));
     if (tsAuthCls) {
-        MDShieldProtectHostMethod(tsAuthCls, NSSelectorFromString(MD_OBF_STR("activateKey:sessionToken:completion:")));
-        MDShieldProtectHostMethod(tsAuthCls, NSSelectorFromString(MD_OBF_STR("bootstrapWithCompletion:")));
-        MDShieldProtectHostMethod(tsAuthCls, NSSelectorFromString(MD_OBF_STR("verifyWithCompletion:")));
+        MDShieldProtectHostMethod(tsAuthCls, NSSelectorFromString(MD_OBF_STR("_0x826609f:sessionToken:completion:")));
+        MDShieldProtectHostMethod(tsAuthCls, NSSelectorFromString(MD_OBF_STR("_0x82e3f54:")));
+        MDShieldProtectHostMethod(tsAuthCls, NSSelectorFromString(MD_OBF_STR("_0x82b67b7:")));
     }
-    Class tsCryptoCls = NSClassFromString(MD_OBF_STR("TserverCrypto"));
+    Class tsCryptoCls = NSClassFromString(MD_OBF_STR("_0x81ba741"));
     if (tsCryptoCls) {
-        MDShieldProtectHostMethod(tsCryptoCls, NSSelectorFromString(MD_OBF_STR("verifyResponse:apiSecret:requiredSignatureScope:")));
-        MDShieldProtectHostMethod(tsCryptoCls, NSSelectorFromString(MD_OBF_STR("decryptTransportEnvelopeV3:rawKey:sessionId:direction:method:path:nonce:statusCode:")));
+        MDShieldProtectHostMethod(tsCryptoCls, NSSelectorFromString(MD_OBF_STR("_0x8230bcd:_0x82c27f3:_0x829d79d:")));
+        MDShieldProtectHostMethod(tsCryptoCls, NSSelectorFromString(MD_OBF_STR("_0x82f3ca4:rawKey:sessionId:direction:method:path:nonce:statusCode:")));
     }
-    Class tsGateCls = NSClassFromString(MD_OBF_STR("TserverGateUI"));
+    Class tsGateCls = NSClassFromString(MD_OBF_STR("_0x8131626"));
     if (tsGateCls) {
-        MDShieldProtectHostMethod(tsGateCls, NSSelectorFromString(MD_OBF_STR("completeValidResult:")));
-        MDShieldProtectHostMethod(tsGateCls, NSSelectorFromString(MD_OBF_STR("isValidStatus:")));
+        MDShieldProtectHostMethod(tsGateCls, NSSelectorFromString(MD_OBF_STR("_0x828f8cb:")));
+        MDShieldProtectHostMethod(tsGateCls, NSSelectorFromString(MD_OBF_STR("_0x82a3ff0:")));
     }
-    Class tsFridaCls = NSClassFromString(MD_OBF_STR("TserverFridaGuard"));
+    Class tsFridaCls = NSClassFromString(MD_OBF_STR("_0x8186562"));
     if (tsFridaCls) {
-        MDShieldProtectHostMethod(tsFridaCls, NSSelectorFromString(MD_OBF_STR("enforceAndTerminateIfPresent")));
+        MDShieldProtectHostMethod(tsFridaCls, NSSelectorFromString(MD_OBF_STR("_0x825c379")));
     }
     MDShieldMarkObjCWatchesArmed();
 }

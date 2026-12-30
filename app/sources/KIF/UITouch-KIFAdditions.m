@@ -1,4 +1,3 @@
-
 #import "UITouch-KIFAdditions.h"
 #import <objc/runtime.h>
 
@@ -12,28 +11,45 @@
   if (self == nil)
     return nil;
 
-  [self setWindow:window];
-  [self _setLocationInWindow:point resetPrevious:YES];
+  if ([self respondsToSelector:@selector(setWindow:)]) {
+    [self setWindow:window];
+  }
+  if ([self respondsToSelector:@selector(_setLocationInWindow:resetPrevious:)]) {
+    [self _setLocationInWindow:point resetPrevious:YES];
+  }
 
   UIView *hitTestView = view;
 
-  [self setView:hitTestView];
-  [self setPhase:UITouchPhaseBegan];
+  if ([self respondsToSelector:@selector(setView:)]) {
+    [self setView:hitTestView];
+  }
+  if ([self respondsToSelector:@selector(setPhase:)]) {
+    [self setPhase:UITouchPhaseBegan];
+  }
   if (![[NSProcessInfo processInfo] isiOSAppOnMac] &&
       ![[NSProcessInfo processInfo] isMacCatalystApp])
   {
-    [self _setIsTapToClick:NO];
+    if ([self respondsToSelector:@selector(_setIsTapToClick:)]) {
+      [self _setIsTapToClick:NO];
+    }
   }
   else
   {
-    [self _setIsFirstTouchForView:YES];
-    [self setIsTap:NO];
+    if ([self respondsToSelector:@selector(_setIsFirstTouchForView:)]) {
+      [self _setIsFirstTouchForView:YES];
+    }
+    if ([self respondsToSelector:@selector(setIsTap:)]) {
+      [self setIsTap:NO];
+    }
   }
 
-  [self setTimestamp:[[NSProcessInfo processInfo] systemUptime]];
+  if ([self respondsToSelector:@selector(setTimestamp:)]) {
+    [self setTimestamp:[[NSProcessInfo processInfo] systemUptime]];
+  }
 
-  if ([self respondsToSelector:@selector(setGestureView:)])
+  if ([self respondsToSelector:@selector(setGestureView:)]) {
     [self setGestureView:hitTestView];
+  }
 
   [self kif_setHidEvent];
   return self;
@@ -45,36 +61,57 @@
   if (self == nil)
     return nil;
 
-  NSArray *scenes =
-      [[[UIApplication sharedApplication] connectedScenes] allObjects];
+  UIApplication *app = [UIApplication sharedApplication];
+  NSArray *scenes = nil;
+  if (app && [app respondsToSelector:@selector(connectedScenes)]) {
+    scenes = [[app connectedScenes] allObjects];
+  }
 
-  NSArray *windows = [[scenes objectAtIndex:0] windows];
+  id firstScene = [scenes firstObject];
+  NSArray *windows = [firstScene respondsToSelector:@selector(windows)] ? [firstScene windows] : nil;
   UIWindow *window = [windows lastObject];
   CGPoint point = CGPointMake(0, 0);
 
-  [self setWindow:window];
-  [self _setLocationInWindow:point resetPrevious:YES];
+  if ([self respondsToSelector:@selector(setWindow:)]) {
+    [self setWindow:window];
+  }
+  if ([self respondsToSelector:@selector(_setLocationInWindow:resetPrevious:)]) {
+    [self _setLocationInWindow:point resetPrevious:YES];
+  }
 
   UIView *hitTestView = [window hitTest:point withEvent:nil];
 
-  [self setView:hitTestView];
-  [self setPhase:UITouchPhaseEnded];
+  if ([self respondsToSelector:@selector(setView:)]) {
+    [self setView:hitTestView];
+  }
+  if ([self respondsToSelector:@selector(setPhase:)]) {
+    [self setPhase:UITouchPhaseEnded];
+  }
 
   if (![[NSProcessInfo processInfo] isiOSAppOnMac] &&
       ![[NSProcessInfo processInfo] isMacCatalystApp])
   {
-    [self _setIsTapToClick:NO];
+    if ([self respondsToSelector:@selector(_setIsTapToClick:)]) {
+      [self _setIsTapToClick:NO];
+    }
   }
   else
   {
-    [self _setIsFirstTouchForView:YES];
-    [self setIsTap:NO];
+    if ([self respondsToSelector:@selector(_setIsFirstTouchForView:)]) {
+      [self _setIsFirstTouchForView:YES];
+    }
+    if ([self respondsToSelector:@selector(setIsTap:)]) {
+      [self setIsTap:NO];
+    }
   }
 
-  [self setTimestamp:[[NSProcessInfo processInfo] systemUptime]];
+  if ([self respondsToSelector:@selector(setTimestamp:)]) {
+    [self setTimestamp:[[NSProcessInfo processInfo] systemUptime]];
+  }
 
-  if ([self respondsToSelector:@selector(setGestureView:)])
+  if ([self respondsToSelector:@selector(setGestureView:)]) {
     [self setGestureView:hitTestView];
+  }
 
   [self kif_setHidEvent];
   return self;
@@ -82,21 +119,32 @@
 
 - (void)setLocationInWindow:(CGPoint)location
 {
-  [self setTimestamp:[[NSProcessInfo processInfo] systemUptime]];
-  [self _setLocationInWindow:location resetPrevious:NO];
+  if ([self respondsToSelector:@selector(setTimestamp:)]) {
+    [self setTimestamp:[[NSProcessInfo processInfo] systemUptime]];
+  }
+  if ([self respondsToSelector:@selector(_setLocationInWindow:resetPrevious:)]) {
+    [self _setLocationInWindow:location resetPrevious:NO];
+  }
 }
 
 - (void)setPhaseAndUpdateTimestamp:(UITouchPhase)phase
 {
-  [self setTimestamp:[[NSProcessInfo processInfo] systemUptime]];
-  [self setPhase:phase];
+  if ([self respondsToSelector:@selector(setTimestamp:)]) {
+    [self setTimestamp:[[NSProcessInfo processInfo] systemUptime]];
+  }
+  if ([self respondsToSelector:@selector(setPhase:)]) {
+    [self setPhase:phase];
+  }
 }
 
 - (void)kif_setHidEvent
 {
+  if (![self respondsToSelector:@selector(_setHidEvent:)]) return;
   IOHIDEventRef event = kif_IOHIDEventWithTouches(@[ self ]);
-  [self _setHidEvent:event];
-  CFRelease(event);
+  if (event != NULL) {
+    [self _setHidEvent:event];
+    CFRelease(event);
+  }
 }
 
 @end
