@@ -74,15 +74,18 @@ struct MDObfString {
         }
     }
 
-    __attribute__((always_inline)) inline std::string decode() const {
+    // Zero-allocation stack decode for constructors and hot verification paths.
+    __attribute__((always_inline)) inline void decodeC(char * _Nonnull outBuf, size_t cap) const {
+        if (cap == 0) return;
         const uint8_t *src = enc;
         uint64_t rtSeed = Seed;
 #if defined(__GNUC__) || defined(__clang__)
         __asm__ __volatile__("" : "+r"(src), "+r"(rtSeed) : : "memory");
 #endif
-        std::string out(N > 0 ? N - 1 : 0, '\0');
+        const size_t payload = (N > 0) ? (N - 1u) : 0u;
+        const size_t lim = payload < (cap - 1u) ? payload : (cap - 1u);
         uint64_t st = rtSeed ^ 0xBF58476D1CE4E5B9ULL;
-        for (size_t i = 0; i + 1 < N; i++) {
+        for (size_t i = 0; i < lim; i++) {
             uint64_t ks = splitMix64(rtSeed ^ (static_cast<uint64_t>(i) * 0x9E3779B97F4A7C15ULL) ^ st);
             uint8_t k0 = static_cast<uint8_t>(ks & 0xFFu);
             uint8_t k1 = static_cast<uint8_t>((ks >> 8) & 0xFFu);
@@ -97,28 +100,29 @@ struct MDObfString {
             c = rotl8(c, r2);
             c = static_cast<uint8_t>((static_cast<uint32_t>(c) + 256u - static_cast<uint32_t>(k1)) & 0xFFu);
             c = rotr8(c, r1);
-            out[i] = static_cast<char>(c ^ k0);
+            outBuf[i] = static_cast<char>(c ^ k0);
             st = splitMix64(st ^ ks ^ (static_cast<uint64_t>(eb) * 0x94D049BB133111EBULL));
         }
+        outBuf[lim] = '\0';
+    }
+
+    __attribute__((always_inline)) inline std::string decode() const {
+        char tmp[N > 0 ? N : 1];
+        decodeC(tmp, sizeof(tmp));
+        std::string out(tmp, (N > 0) ? (N - 1u) : 0u);
+        volatile char *p = tmp;
+        for (size_t i = 0; i < sizeof(tmp); i++) p[i] = 0;
         return out;
     }
 
-    __attribute__((always_inline)) inline void decodeC(char * _Nonnull outBuf, size_t cap) const {
-        std::string s = decode();
-        size_t n = (cap > 0) ? (s.size() < cap - 1 ? s.size() : cap - 1) : 0;
-        for (size_t i = 0; i < n; i++) outBuf[i] = s[i];
-        if (cap > 0) outBuf[n] = '\0';
-        volatile char *p = const_cast<char *>(s.data());
-        for (size_t i = 0; i < s.size(); i++) p[i] = 0;
-    }
-
     __attribute__((always_inline)) inline NSString * _Nonnull ns() const {
-        std::string s = decode();
-        NSString *res = [[NSString alloc] initWithBytes:s.data()
-                                                 length:s.size()
+        char tmp[N > 0 ? N : 1];
+        decodeC(tmp, sizeof(tmp));
+        NSString *res = [[NSString alloc] initWithBytes:tmp
+                                                 length:(N > 0 ? N - 1u : 0u)
                                                encoding:NSUTF8StringEncoding];
-        volatile char *p = const_cast<char *>(s.data());
-        for (size_t i = 0; i < s.size(); i++) p[i] = 0;
+        volatile char *p = tmp;
+        for (size_t i = 0; i < sizeof(tmp); i++) p[i] = 0;
         return res ?: @"";
     }
 };
@@ -181,13 +185,23 @@ static __attribute__((always_inline)) inline BOOL MDShieldOpcodeClean(const void
     uint32_t i0 = ins[0];
     uint32_t i1 = ins[1];
     uint32_t i2 = ins[2];
-    if (i0 == 0xD65F03C0u) return NO;
-    if (i1 == 0xD65F03C0u &&
+    // Immediate RET / RETAA / RETAB
+    if ((i0 & 0xFFFFFC1Fu) == 0xD65F0000u || i0 == 0xD65F0BFFu || i0 == 0xD65F0FFFu) return NO;
+    // MOV w0/x0, #imm; RET
+    if (((i1 & 0xFFFFFC1Fu) == 0xD65F0000u || i1 == 0xD65F0BFFu || i1 == 0xD65F0FFFu) &&
         ((i0 & 0xFFE0001Fu) == 0x52800000u || (i0 & 0xFFE0001Fu) == 0xD2800000u ||
          (i0 & 0xFFE0001Fu) == 0x12800000u)) return NO;
+    // Unconditional branch at +0
     if ((i0 & 0xFC000000u) == 0x14000000u) return NO;
-    if ((i0 & 0xFFE0001Fu) == 0xD4200000u || (i1 & 0xFFE0001Fu) == 0xD4200000u) return NO;
-    if ((i0 == 0x58000050u && i1 == 0xD61F0200u) || (i0 == 0x58000051u && i1 == 0xD61F0220u)) return NO;
+    // Software traps BRK / HLT / UDF at +0/+4
+    if ((i0 & 0xFFE0001Fu) == 0xD4200000u || (i1 & 0xFFE0001Fu) == 0xD4200000u ||
+        (i0 & 0xFFE0001Fu) == 0xD4400000u || (i1 & 0xFFE0001Fu) == 0xD4400000u ||
+        (i0 & 0xFFFF0000u) == 0x00000000u || (i1 & 0xFFFF0000u) == 0x00000000u) return NO;
+    // PC-literal LDR Xn, #imm; BR/BLR Xn
+    if ((i0 & 0xFF000000u) == 0x58000000u &&
+        ((i1 & 0xFFFFFC1Fu) == 0xD61F0000u || (i1 & 0xFFFFFC1Fu) == 0xD63F0000u ||
+         (i1 & 0xFFFFFC1Fu) == 0xD61F081Fu || (i1 & 0xFFFFFC1Fu) == 0xD61F0C1Fu)) return NO;
+    // NOP + RET
     if (i0 == 0xD503201Fu && (i1 == 0xD65F03C0u || i2 == 0xD65F03C0u)) return NO;
 #endif
     return YES;

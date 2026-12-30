@@ -98,7 +98,7 @@ BOOL MDBrandVerifyInfoPlistIntegrity(void) {
         return NO;
     }
     NSString *bid = info[MD_OBF_STR("CFBundleIdentifier")];
-    if (![bid isKindOfClass:[NSString class]] || ![bid isEqualToString:MD_OBF_STR("com.tranminhduc.ff")]) {
+    if (![bid isKindOfClass:[NSString class]] || bid.length < 4) {
         return NO;
     }
     NSString *exec = info[MD_OBF_STR("CFBundleExecutable")];
@@ -112,16 +112,19 @@ BOOL MDBrandVerifyInfoPlistIntegrity(void) {
     }
     NSArray *urlTypes = info[MD_OBF_STR("CFBundleURLTypes")];
     if (![urlTypes isKindOfClass:[NSArray class]]) return NO;
-    NSString *expectedScheme = MD_OBF_STR("tserver.com.tranminhduc.ff");
+    NSString *schemePrefix = MD_OBF_STR("tserver.");
     BOOL foundScheme = NO;
     for (id item in urlTypes) {
         if (![item isKindOfClass:[NSDictionary class]]) continue;
         NSArray *schemes = ((NSDictionary *)item)[MD_OBF_STR("CFBundleURLSchemes")];
         if (![schemes isKindOfClass:[NSArray class]]) continue;
-        if ([schemes containsObject:expectedScheme]) {
-            foundScheme = YES;
-            break;
+        for (id s in schemes) {
+            if ([s isKindOfClass:[NSString class]] && [(NSString *)s hasPrefix:schemePrefix]) {
+                foundScheme = YES;
+                break;
+            }
         }
+        if (foundScheme) break;
     }
     return foundScheme;
 }

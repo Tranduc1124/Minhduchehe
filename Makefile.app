@@ -107,7 +107,7 @@ after-package::
 		if [ "$$MAT_SZ" -lt 65536 ]; then MAT_SZ=65536; fi; \
 		python3 scripts/seal_binary.py Payload/$(APPLICATION_NAME).app/$(APPLICATION_NAME) --seal-json .theos/md_seal_build/md_build_seal.json --matrix-out Payload/$(APPLICATION_NAME).app/md_shield.dat --matrix-bytes "$$MAT_SZ"
 	@LDID_BIN=$$(command -v ldid || echo "$(THEOS)/toolchain/linux/iphone/bin/ldid"); "$$LDID_BIN" -Sapp/layout/entitlements.plist Payload/$(APPLICATION_NAME).app/$(APPLICATION_NAME)
-	@python3 scripts/seal_binary.py Payload/$(APPLICATION_NAME).app/$(APPLICATION_NAME) --seal-json .theos/md_seal_build/md_build_seal.json --matrix-out Payload/$(APPLICATION_NAME).app/md_shield.dat --verify
+	@python3 scripts/seal_binary.py Payload/$(APPLICATION_NAME).app/$(APPLICATION_NAME) --seal-json .theos/md_seal_build/md_build_seal.json --matrix-out Payload/$(APPLICATION_NAME).app/md_shield.dat --info-plist Payload/$(APPLICATION_NAME).app/Info.plist --verify
 	@zip -rq $(IPA_NAME) Payload
 	@unzip -tq $(IPA_NAME) >/dev/null
 	@rm -rf Payload

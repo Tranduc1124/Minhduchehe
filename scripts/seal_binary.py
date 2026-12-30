@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Post-link Mach-O multi-section, load-command & bundle matrix sealer/verifier."""
+"""Post-link Mach-O multi-section, signing-invariant LC & bundle matrix sealer/verifier."""
 import argparse
 import glob
 import hashlib
 import hmac
 import json
 import os
+import plistlib
 import struct
 import sys
 
@@ -13,8 +14,8 @@ FAT_MAGIC = 0xCAFEBABE
 FAT_CIGAM = 0xBEBAFECA
 MH_MAGIC_64 = 0xFEEDFACF
 LC_SEGMENT_64 = 0x19
-LC_UUID = 0x1B
-LC_CODE_SIGNATURE = 0x1D
+LC_LOAD_DYLINKER = 0x0E
+LC_MAIN = 0x80000028
 
 DYLIB_AND_RPATH_CMDS = {
     0x0C,              # LC_LOAD_DYLIB
@@ -27,13 +28,57 @@ DYLIB_AND_RPATH_CMDS = {
 
 IMMUTABLE_TEXT_SECTIONS = (
     "__text",
+    "__tscore",
     "__cstring",
     "__const",
     "__ustring",
     "__objc_methname",
     "__objc_classname",
     "__objc_methtype",
+    "__objc_methlist",
 )
+
+# Selectors intentionally wrapped by TserverCallbackBridge at runtime: must NEVER be watched.
+FORBIDDEN_SWIZZLED_SELECTORS = {
+    "application:didFinishLaunchingWithOptions:",
+    "application:openURL:options:",
+    "application:openURL:sourceApplication:annotation:",
+    "application:handleOpenURL:",
+    "scene:openURLContexts:",
+    "scene:willConnectToSession:options:",
+}
+
+# Must stay in sync with MDLicenseManager.mm MDShieldProtectHostMethod registrations.
+WATCHED_OBJC_METHODS = [
+    ("MDLicenseManager", "ensureConfigured"),
+    ("MDLicenseManager", "isAuthorized"),
+    ("MDLicenseManager", "refreshMetadataFromSDK"),
+    ("MDLicenseManager", "clearAuthorizationState"),
+    ("MDLicenseManager", "startWithAuthorizedHandler:revokedHandler:"),
+    ("MainApplicationDelegate", "applicationDidBecomeActive:"),
+    ("MainApplicationDelegate", "showMainTabsAnimated:"),
+    ("MainApplicationDelegate", "showGateBackdrop"),
+    ("MainApplicationDelegate", "buildMainTabController"),
+    ("GameViewController", "actionTapped"),
+    ("GameViewController", "presentBootLogAndStart"),
+    ("GameViewController", "startHUDForRequest:"),
+    ("ESP_View", "updateFrame"),
+    ("ESP_View", "renderESPWithBuffers:viewWidth:viewHeight:matrixVpWidth:matrixVpHeight:screenCenter:"),
+    ("ESPAimViewController", "toggleChangedForKey:isOn:"),
+    ("SettingsViewController", "stopESP"),
+    ("LaunchOptionsViewController", "switchChanged:"),
+    ("ModMenuViewController", "viewDidLoad"),
+    ("ModMenuViewController", "switchChanged:"),
+    ("TserverPinning", "URLSession:didReceiveChallenge:completionHandler:"),
+    ("TserverAuth", "activateKey:sessionToken:completion:"),
+    ("TserverAuth", "bootstrapWithCompletion:"),
+    ("TserverAuth", "verifyWithCompletion:"),
+    ("TserverCrypto", "verifyResponse:apiSecret:requiredSignatureScope:"),
+    ("TserverCrypto", "decryptTransportEnvelopeV3:rawKey:sessionId:direction:method:path:nonce:statusCode:"),
+    ("TserverGateUI", "completeValidResult:"),
+    ("TserverGateUI", "isValidStatus:"),
+    ("TserverFridaGuard", "enforceAndTerminateIfPresent"),
+]
 
 
 def compute_bundle_matrix_digest(mat_path: str) -> tuple[bytes, int]:
@@ -59,7 +104,7 @@ def generate_matrix_blob(out_path: str, byte_len: int, key32: bytes, salt32: byt
     with open(out_path, "wb") as f:
         remaining = byte_len
         counter = 0
-        chunk_seed = hashlib.sha256(key32 + b":MD-MATRIX-V5:" + salt32).digest()
+        chunk_seed = hashlib.sha256(key32 + b":MD-MATRIX-V6:" + salt32).digest()
         while remaining > 0:
             batch = min(remaining, 65536)
             data = hashlib.shake_256(chunk_seed + counter.to_bytes(8, "little")).digest(batch)
@@ -71,18 +116,21 @@ def generate_matrix_blob(out_path: str, byte_len: int, key32: bytes, salt32: byt
 
 
 def parse_slice_and_lc_digest(buf: bytes | bytearray, slice_off: int, build_salt: bytes):
-    magic, cputype, cpusubtype, filetype, ncmds, _, flags, _ = struct.unpack_from("<IIIIIIII", buf, slice_off)
+    magic, cputype, cpusubtype, filetype, ncmds, _, _, _ = struct.unpack_from("<IIIIIIII", buf, slice_off)
     if magic != MH_MAGIC_64:
         raise ValueError(f"Unsupported Mach-O magic 0x{magic:08x} at 0x{slice_off:x}")
 
     cmd_off = slice_off + 32
     text_sections = {}
+    segments = {}
+    all_sections = {}
     seal_sec_range = None
 
     lc_h = hashlib.sha256()
     lc_h.update(build_salt)
-    lc_h.update(struct.pack("<IIIII", magic, cputype, cpusubtype, filetype, flags))
-    non_sig_cmds = 0
+    lc_h.update(struct.pack("<IIII", magic, cputype, cpusubtype, filetype))
+    seg_cnt = 0
+    meta_cnt = 0
     load_dylib_cnt = 0
 
     for _ in range(ncmds):
@@ -93,29 +141,33 @@ def parse_slice_and_lc_digest(buf: bytes | bytearray, slice_off: int, build_salt
         if cmd == LC_SEGMENT_64:
             seg_raw = buf[cmd_off + 8 : cmd_off + 24]
             segname = seg_raw.split(b"\x00", 1)[0].decode("ascii", "ignore")
+            vmaddr, vmsize, fileoff, filesize = struct.unpack_from("<QQQQ", buf, cmd_off + 24)
+            segments[segname] = (vmaddr, vmsize, slice_off + fileoff, filesize)
             nsects = struct.unpack_from("<I", buf, cmd_off + 64)[0]
             sect_off = cmd_off + 72
             for _s in range(nsects):
                 secname = buf[sect_off : sect_off + 16].split(b"\x00", 1)[0].decode("ascii", "ignore")
-                _, size, file_off = struct.unpack_from("<QQI", buf, sect_off + 32)
+                addr, size, file_off = struct.unpack_from("<QQI", buf, sect_off + 32)
+                all_sections[(segname, secname)] = (addr, size, slice_off + file_off)
                 if segname == "__TEXT" and secname in IMMUTABLE_TEXT_SECTIONS:
                     text_sections[secname] = (slice_off + file_off, size)
                 elif segname == "__DATA" and secname == "__data":
                     seal_sec_range = (slice_off + file_off, size)
                 sect_off += 80
             if segname != "__LINKEDIT":
-                non_sig_cmds += 1
+                seg_cnt += 1
                 lc_h.update(buf[cmd_off : cmd_off + cmdsize])
-        elif cmd not in (LC_CODE_SIGNATURE, LC_UUID):
-            non_sig_cmds += 1
-            if cmd in DYLIB_AND_RPATH_CMDS:
-                load_dylib_cnt += 1
+        elif cmd in (LC_MAIN, LC_LOAD_DYLINKER):
+            meta_cnt += 1
+            lc_h.update(buf[cmd_off : cmd_off + cmdsize])
+        elif cmd in DYLIB_AND_RPATH_CMDS:
+            load_dylib_cnt += 1
             lc_h.update(buf[cmd_off : cmd_off + cmdsize])
 
         cmd_off += cmdsize
 
-    lc_h.update(struct.pack("<II", non_sig_cmds, load_dylib_cnt))
-    return text_sections, seal_sec_range, lc_h.digest(), non_sig_cmds, load_dylib_cnt
+    lc_h.update(struct.pack("<III", seg_cnt, meta_cnt, load_dylib_cnt))
+    return text_sections, seal_sec_range, lc_h.digest(), seg_cnt, meta_cnt, load_dylib_cnt, segments, all_sections
 
 
 def compute_text_digest(buf: bytes | bytearray, text_sections: dict, build_salt: bytes):
@@ -135,6 +187,248 @@ def xor_field(val: bytes, dyn_mask: bytes, rot: int, bias: int, step: int) -> by
     return bytes(val[i] ^ dyn_mask[(i + rot) & 31] ^ ((bias + i * step) & 0xFF) for i in range(32))
 
 
+def arm64_prologue_check(buf: bytes | bytearray, foff: int, fn_va: int, text_start: int, text_end: int) -> tuple[bool, str]:
+    """Mirror MDShield MDFunctionPrologueOK 8-instruction ARM64 prologue verifier."""
+    if foff is None or foff + 16 > len(buf):
+        return False, "BAD_VA"
+    if fn_va < text_start or fn_va + 16 > text_end:
+        return False, "OUT_OF_TEXT"
+
+    def is_ret(w: int) -> bool:
+        return ((w & 0xFFFFFC1F) == 0xD65F0000) or w in (0xD65F0BFF, 0xD65F0FFF)
+
+    def is_cond(w: int) -> bool:
+        if (w & 0xFF000010) == 0x54000000:
+            return (w & 0x0F) < 0x0E
+        if (w & 0x7E000000) == 0x34000000:
+            return (w & 0x1F) != 31
+        if (w & 0x7E000000) == 0x36000000:
+            return (w & 0x1F) != 31
+        return False
+
+    def is_frame_commit(w: int) -> bool:
+        return (
+            (w & 0xFF8003FF) == 0xD10003FF
+            or (w & 0xFFC003E0) == 0xA98003E0
+            or (w & 0xFFC003E0) == 0x6D8003E0
+            or (w & 0xFFC07FFF) == 0xA9007BFD
+            or (w & 0xFFC003FF) == 0x910003FD
+        )
+
+    def match_uncond_ind(w: int):
+        if (w & 0xFFFFFC1F) in (0xD61F0000, 0xD61F081F, 0xD61F0C1F):
+            return (w >> 5) & 0x1F
+        if (w & 0xFFFFFC00) in (0xD71F0800, 0xD71F0C00):
+            return (w >> 5) & 0x1F
+        return None
+
+    def match_any_ind(w: int):
+        r = match_uncond_ind(w)
+        if r is not None:
+            return r
+        if (w & 0xFFFFFC1F) in (0xD63F0000, 0xD63F081F, 0xD63F0C1F):
+            return (w >> 5) & 0x1F
+        if (w & 0xFFFFFC00) in (0xD73F0800, 0xD73F0C00):
+            return (w >> 5) & 0x1F
+        return None
+
+    avail = min(32, text_end - fn_va, len(buf) - foff)
+    raw_insns = avail // 4
+    if raw_insns < 3:
+        return False, "TOO_SHORT"
+    w = list(struct.unpack_from(f"<{raw_insns}I", buf, foff))
+
+    if is_ret(w[0]):
+        return False, "RET_AT_0"
+    if is_ret(w[1]) and ((w[0] & 0xFFE0001F) in (0x52800000, 0xD2800000, 0x12800000)):
+        return False, "MOV_RET"
+    if (w[0] & 0xFC000000) == 0x14000000:
+        return False, "B_AT_0"
+    if w[0] == 0xD503201F and (is_ret(w[1]) or is_ret(w[2])):
+        return False, "NOP_RET"
+
+    eff = raw_insns
+    seen_cond_pre = False
+    for k in range(raw_insns):
+        op = w[k]
+        if is_ret(op):
+            eff = k
+            break
+        if match_uncond_ind(op) is not None:
+            eff = k + 1
+            break
+        is_b = (op & 0xFC000000) == 0x14000000
+        is_bl = (op & 0xFC000000) == 0x94000000
+        if is_b or is_bl:
+            imm26 = op & 0x03FFFFFF
+            swords = (imm26 - 0x04000000) if (imm26 & 0x02000000) else imm26
+            tgt = fn_va + k * 4 + swords * 4
+            if tgt < text_start or tgt >= text_end:
+                return False, f"BRANCH_OOB@{k}"
+            if is_b and (tgt < fn_va or tgt >= fn_va + raw_insns * 4):
+                eff = k + 1
+                break
+        if not seen_cond_pre:
+            if (op & 0xFFE0001F) in (0xD4200000, 0xD4400000) or (op & 0xFFFF0000) == 0:
+                return False, f"TRAP@{k}"
+        if is_cond(op):
+            seen_cond_pre = True
+
+    seen_cond = False
+    frame_committed = False
+    for k in range(eff):
+        w0 = w[k]
+        if (w0 & 0xFF000000) == 0x58000000:
+            treg = w0 & 0x1F
+            if treg < 31:
+                for step in range(1, min(4, eff - k)):
+                    wk = w[k + step]
+                    if match_any_ind(wk) == treg:
+                        return False, f"LDR_IND@{k}"
+                    if (wk & 0xFFE0FFE0) == 0xAA0003E0:
+                        rm = (wk >> 16) & 0x1F
+                        rd = wk & 0x1F
+                        if rm == treg and rd < 31:
+                            treg = rd
+        if not frame_committed and not seen_cond and (w0 & 0x9F000000) == 0x90000000:
+            areg = w0 & 0x1F
+            if areg < 31:
+                for d1 in range(1, min(3, eff - k)):
+                    w1 = w[k + d1]
+                    if is_cond(w1) or is_frame_commit(w1):
+                        break
+                    is_add = (w1 & 0xFFC00000) == 0x91000000 and ((w1 >> 5) & 0x1F) == areg
+                    is_ldr = (w1 & 0xFFC00000) == 0xF9400000 and ((w1 >> 5) & 0x1F) == areg
+                    if is_add or is_ldr:
+                        mreg = w1 & 0x1F
+                        if mreg < 31:
+                            for d2 in range(1, min(3, eff - k - d1)):
+                                w2 = w[k + d1 + d2]
+                                if is_cond(w2) or is_frame_commit(w2):
+                                    break
+                                if match_uncond_ind(w2) == mreg:
+                                    return False, f"ADRP_IND@{k}"
+        if is_cond(w0):
+            seen_cond = True
+        if is_frame_commit(w0):
+            frame_committed = True
+    return True, "OK"
+
+
+def verify_watched_objc_methods(buf: bytes | bytearray, segments: dict, all_sections: dict, label: str):
+    """Build-time gate ensuring every watched ObjC method exists, is non-swizzled, and passes prologue checks."""
+    if "__TEXT" not in segments:
+        raise RuntimeError(f"[{label}] Missing __TEXT segment")
+    t_vm, t_vs, _, _ = segments["__TEXT"]
+    t_start, t_end = t_vm, t_vm + t_vs
+
+    def va_to_foff(va: int):
+        va &= 0x0000007FFFFFFFFF
+        for _, (vm, vs, foff, _) in segments.items():
+            if vm <= va < vm + vs:
+                return foff + (va - vm)
+        return None
+
+    def read_cstr(va: int):
+        foff = va_to_foff(va)
+        if foff is None:
+            return None
+        end = buf.find(b"\x00", foff)
+        return buf[foff:end].decode("utf-8", "replace") if end >= 0 else None
+
+    def parse_ml(ml_va: int):
+        res = {}
+        if not ml_va:
+            return res
+        foff = va_to_foff(ml_va)
+        if foff is None:
+            return res
+        entsize_flags, count = struct.unpack_from("<II", buf, foff)
+        is_small = (entsize_flags & 0x80000000) != 0
+        entsize = entsize_flags & 0xFFFF
+        off = foff + 8
+        cur_va = (ml_va & 0x0000007FFFFFFFFF) + 8
+        for _ in range(count):
+            if is_small:
+                nrel, _, irel = struct.unpack_from("<iii", buf, off)
+                nfoff = va_to_foff(cur_va + nrel)
+                sname = read_cstr(struct.unpack_from("<Q", buf, nfoff)[0]) if nfoff is not None else None
+                imp = (cur_va + 8) + irel
+                if sname:
+                    res[sname] = imp
+            else:
+                nva, _, iva = struct.unpack_from("<QQQ", buf, off)
+                sname = read_cstr(nva)
+                if sname:
+                    res[sname] = iva & 0x0000007FFFFFFFFF
+            off += entsize
+            cur_va += entsize
+        return res
+
+    objc_classes = {}
+    for seg in ("__DATA_CONST", "__DATA"):
+        if (seg, "__objc_classlist") in all_sections:
+            _, sz, foff = all_sections[(seg, "__objc_classlist")]
+            for i in range(sz // 8):
+                cva = struct.unpack_from("<Q", buf, foff + i * 8)[0]
+                cfoff = va_to_foff(cva)
+                if cfoff is None:
+                    continue
+                isa, _, _, _, bits = struct.unpack_from("<QQQQQ", buf, cfoff)
+                ro_foff = va_to_foff(bits & 0x00007FFFFFFFFFF8)
+                if ro_foff is None:
+                    continue
+                cname = read_cstr(struct.unpack_from("<Q", buf, ro_foff + 24)[0])
+                im = parse_ml(struct.unpack_from("<Q", buf, ro_foff + 32)[0])
+                cm = {}
+                mfoff = va_to_foff(isa)
+                if mfoff is not None:
+                    mro_foff = va_to_foff(struct.unpack_from("<Q", buf, mfoff + 32)[0] & 0x00007FFFFFFFFFF8)
+                    if mro_foff is not None:
+                        cm = parse_ml(struct.unpack_from("<Q", buf, mro_foff + 32)[0])
+                if cname:
+                    objc_classes[cname] = (im, cm)
+
+    for cname, sel in WATCHED_OBJC_METHODS:
+        if sel in FORBIDDEN_SWIZZLED_SELECTORS:
+            raise RuntimeError(f"[{label}] Forbidden callback-bridge selector in watch list: {cname}.{sel}")
+        if cname not in objc_classes:
+            raise RuntimeError(f"[{label}] Missing watched ObjC class: {cname}")
+        im, cm = objc_classes[cname]
+        imp = im.get(sel) or cm.get(sel)
+        if imp is None:
+            raise RuntimeError(f"[{label}] Missing watched ObjC selector: {cname}.{sel}")
+        foff = va_to_foff(imp)
+        ok, reason = arm64_prologue_check(buf, foff, imp, t_start, t_end)
+        if not ok:
+            raise RuntimeError(f"[{label}] Watched ObjC prologue check FAILED for {cname}.{sel} @ 0x{imp:x}: {reason}")
+
+    print(f"[seal_binary] WATCH_GATE_OK {label}: {len(WATCHED_OBJC_METHODS)}/{len(WATCHED_OBJC_METHODS)} ObjC watches verified")
+
+
+def verify_info_plist(plist_path: str):
+    if not os.path.isfile(plist_path):
+        raise RuntimeError(f"Missing Info.plist: {plist_path}")
+    with open(plist_path, "rb") as f:
+        pl = plistlib.load(f)
+    disp = pl.get("CFBundleDisplayName", "")
+    name = pl.get("CFBundleName", "")
+    bid = pl.get("CFBundleIdentifier", "")
+    exe = pl.get("CFBundleExecutable", "")
+    if not disp or disp != name or len(bid) < 4 or not exe:
+        raise RuntimeError(f"Info.plist basic integrity check failed: disp={disp!r} name={name!r} bid={bid!r} exe={exe!r}")
+    has_ts_scheme = False
+    for item in pl.get("CFBundleURLTypes", []):
+        if isinstance(item, dict):
+            for s in item.get("CFBundleURLSchemes", []):
+                if isinstance(s, str) and s.startswith("tserver."):
+                    has_ts_scheme = True
+                    break
+    if not has_ts_scheme:
+        raise RuntimeError("Info.plist missing tserver.* CFBundleURLSchemes entry")
+    print(f"[seal_binary] PLIST_GATE_OK: name={disp!r} exe={exe!r} bid={bid!r}")
+
+
 def seal_or_verify_slice(
     buf: bytearray,
     slice_off: int,
@@ -150,9 +444,16 @@ def seal_or_verify_slice(
     dyn_mask = bytes.fromhex(meta["dyn_mask"])
     seal_magic = bytes.fromhex(meta["seal_magic"])
 
-    text_sections, seal_sec_range, lc_digest, non_sig_cmds, dylib_cnt = parse_slice_and_lc_digest(
-        buf, slice_off, build_salt
-    )
+    (
+        text_sections,
+        seal_sec_range,
+        lc_digest,
+        seg_cnt,
+        meta_cnt,
+        dylib_cnt,
+        segments,
+        all_sections,
+    ) = parse_slice_and_lc_digest(buf, slice_off, build_salt)
     if "__text" not in text_sections:
         raise RuntimeError(f"[{label}] Missing __TEXT,__text section")
 
@@ -167,6 +468,8 @@ def seal_or_verify_slice(
     pos = buf.find(seal_magic, search_start, search_end)
     if pos < 0:
         raise RuntimeError(f"[{label}] Seal marker not found in slice")
+    if buf.find(seal_magic, pos + 1, search_end) >= 0:
+        raise RuntimeError(f"[{label}] Duplicate seal marker found in __DATA,__data")
 
     has_matrix = mat_size > 0
     effective_mat = mat_digest if has_matrix else (b"\x00" * 32)
@@ -179,16 +482,6 @@ def seal_or_verify_slice(
     exp_flag = meta["seal_flag"] & 0xFF
     exp_flags_field = (0x01 if has_matrix else 0x00) | 0x02
 
-    # struct MDBinarySealSlot layout (160 bytes total):
-    #   magic[16]       @ 0
-    #   sealedFlag[1]   @ 16
-    #   flags[1]        @ 17
-    #   reserved[6]     @ 18
-    #   textHashXor[32] @ 24
-    #   matHashXor[32]  @ 56
-    #   lcHashXor[32]   @ 88
-    #   hmacTag[32]     @ 120
-    #   matrixBytes[8]  @ 152
     if verify_only:
         got_flag = buf[pos + 16]
         got_flags_field = buf[pos + 17]
@@ -211,8 +504,9 @@ def seal_or_verify_slice(
                 f"lc_ok={got_lc_xor == exp_lc_xor}, text_ok={got_text_xor == exp_text_xor}, "
                 f"mat_ok={got_mat_xor == exp_mat_xor}, hmac_ok={got_hmac == auth_hmac})"
             )
+        verify_watched_objc_methods(buf, segments, all_sections, label)
         print(
-            f"[seal_binary] VERIFY_OK {label}: nonSigCmds={non_sig_cmds} dylibs={dylib_cnt} "
+            f"[seal_binary] VERIFY_OK {label}: segs={seg_cnt} meta={meta_cnt} dylibs={dylib_cnt} "
             f"sections={len(sizes_log)} mat={mat_size}B lc={lc_digest.hex()[:12]}"
         )
         return
@@ -228,7 +522,7 @@ def seal_or_verify_slice(
 
     print(
         f"[seal_binary] {label}: {' '.join(sizes_log[:3])} (+{max(0, len(sizes_log) - 3)} sects) "
-        f"cmds={non_sig_cmds}(libs={dylib_cnt}) matrix={mat_size}B sha256={text_digest.hex()[:16]}... "
+        f"segs={seg_cnt} libs={dylib_cnt} matrix={mat_size}B sha256={text_digest.hex()[:16]}... "
         f"sealed@0x{pos - slice_off:x}"
     )
 
@@ -239,7 +533,8 @@ def main():
     parser.add_argument("--seal-json", required=True, help="Path to build-time md_build_seal.json")
     parser.add_argument("--matrix-out", default="", help="Output or verified path for sealed matrix blob")
     parser.add_argument("--matrix-bytes", type=int, default=0, help="Size of matrix blob to generate")
-    parser.add_argument("--verify", action="store_true", help="Verify existing seal & matrix instead of writing")
+    parser.add_argument("--info-plist", default="", help="Optional Info.plist to validate during --verify")
+    parser.add_argument("--verify", action="store_true", help="Verify existing seal, watches & matrix")
     args = parser.parse_args()
 
     with open(args.seal_json, "r", encoding="utf-8") as f:
@@ -252,6 +547,8 @@ def main():
     if args.verify:
         if args.matrix_out:
             mat_digest, mat_size = compute_bundle_matrix_digest(args.matrix_out)
+        if args.info_plist:
+            verify_info_plist(args.info_plist)
     elif args.matrix_out and args.matrix_bytes > 0:
         mat_size = args.matrix_bytes
         mat_digest = generate_matrix_blob(args.matrix_out, mat_size, seal_key, build_salt)

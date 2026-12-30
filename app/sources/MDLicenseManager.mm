@@ -41,15 +41,22 @@ NSString * const MDLicenseDidChangeNotification = @"md.ev.lc";
     MDShieldProtectHostFunc((const void *)&MDShieldVerifyLive);
     MDShieldProtectHostFunc((const void *)&MDShieldVerifyRenderTick);
     MDShieldProtectHostFunc((const void *)&MDShieldSyncWithSDK);
+
     MDShieldProtectHostMethod(self.class, @selector(ensureConfigured));
     MDShieldProtectHostMethod(self.class, @selector(isAuthorized));
+    MDShieldProtectHostMethod(self.class, @selector(refreshMetadataFromSDK));
+    MDShieldProtectHostMethod(self.class, @selector(clearAuthorizationState));
     MDShieldProtectHostMethod(self.class, @selector(startWithAuthorizedHandler:revokedHandler:));
+
+    // Note: application:didFinishLaunchingWithOptions: and openURL: delegates are
+    // intentionally wrapped by TserverCallbackBridgePrepare() at runtime, so we
+    // watch non-wrapped lifecycle and UI transition entrypoints here.
     Class appDelCls = NSClassFromString(MD_OBF_STR("MainApplicationDelegate"));
     if (appDelCls) {
-        MDShieldProtectHostMethod(appDelCls, NSSelectorFromString(MD_OBF_STR("application:didFinishLaunchingWithOptions:")));
         MDShieldProtectHostMethod(appDelCls, NSSelectorFromString(MD_OBF_STR("applicationDidBecomeActive:")));
         MDShieldProtectHostMethod(appDelCls, NSSelectorFromString(MD_OBF_STR("showMainTabsAnimated:")));
         MDShieldProtectHostMethod(appDelCls, NSSelectorFromString(MD_OBF_STR("showGateBackdrop")));
+        MDShieldProtectHostMethod(appDelCls, NSSelectorFromString(MD_OBF_STR("buildMainTabController")));
     }
     Class gvcCls = NSClassFromString(MD_OBF_STR("GameViewController"));
     if (gvcCls) {
@@ -79,10 +86,6 @@ NSString * const MDLicenseDidChangeNotification = @"md.ev.lc";
         MDShieldProtectHostMethod(mmCls, NSSelectorFromString(MD_OBF_STR("viewDidLoad")));
         MDShieldProtectHostMethod(mmCls, NSSelectorFromString(MD_OBF_STR("switchChanged:")));
     }
-    Class hudDelCls = NSClassFromString(MD_OBF_STR("HUDMainApplicationDelegate"));
-    if (hudDelCls) {
-        MDShieldProtectHostMethod(hudDelCls, NSSelectorFromString(MD_OBF_STR("application:didFinishLaunchingWithOptions:")));
-    }
     Class tsPinCls = NSClassFromString(MD_OBF_STR("TserverPinning"));
     if (tsPinCls) {
         MDShieldProtectHostMethod(tsPinCls, NSSelectorFromString(MD_OBF_STR("URLSession:didReceiveChallenge:completionHandler:")));
@@ -91,10 +94,21 @@ NSString * const MDLicenseDidChangeNotification = @"md.ev.lc";
     if (tsAuthCls) {
         MDShieldProtectHostMethod(tsAuthCls, NSSelectorFromString(MD_OBF_STR("activateKey:sessionToken:completion:")));
         MDShieldProtectHostMethod(tsAuthCls, NSSelectorFromString(MD_OBF_STR("bootstrapWithCompletion:")));
+        MDShieldProtectHostMethod(tsAuthCls, NSSelectorFromString(MD_OBF_STR("verifyWithCompletion:")));
     }
     Class tsCryptoCls = NSClassFromString(MD_OBF_STR("TserverCrypto"));
     if (tsCryptoCls) {
         MDShieldProtectHostMethod(tsCryptoCls, NSSelectorFromString(MD_OBF_STR("verifyResponse:apiSecret:requiredSignatureScope:")));
+        MDShieldProtectHostMethod(tsCryptoCls, NSSelectorFromString(MD_OBF_STR("decryptTransportEnvelopeV3:rawKey:sessionId:direction:method:path:nonce:statusCode:")));
+    }
+    Class tsGateCls = NSClassFromString(MD_OBF_STR("TserverGateUI"));
+    if (tsGateCls) {
+        MDShieldProtectHostMethod(tsGateCls, NSSelectorFromString(MD_OBF_STR("completeValidResult:")));
+        MDShieldProtectHostMethod(tsGateCls, NSSelectorFromString(MD_OBF_STR("isValidStatus:")));
+    }
+    Class tsFridaCls = NSClassFromString(MD_OBF_STR("TserverFridaGuard"));
+    if (tsFridaCls) {
+        MDShieldProtectHostMethod(tsFridaCls, NSSelectorFromString(MD_OBF_STR("enforceAndTerminateIfPresent")));
     }
     MDShieldMarkObjCWatchesArmed();
 }
