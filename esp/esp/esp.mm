@@ -3668,7 +3668,7 @@ void ESPSyncFromPrefs(void) {
     if (fovSize < 5.0f)  fovSize = 120.0f;
     if (fovSize > 190.0f) fovSize = 190.0f;
 
-    isESP      = ESPPrefsBool(@"EnableESP", YES);
+    isESP      = ESPPrefsBool(@"EnableESP", NO);
     isESP2     = ESPPrefsBool(@"EnableESP2", NO);
     isBox      = ESPPrefsBool(@"Box", YES);
     boxMode    = (int)ESPPrefsFloat(@"BoxMode", 0.0f);
@@ -4706,7 +4706,7 @@ static inline uint64_t ESPPhaseNowUS(void) {
             }
         }
 
-        if (isCount) {
+        if (isCount && showVisuals) {
             NSString *countText;
             UIColor *countColor;
             CGFloat fontSize;
