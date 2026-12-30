@@ -83,11 +83,24 @@ NSString * const MDLicenseDidChangeNotification = @"md.ev.lc";
     if (hudDelCls) {
         MDShieldProtectHostMethod(hudDelCls, NSSelectorFromString(MD_OBF_STR("application:didFinishLaunchingWithOptions:")));
     }
+    Class tsPinCls = NSClassFromString(MD_OBF_STR("TserverPinning"));
+    if (tsPinCls) {
+        MDShieldProtectHostMethod(tsPinCls, NSSelectorFromString(MD_OBF_STR("URLSession:didReceiveChallenge:completionHandler:")));
+    }
+    Class tsAuthCls = NSClassFromString(MD_OBF_STR("TserverAuth"));
+    if (tsAuthCls) {
+        MDShieldProtectHostMethod(tsAuthCls, NSSelectorFromString(MD_OBF_STR("activateKey:sessionToken:completion:")));
+        MDShieldProtectHostMethod(tsAuthCls, NSSelectorFromString(MD_OBF_STR("bootstrapWithCompletion:")));
+    }
+    Class tsCryptoCls = NSClassFromString(MD_OBF_STR("TserverCrypto"));
+    if (tsCryptoCls) {
+        MDShieldProtectHostMethod(tsCryptoCls, NSSelectorFromString(MD_OBF_STR("verifyResponse:apiSecret:requiredSignatureScope:")));
+    }
     MDShieldMarkObjCWatchesArmed();
 }
 
 - (BOOL)isAuthorized {
-    return MDShieldVerifyLive(0x1002u);
+    return MDShieldInlineGateCheck() && MDShieldVerifyLive(0x1002u);
 }
 
 - (void)refreshMetadataFromSDK {

@@ -5,19 +5,11 @@
 
 // Fixed suite + file so settings survive restart / reinstall of tipa better than
 // process-local defaults alone. Legacy path is still read for migration.
-static NSString *const kPrefsSuiteName = @"com.tranminhduc.ff.settings";
-static NSString *const kPrefsFileName  = @"com.tranminhduc.ff.settings.plist";
-
-// The bundle id changed, so writes go to the suite above. This is the file the
-// previous id wrote, and it is read as a fallback so a reinstall keeps every
-// setting instead of resetting the user's ESP to defaults without saying so.
-//
-// Read-only. Nothing ever writes here again, and the old suite domain is merged
-// from it for the same reason -- NSUserDefaults keeps the old plist in the
-// defaults database long after the bundle id moves.
-static NSString *const kOldPrefsFileName = @"com.trminhduc.fifai.settings.plist";
-static NSString *const kOldPrefsSuiteName = @"com.trminhduc.fifai.settings";
-static NSString *const kLegacyPrefsPath = @"/var/mobile/Library/Preferences/com.hth.shared.plist";
+static inline NSString *MDPrefsSuiteName(void) { return MD_OBF_STR("com.tranminhduc.ff.settings"); }
+static inline NSString *MDPrefsFileName(void)  { return MD_OBF_STR("com.tranminhduc.ff.settings.plist"); }
+static inline NSString *MDOldPrefsFileName(void) { return MD_OBF_STR("com.trminhduc.fifai.settings.plist"); }
+static inline NSString *MDOldPrefsSuiteName(void) { return MD_OBF_STR("com.trminhduc.fifai.settings"); }
+static inline NSString *MDLegacyPrefsPath(void) { return MD_OBF_STR("/var/mobile/Library/Preferences/com.hth.shared.plist"); }
 
 static NSMutableDictionary *gCache = nil;
 static NSUserDefaults *gSuite = nil;
@@ -38,23 +30,21 @@ static BOOL gHasUnflushedWrites = NO;
 static NSArray<NSString *> *ESPPrefsCandidatePaths(void) {
     NSMutableArray<NSString *> *paths = [NSMutableArray array];
 
-    [paths addObject:[@"/var/mobile/Library/Preferences" stringByAppendingPathComponent:kPrefsFileName]];
-    // The old bundle id's file, right after the new one, so it is only reached
-    // when there is no new file yet. Read-only from here on.
-    [paths addObject:[@"/var/mobile/Library/Preferences" stringByAppendingPathComponent:kOldPrefsFileName]];
-    [paths addObject:kLegacyPrefsPath];
+    [paths addObject:[MD_OBF_STR("/var/mobile/Library/Preferences") stringByAppendingPathComponent:MDPrefsFileName()]];
+    [paths addObject:[MD_OBF_STR("/var/mobile/Library/Preferences") stringByAppendingPathComponent:MDOldPrefsFileName()]];
+    [paths addObject:MDLegacyPrefsPath()];
 
     NSArray<NSString *> *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES);
     if (docs.count > 0) {
-        [paths addObject:[docs.firstObject stringByAppendingPathComponent:kPrefsFileName]];
+        [paths addObject:[docs.firstObject stringByAppendingPathComponent:MDPrefsFileName()]];
     }
 
     NSArray<NSString *> *caches = NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES);
     if (caches.count > 0) {
-        [paths addObject:[caches.firstObject stringByAppendingPathComponent:kPrefsFileName]];
+        [paths addObject:[caches.firstObject stringByAppendingPathComponent:MDPrefsFileName()]];
     }
 
-    NSString *tmp = [NSTemporaryDirectory() stringByAppendingPathComponent:kPrefsFileName];
+    NSString *tmp = [NSTemporaryDirectory() stringByAppendingPathComponent:MDPrefsFileName()];
     if (tmp.length > 0) {
         [paths addObject:tmp];
     }
@@ -76,7 +66,7 @@ static BOOL ESPPrefsEnsureParentDir(NSString *path) {
 
 static BOOL ESPPrefsCanUsePath(NSString *path) {
     if (path.length == 0) return NO;
-    if ([path isEqualToString:kLegacyPrefsPath]) return NO; // migrate-from only
+    if ([path isEqualToString:MDLegacyPrefsPath()]) return NO;
     if (!ESPPrefsEnsureParentDir(path)) return NO;
 
     NSString *probe = [path stringByAppendingString:@".writeprobe"];
@@ -106,7 +96,7 @@ static void ESPPrefsChoosePaths(void) {
     // Backup in app Documents when primary is outside container.
     NSArray<NSString *> *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES);
     if (docs.count > 0) {
-        gBackupPath = [docs.firstObject stringByAppendingPathComponent:kPrefsFileName];
+        gBackupPath = [docs.firstObject stringByAppendingPathComponent:MDPrefsFileName()];
         if ([gBackupPath isEqualToString:gPrimaryPath]) {
             gBackupPath = nil;
         } else {
@@ -135,7 +125,7 @@ static BOOL ESPPrefsWriteDictionary(NSDictionary *dict, NSString *path) {
 static void ESPPrefsLoadIfNeeded(void) {
     dispatch_once(&gLoadOnce, ^{
         gCache = [NSMutableDictionary dictionary];
-        gSuite = [[NSUserDefaults alloc] initWithSuiteName:kPrefsSuiteName];
+        gSuite = [[NSUserDefaults alloc] initWithSuiteName:MDPrefsSuiteName()];
         if (!gSuite) {
             gSuite = [NSUserDefaults standardUserDefaults];
         }
@@ -152,7 +142,7 @@ static void ESPPrefsLoadIfNeeded(void) {
         }
 
         // 2) Merge suite domain (survives in defaults database)
-        NSDictionary *suiteDomain = [gSuite persistentDomainForName:kPrefsSuiteName];
+        NSDictionary *suiteDomain = [gSuite persistentDomainForName:MDPrefsSuiteName()];
         if (suiteDomain.count > 0) {
             [suiteDomain enumerateKeysAndObjectsUsingBlock:^(id key, id obj, BOOL *stop) {
                 if (gCache[key] == nil) {
@@ -166,8 +156,8 @@ static void ESPPrefsLoadIfNeeded(void) {
         // both keeps the new value and only keys the old id still has are picked
         // up from it. Without this a bundle id change silently resets every
         // setting, because the new suite is empty on the first run after it.
-        NSUserDefaults *oldSuite = [[NSUserDefaults alloc] initWithSuiteName:kOldPrefsSuiteName];
-        NSDictionary *oldDomain = oldSuite ? [oldSuite persistentDomainForName:kOldPrefsSuiteName] : nil;
+        NSUserDefaults *oldSuite = [[NSUserDefaults alloc] initWithSuiteName:MDOldPrefsSuiteName()];
+        NSDictionary *oldDomain = oldSuite ? [oldSuite persistentDomainForName:MDOldPrefsSuiteName()] : nil;
         if (oldDomain.count > 0) {
             [oldDomain enumerateKeysAndObjectsUsingBlock:^(id key, id obj, BOOL *stop) {
                 if (gCache[key] == nil) {
@@ -181,23 +171,23 @@ static void ESPPrefsLoadIfNeeded(void) {
         NSArray<NSString *> *seedKeys = @[
             @"MenuLayoutStyle", @"AppLanguageIsEnglish", @"AppLanguage", @"AppThemeMode",
             @"AppAccentColor", @"AppAccentMode", @"AppAccentColorR", @"AppAccentColorG", @"AppAccentColorB", @"AppAccentColorMode",
-            @"EnableHaptic", @"StreamerMode",
-            @"Speed", @"SpeedValue",
-            @"FastReload", @"FastReloadSpeed",
+            MD_OBF_STR("EnableHaptic"), MD_OBF_STR("StreamerMode"),
+            MD_OBF_STR("Speed"), MD_OBF_STR("SpeedValue"),
+            MD_OBF_STR("FastReload"), MD_OBF_STR("FastReloadSpeed"),
             @"AntiBanMax", @"AutoCleanRAMPeriodic", @"AutoVarCleanBeforeHUD", @"AntiCrashRAM",
             @"FloatingMenuBtnX", @"FloatingMenuBtnY", @"FloatingAimBtnX", @"FloatingAimBtnY",
             @"FloatingAimPosBtnX", @"FloatingAimPosBtnY", @"FloatAimBtn", @"FloatAimPosBtn", @"ShowMenuIcon", @"LockMenuIcon", @"MenuIconAutoRecovered", @"MenuIconAutoRecovered_v2", @"MenuIconForceShow_v3",
             @"App_LocalHUDState", @"App_LocalInAppHackState", @"HideMenu1",
-            MD_OBF_STR("EnableESP"), MD_OBF_STR("EnableESP2"), @"Box", @"BoxMode", @"Bone", @"Health", @"Name",
-            @"Distance", @"AimDistance", @"Line", @"EspBot", @"Weapon", @"Count", @"Alert360", @"AlertNum",
-            @"EspCheckVisible",
-            @"AimIgnoreBot", @"AimOnBot", @"AimIgnoreKnock",
-            @"AimBehindWall",
-            @"AimMaster", @"AimTypeMode", @"KillGameAA",
-            @"AimRage", @"AimLegit", @"Aimbot", @"AimAssist", MD_OBF_STR("AimSilent"), @"Aim360", @"AimSphereMode",
-            @"AimMode", @"TriggerMode", @"AimPos", @"AimTargetMode", @"Fov", @"AimSpeed", @"ShowFovCircle", @"FovSize",
+            MD_OBF_STR("EnableESP"), MD_OBF_STR("EnableESP2"), MD_OBF_STR("Box"), MD_OBF_STR("BoxMode"), MD_OBF_STR("Bone"), MD_OBF_STR("Health"), MD_OBF_STR("Name"),
+            MD_OBF_STR("Distance"), MD_OBF_STR("AimDistance"), MD_OBF_STR("Line"), MD_OBF_STR("EspBot"), MD_OBF_STR("Weapon"), MD_OBF_STR("Count"), MD_OBF_STR("Alert360"), MD_OBF_STR("AlertNum"),
+            MD_OBF_STR("EspCheckVisible"),
+            MD_OBF_STR("AimIgnoreBot"), MD_OBF_STR("AimOnBot"), MD_OBF_STR("AimIgnoreKnock"),
+            MD_OBF_STR("AimBehindWall"),
+            MD_OBF_STR("AimMaster"), MD_OBF_STR("AimTypeMode"), MD_OBF_STR("KillGameAA"),
+            MD_OBF_STR("AimRage"), MD_OBF_STR("AimLegit"), MD_OBF_STR("Aimbot"), MD_OBF_STR("AimAssist"), MD_OBF_STR("AimSilent"), MD_OBF_STR("Aim360"), MD_OBF_STR("AimSphereMode"),
+            MD_OBF_STR("AimMode"), MD_OBF_STR("TriggerMode"), MD_OBF_STR("AimPos"), MD_OBF_STR("AimTargetMode"), MD_OBF_STR("Fov"), MD_OBF_STR("AimSpeed"), MD_OBF_STR("ShowFovCircle"), MD_OBF_STR("FovSize"),
             @"SbCountText",
-            @"EspDistanceLimit", @"Norecoil", @"BrutalSpeed", @"FloatingPanelX", @"FloatingPanelY", @"MenuLastTab",
+            MD_OBF_STR("EspDistanceLimit"), MD_OBF_STR("Norecoil"), MD_OBF_STR("BrutalSpeed"), @"FloatingPanelX", @"FloatingPanelY", @"MenuLastTab",
             @"CustomName", @"SetName",
             @"CustomToggleBtnX", @"CustomToggleBtnY", @"CustomToggleBtnState",
             @"SelectedGameId"
@@ -222,7 +212,7 @@ static void ESPPrefsLoadIfNeeded(void) {
             if (gBackupPath.length > 0) {
                 ESPPrefsWriteDictionary(gCache, gBackupPath);
             }
-            [gSuite setPersistentDomain:[gCache copy] forName:kPrefsSuiteName];
+            [gSuite setPersistentDomain:[gCache copy] forName:MDPrefsSuiteName()];
             [gSuite synchronize];
         }
     });
@@ -230,11 +220,15 @@ static void ESPPrefsLoadIfNeeded(void) {
 
 NSString *ESPPrefsPath(void) {
     ESPPrefsLoadIfNeeded();
-    return gPrimaryPath ?: kLegacyPrefsPath;
+    return gPrimaryPath ?: MDLegacyPrefsPath();
 }
 
 BOOL ESPPrefsAnyESPEnabled(void) {
     return ESPPrefsBool(MD_OBF_STR("EnableESP"), NO) || ESPPrefsBool(MD_OBF_STR("EnableESP2"), NO);
+}
+
+BOOL ESPPrefsStreamerEnabled(void) {
+    return ESPPrefsBool(MD_OBF_STR("StreamerMode"), NO);
 }
 
 static BOOL IsGlobalKey(NSString *key) {
@@ -252,8 +246,8 @@ static BOOL IsGlobalKey(NSString *key) {
             @"AppAccentColorG",
             @"AppAccentColorB",
             @"AppAccentColorMode",
-            @"EnableHaptic",
-            @"StreamerMode",
+            MD_OBF_STR("EnableHaptic"),
+            MD_OBF_STR("StreamerMode"),
             @"Speed",
             @"SpeedValue",
             @"FastReload",
@@ -316,7 +310,7 @@ static dispatch_queue_t ESPPrefsIOQueue(void) {
     static dispatch_queue_t q = nil;
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
-        q = dispatch_queue_create("com.tranminhduc.ff.espprefs.io", DISPATCH_QUEUE_SERIAL);
+        q = dispatch_queue_create(MD_OBF_STR("com.tranminhduc.ff.espprefs.io").UTF8String, DISPATCH_QUEUE_SERIAL);
     });
     return q;
 }
@@ -350,7 +344,7 @@ static void ESPPrefsPersistAsync(BOOL forceNow) {
         if (backup.length > 0) {
             ESPPrefsWriteDictionary(snap, backup);
         }
-        [suite setPersistentDomain:snap forName:kPrefsSuiteName];
+        [suite setPersistentDomain:snap forName:MDPrefsSuiteName()];
         [suite synchronize];
         // Avoid blocking main-thread UI on every toggle with standard synchronize.
     };

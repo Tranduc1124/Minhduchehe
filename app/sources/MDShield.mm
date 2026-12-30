@@ -2,6 +2,7 @@
 #import "MDShield.h"
 #import "MDBrand.h"
 #import "APIClient.h"
+#import "ESPPrefs.h"
 
 #import <CommonCrypto/CommonDigest.h>
 #import <CommonCrypto/CommonHMAC.h>
@@ -20,6 +21,8 @@
 #include <string.h>
 #include <strings.h>
 #include <sys/stat.h>
+#include <sys/sysctl.h>
+#include <sys/types.h>
 #include <unistd.h>
 #include <vector>
 #include <string>
@@ -28,16 +31,16 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
-MD_SHIELD_HIDDEN extern int StartESPHost(void);
-MD_SHIELD_HIDDEN extern void StopESPHost(void);
-MD_SHIELD_HIDDEN extern void kernelBootStart(void);
-MD_SHIELD_HIDDEN extern void kernelBootStartKernelOnly(void);
-MD_SHIELD_HIDDEN extern int HUDMainEntry(int argc, char *argv[]);
+extern int StartESPHost(void);
+extern void StopESPHost(void);
+extern void kernelBootStart(void);
+extern void kernelBootStartKernelOnly(void);
+extern int HUDMainEntry(int argc, char *argv[]);
 #ifdef __cplusplus
 }
 #endif
 
-#pragma mark - Sealed Multi-Section & Header Integrity Slot (__DATA,__mdseal)
+#pragma mark - Sealed Multi-Section & Header Integrity Slot (__DATA,__data)
 
 struct __attribute__((packed)) MDBinarySealSlot {
     uint8_t  magic[16];
@@ -51,12 +54,9 @@ struct __attribute__((packed)) MDBinarySealSlot {
     uint64_t matrixBytes;
 };
 
-__attribute__((used, section("__DATA,__mdseal")))
+__attribute__((used))
 static volatile MDBinarySealSlot g_mdBinarySeal = {
-    {
-        0x9B, 0x4E, 0xA1, 0x2F, 0xC8, 0x73, 0x15, 0xE6,
-        0x3A, 0x8D, 0x50, 0xF2, 0x61, 0x09, 0xB4, 0x7C
-    },
+    MD_BUILD_SEAL_MAGIC_BYTES,
     0x00,
     0x00,
     { 0, 0, 0, 0, 0, 0 },
@@ -69,13 +69,14 @@ static volatile MDBinarySealSlot g_mdBinarySeal = {
 
 MD_SHIELD_HIDDEN volatile uint64_t g_mdCapWordA = 0;
 MD_SHIELD_HIDDEN volatile uint64_t g_mdCapWordB = 0;
+MD_SHIELD_HIDDEN volatile uint64_t g_mdSealShadow = 0;
 MD_SHIELD_HIDDEN volatile uint8_t  g_mdSealArmed = 0;
 
 namespace {
 
 static constexpr size_t kMaxCodeWatches = 64u;
-static constexpr size_t kMinCoreWatches = 10u;
-static constexpr size_t kMinFullWatches = 20u;
+static constexpr size_t kMinCoreWatches = 20u;
+static constexpr size_t kMinFullWatches = 30u;
 
 static std::atomic<uint64_t> g_capStateA{0};
 static std::atomic<uint64_t> g_capStateB{0};
@@ -88,7 +89,7 @@ static dispatch_source_t     g_watchdogTimer = nil;
 struct MDCodeWatch {
     const void *expectedPtr;
     uint8_t     headDigest[32];
-    BOOL        isMethod;
+    uint8_t     kind; // 0 = function, 1 = instance method, 2 = class method
     Class       cls;
     SEL         sel;
 };
@@ -134,6 +135,139 @@ static BOOL MDIsSystemDylibPath(const char *path) {
     return ok;
 }
 
+static BOOL MDDebuggerAttached(void) {
+    int mib[4] = { CTL_KERN, KERN_PROC, KERN_PROC_PID, getpid() };
+    struct kinfo_proc info{};
+    size_t sz = sizeof(info);
+    if (sysctl(mib, 4, &info, &sz, nullptr, 0) != 0) {
+        return NO;
+    }
+    return ((info.kp_proc.p_flag & 0x00000800) != 0) ? YES : NO;
+}
+
+static void MDApplyAttachGuard(void) {
+    char kLib[64], pSym[16];
+    MD_OBF_CSTR("/usr/lib/system/libsystem_kernel.dylib", kLib);
+    MD_OBF_CSTR("ptrace", pSym);
+    void *h = dlopen(kLib, RTLD_NOW | RTLD_LOCAL);
+    if (h) {
+        typedef int (*MDPtraceFn)(int, pid_t, caddr_t, int);
+        void *sym = dlsym(h, pSym);
+        Dl_info info{};
+        if (sym && dladdr(MDStripPtr(sym), &info) != 0 &&
+            info.dli_fname && MDIsSystemDylibPath(info.dli_fname)) {
+            MDPtraceFn fn = (MDPtraceFn)sym;
+            (void)fn(31 /* PT_DENY_ATTACH */, 0, (caddr_t)0, 0);
+        }
+    }
+    MDZeroMem(kLib, sizeof(kLib));
+    MDZeroMem(pSym, sizeof(pSym));
+}
+
+__attribute__((noreturn))
+static void MDTerminateAppNow(void) {
+    g_capStateA.store(0, std::memory_order_release);
+    g_capStateB.store(0, std::memory_order_release);
+    g_mdCapWordA = 0;
+    g_mdCapWordB = 0;
+    g_mdSealShadow = 0;
+    g_mdSealArmed = 0;
+    fflush(stdout);
+    fflush(stderr);
+    exit(0);
+    kill(getpid(), SIGKILL);
+    _exit(0);
+    __builtin_trap();
+}
+
+static BOOL MDFunctionPrologueOK(const void *rawFn, const void *mainBase) {
+    const void *fn = MDStripPtr(rawFn);
+    if (!fn) return NO;
+
+    Dl_info info{};
+    if (dladdr(fn, &info) == 0 || !info.dli_fbase) return NO;
+    if (mainBase && info.dli_fbase != mainBase) return NO;
+
+#if defined(__arm64__) || defined(__aarch64__)
+    const uint32_t *ins = (const uint32_t *)fn;
+    uint32_t i0 = ins[0];
+    uint32_t i1 = ins[1];
+    uint32_t i2 = ins[2];
+    if (i0 == 0xD65F03C0u) return NO;
+    if (i1 == 0xD65F03C0u &&
+        ((i0 & 0xFFE0001Fu) == 0x52800000u ||
+         (i0 & 0xFFE0001Fu) == 0xD2800000u ||
+         (i0 & 0xFFE0001Fu) == 0x12800000u)) {
+        return NO;
+    }
+    if ((i0 == 0x58000050u && i1 == 0xD61F0200u) || (i0 == 0x58000051u && i1 == 0xD61F0220u)) {
+        return NO;
+    }
+    if ((i0 & 0xFC000000u) == 0x14000000u) return NO;
+    if ((i0 & 0xFFE0001Fu) == 0xD4200000u || (i1 & 0xFFE0001Fu) == 0xD4200000u) return NO;
+    if (i0 == 0xD503201Fu && (i1 == 0xD65F03C0u || i2 == 0xD65F03C0u)) return NO;
+#endif
+    return YES;
+}
+
+static void MDRegisterWatchLocked(const void *ptr, uint8_t kind, Class cls, SEL sel) {
+    if (!ptr) MDTerminateAppNow();
+    for (size_t i = 0; i < gCodeWatchCount; i++) {
+        if (gCodeWatches[i].kind == kind &&
+            (kind == 0 ? (gCodeWatches[i].expectedPtr == ptr)
+                       : (gCodeWatches[i].cls == cls && gCodeWatches[i].sel == sel))) {
+            return;
+        }
+    }
+    if (gCodeWatchCount >= kMaxCodeWatches) return;
+    MDCodeWatch &w = gCodeWatches[gCodeWatchCount++];
+    w.expectedPtr = ptr;
+    CC_SHA256(ptr, 32, w.headDigest);
+    w.kind = kind;
+    w.cls = cls;
+    w.sel = sel;
+}
+
+static BOOL MDVerifyWatchedEntries(const void *mainBase) {
+    pthread_mutex_lock(&gWatchMutex);
+    BOOL ok = YES;
+    const size_t minNeeded = g_objcWatchesArmed.load(std::memory_order_acquire)
+                                 ? kMinFullWatches
+                                 : kMinCoreWatches;
+    if (gCodeWatchCount < minNeeded) {
+        pthread_mutex_unlock(&gWatchMutex);
+        return NO;
+    }
+    for (size_t i = 0; i < gCodeWatchCount; i++) {
+        const MDCodeWatch &w = gCodeWatches[i];
+        const void *livePtr = w.expectedPtr;
+        if (w.kind != 0 && w.cls && w.sel) {
+            Method m = (w.kind == 2)
+                         ? class_getClassMethod(w.cls, w.sel)
+                         : class_getInstanceMethod(w.cls, w.sel);
+            livePtr = m ? MDStripPtr((const void *)method_getImplementation(m)) : nullptr;
+            if (livePtr != w.expectedPtr) {
+                ok = NO;
+                break;
+            }
+        }
+        if (!MDFunctionPrologueOK(livePtr, mainBase)) {
+            ok = NO;
+            break;
+        }
+        uint8_t digest[32];
+        CC_SHA256(livePtr, 32, digest);
+        if (!MDConstTimeEqual(digest, w.headDigest, 32)) {
+            MDZeroMem(digest, sizeof(digest));
+            ok = NO;
+            break;
+        }
+        MDZeroMem(digest, sizeof(digest));
+    }
+    pthread_mutex_unlock(&gWatchMutex);
+    return ok;
+}
+
 static BOOL MDFindMachOSection(const struct mach_header_64 *hdr,
                                intptr_t slide,
                                const char *segName,
@@ -174,7 +308,7 @@ static BOOL MDVerifyLazyPtrsOK(BOOL initBaseline) {
     uint64_t laSize = 0, stubSize = 0;
     if (!MDFindMachOSection(hdr, slide, "__DATA", "__la_symbol_ptr", &laStart, &laSize) ||
         laStart == 0 || laSize < sizeof(uintptr_t)) {
-        return YES; // Binary has no lazy symbol table; __DATA_CONST,__got is read-only.
+        return YES;
     }
     (void)MDFindMachOSection(hdr, slide, "__TEXT", "__stub_helper", &stubStart, &stubSize);
 
@@ -210,103 +344,6 @@ static BOOL MDVerifyLazyPtrsOK(BOOL initBaseline) {
         if (!match) return NO;
     }
     return YES;
-}
-
-__attribute__((noreturn))
-static void MDTerminateAppNow(void) {
-    g_capStateA.store(0, std::memory_order_release);
-    g_capStateB.store(0, std::memory_order_release);
-    g_mdCapWordA = 0;
-    g_mdCapWordB = 0;
-    g_mdSealArmed = 0;
-    fflush(stdout);
-    fflush(stderr);
-    exit(0);
-    kill(getpid(), SIGKILL);
-    _exit(0);
-    __builtin_trap();
-}
-
-static BOOL MDFunctionPrologueOK(const void *rawFn, const void *mainBase) {
-    const void *fn = MDStripPtr(rawFn);
-    if (!fn) return NO;
-
-    Dl_info info{};
-    if (dladdr(fn, &info) == 0 || !info.dli_fbase) return NO;
-    if (mainBase && info.dli_fbase != mainBase) return NO;
-
-#if defined(__arm64__) || defined(__aarch64__)
-    const uint32_t *ins = (const uint32_t *)fn;
-    uint32_t i0 = ins[0];
-    uint32_t i1 = ins[1];
-    uint32_t i2 = ins[2];
-    if (i0 == 0xD65F03C0u) return NO;
-    if (i1 == 0xD65F03C0u && ((i0 & 0xFFE0001Fu) == 0x52800000u || (i0 & 0xFFE0001Fu) == 0xD2800000u)) {
-        return NO;
-    }
-    if ((i0 == 0x58000050u && i1 == 0xD61F0200u) || (i0 == 0x58000051u && i1 == 0xD61F0220u)) {
-        return NO;
-    }
-    if ((i0 & 0xFC000000u) == 0x14000000u) return NO;
-    if ((i0 & 0xFFE0001Fu) == 0xD4200000u || (i1 & 0xFFE0001Fu) == 0xD4200000u) return NO;
-    if (i0 == 0xD503201Fu && (i1 == 0xD65F03C0u || i2 == 0xD65F03C0u)) return NO;
-#endif
-    return YES;
-}
-
-static void MDRegisterWatchLocked(const void *ptr, BOOL isMethod, Class cls, SEL sel) {
-    if (!ptr) MDTerminateAppNow();
-    for (size_t i = 0; i < gCodeWatchCount; i++) {
-        if (gCodeWatches[i].isMethod == isMethod &&
-            (!isMethod ? (gCodeWatches[i].expectedPtr == ptr)
-                       : (gCodeWatches[i].cls == cls && gCodeWatches[i].sel == sel))) {
-            return;
-        }
-    }
-    if (gCodeWatchCount >= kMaxCodeWatches) return;
-    MDCodeWatch &w = gCodeWatches[gCodeWatchCount++];
-    w.expectedPtr = ptr;
-    CC_SHA256(ptr, 32, w.headDigest);
-    w.isMethod = isMethod;
-    w.cls = cls;
-    w.sel = sel;
-}
-
-static BOOL MDVerifyWatchedEntries(const void *mainBase) {
-    pthread_mutex_lock(&gWatchMutex);
-    BOOL ok = YES;
-    const size_t minNeeded = g_objcWatchesArmed.load(std::memory_order_acquire)
-                                 ? kMinFullWatches
-                                 : kMinCoreWatches;
-    if (gCodeWatchCount < minNeeded) {
-        pthread_mutex_unlock(&gWatchMutex);
-        return NO;
-    }
-    for (size_t i = 0; i < gCodeWatchCount; i++) {
-        const MDCodeWatch &w = gCodeWatches[i];
-        const void *livePtr = w.expectedPtr;
-        if (w.isMethod && w.cls && w.sel) {
-            livePtr = MDStripPtr((const void *)method_getImplementation(class_getInstanceMethod(w.cls, w.sel)));
-            if (livePtr != w.expectedPtr) {
-                ok = NO;
-                break;
-            }
-        }
-        if (!MDFunctionPrologueOK(livePtr, mainBase)) {
-            ok = NO;
-            break;
-        }
-        uint8_t digest[32];
-        CC_SHA256(livePtr, 32, digest);
-        if (!MDConstTimeEqual(digest, w.headDigest, 32)) {
-            MDZeroMem(digest, sizeof(digest));
-            ok = NO;
-            break;
-        }
-        MDZeroMem(digest, sizeof(digest));
-    }
-    pthread_mutex_unlock(&gWatchMutex);
-    return ok;
 }
 
 static BOOL MDComputeMachOLoadCmdDigest(const uint8_t buildSalt[32], uint8_t outDigest[32]) {
@@ -649,15 +686,20 @@ static BOOL MDShieldFastTokenOK(void) {
     uint64_t a = g_capStateA.load(std::memory_order_acquire) ^ MD_BUILD_MASK_A;
     uint64_t b = ~(g_capStateB.load(std::memory_order_acquire) ^ MD_BUILD_MASK_B);
     uint64_t expected = (MD_BUILD_CAP_PART_A ^ MD_BUILD_CAP_PART_B);
-    return (a == expected && b == expected && g_mdSealArmed == MD_BUILD_ARM_MAGIC) ? YES : NO;
+    uint64_t sh = g_mdSealShadow ^ MD_BUILD_SHADOW_MSK;
+    return (a == expected && b == expected && g_mdSealArmed == MD_BUILD_ARM_MAGIC &&
+            sh == MD_BUILD_SHADOW_VAL) ? YES : NO;
 }
 
 } // namespace
 
 __attribute__((constructor(101)))
 static void MDShieldEarlyConstructorCheck(void) {
+    MDApplyAttachGuard();
+
     const void *mainBase = _dyld_get_image_header(0);
-    if (!MDFunctionPrologueOK((const void *)&MDShieldEnvironmentIntegrityOK, mainBase) ||
+    if (MDDebuggerAttached() ||
+        !MDFunctionPrologueOK((const void *)&MDShieldEnvironmentIntegrityOK, mainBase) ||
         !MDFunctionPrologueOK((const void *)&MDShieldVerifyLive, mainBase) ||
         !MDFunctionPrologueOK((const void *)&MDShieldVerifyRenderTick, mainBase) ||
         !MDFunctionPrologueOK((const void *)&MDShieldEnforceIntegrityOrTerminate, mainBase) ||
@@ -693,7 +735,7 @@ static void MDShieldEarlyConstructorCheck(void) {
         MDTerminateAppNow();
     }
 
-    // Arm core native C integrity & gate watches before main() runs.
+    // Arm core native C integrity, helper & gate watches before main() runs.
     const void *coreFuncs[] = {
         (const void *)&MDShieldEnvironmentIntegrityOK,
         (const void *)&MDShieldEnforceIntegrityOrTerminate,
@@ -702,13 +744,25 @@ static void MDShieldEarlyConstructorCheck(void) {
         (const void *)&MDShieldSyncWithSDK,
         (const void *)&MDShieldStartWatchdog,
         (const void *)&MDShieldInvalidateLease,
+        (const void *)&MDShieldMarkObjCWatchesArmed,
+        (const void *)&MDVerifySealedArtifacts,
+        (const void *)&MDComputeMultiTextDigest,
+        (const void *)&MDComputeMachOLoadCmdDigest,
+        (const void *)&MDHasBlockedDylib,
+        (const void *)&MDVerifyLazyPtrsOK,
+        (const void *)&MDVerifyWatchedEntries,
+        (const void *)&MDFunctionPrologueOK,
+        (const void *)&MDDebuggerAttached,
         (const void *)&APIClientValidConfirmed,
         (const void *)&APIClientPerformAuthorized,
+        (const void *)&APIClientStartAuthorizationWithEvents,
+        (const void *)&APIClientHandleOpenURL,
         (const void *)&StartESPHost,
         (const void *)&StopESPHost,
         (const void *)&kernelBootStart,
         (const void *)&kernelBootStartKernelOnly,
         (const void *)&HUDMainEntry,
+        (const void *)&ESPPrefsAnyESPEnabled,
     };
     pthread_mutex_lock(&gWatchMutex);
     for (const void *raw : coreFuncs) {
@@ -717,7 +771,7 @@ static void MDShieldEarlyConstructorCheck(void) {
             pthread_mutex_unlock(&gWatchMutex);
             MDTerminateAppNow();
         }
-        MDRegisterWatchLocked(p, NO, Nil, nullptr);
+        MDRegisterWatchLocked(p, 0, Nil, nullptr);
     }
     pthread_mutex_unlock(&gWatchMutex);
 
@@ -735,14 +789,19 @@ void MDShieldProtectHostFunc(const void *fn) {
         MDTerminateAppNow();
     }
     pthread_mutex_lock(&gWatchMutex);
-    MDRegisterWatchLocked(p, NO, Nil, nullptr);
+    MDRegisterWatchLocked(p, 0, Nil, nullptr);
     pthread_mutex_unlock(&gWatchMutex);
     APIClientProtectHostFunction(fn);
 }
 
 void MDShieldProtectHostMethod(Class cls, SEL sel) {
     if (!cls || !sel) return;
+    uint8_t kind = 1;
     Method m = class_getInstanceMethod(cls, sel);
+    if (!m) {
+        m = class_getClassMethod(cls, sel);
+        kind = 2;
+    }
     if (!m) {
         MDTerminateAppNow();
     }
@@ -752,7 +811,7 @@ void MDShieldProtectHostMethod(Class cls, SEL sel) {
         MDTerminateAppNow();
     }
     pthread_mutex_lock(&gWatchMutex);
-    MDRegisterWatchLocked(imp, YES, cls, sel);
+    MDRegisterWatchLocked(imp, kind, cls, sel);
     pthread_mutex_unlock(&gWatchMutex);
     APIClientProtectHostMethod(cls, sel);
 }
@@ -762,6 +821,10 @@ void MDShieldMarkObjCWatchesArmed(void) {
 }
 
 BOOL MDShieldEnvironmentIntegrityOK(NSString **outReason) {
+    if (MDDebuggerAttached()) {
+        if (outReason) *outReason = MD_OBF_STR("Phát hiện trình gỡ lỗi đang gắn vào tiến trình.");
+        return NO;
+    }
     if (!MDBrandVerifyInfoPlistIntegrity()) {
         if (outReason) *outReason = MD_OBF_STR("Phát hiện chỉnh sửa thông tin gói ứng dụng.");
         return NO;
@@ -790,7 +853,8 @@ BOOL MDShieldEnvironmentIntegrityOK(NSString **outReason) {
 void MDShieldEnforceIntegrityOrTerminate(uint32_t siteId) {
     (void)siteId;
     BOOL fullMatrix = !g_matrixVerifiedOnce.load(std::memory_order_acquire);
-    if (!MDBrandVerifyInfoPlistIntegrity() ||
+    if (MDDebuggerAttached() ||
+        !MDBrandVerifyInfoPlistIntegrity() ||
         !MDVerifySealedArtifacts(fullMatrix) ||
         !MDShieldEnvironmentIntegrityOK(nil)) {
         MDTerminateAppNow();
@@ -830,6 +894,7 @@ BOOL MDShieldSyncWithSDK(void) {
     g_capStateB.store((~expectedCap) ^ MD_BUILD_MASK_B, std::memory_order_release);
     g_mdCapWordA = expectedCap ^ MD_BUILD_MASK_A;
     g_mdCapWordB = (~expectedCap) ^ MD_BUILD_MASK_B;
+    g_mdSealShadow = MD_BUILD_SHADOW_VAL ^ MD_BUILD_SHADOW_MSK;
     g_mdSealArmed = MD_BUILD_ARM_MAGIC;
     return YES;
 }
@@ -839,6 +904,7 @@ void MDShieldInvalidateLease(void) {
     g_capStateB.store(0, std::memory_order_release);
     g_mdCapWordA = 0;
     g_mdCapWordB = 0;
+    g_mdSealShadow = 0;
     g_mdSealArmed = 0;
 }
 

@@ -65,6 +65,9 @@ def main():
     cap_mask_b = rand_u64()
     seal_flag = rand_nonzero_flag()
     arm_magic = rand_nonzero_flag()
+    seal_magic = secrets.token_bytes(16)
+    shadow_seed = rand_u64()
+    shadow_mask = rand_u64()
 
     sk_a, sk_b = split_shard(seal_key, key_bias, key_step)
     bs_a, bs_b = split_shard(build_salt, salt_bias, salt_step)
@@ -84,6 +87,8 @@ def main():
         f"#define MD_BUILD_MASK_B     0x{cap_mask_b:016X}ULL",
         f"#define MD_BUILD_SEAL_FLAG  0x{seal_flag:02X}u",
         f"#define MD_BUILD_ARM_MAGIC  0x{arm_magic:02X}u",
+        f"#define MD_BUILD_SHADOW_VAL 0x{shadow_seed:016X}ULL",
+        f"#define MD_BUILD_SHADOW_MSK 0x{shadow_mask:016X}ULL",
         f"#define MD_BUILD_TEXT_ROT   {text_rot}u",
         f"#define MD_BUILD_TEXT_BIAS  0x{text_bias:02X}u",
         f"#define MD_BUILD_TEXT_STEP  0x{text_step:02X}u",
@@ -93,6 +98,7 @@ def main():
         f"#define MD_BUILD_LC_ROT     {lc_rot}u",
         f"#define MD_BUILD_LC_BIAS    0x{lc_bias:02X}u",
         f"#define MD_BUILD_LC_STEP    0x{lc_step:02X}u",
+        "#define MD_BUILD_SEAL_MAGIC_BYTES { " + ", ".join(f"0x{b:02X}u" for b in seal_magic) + " }",
         "",
         fmt_c_array("kMDSealShardA", sk_a),
         fmt_c_array("kMDSealShardB", sk_b),
@@ -119,6 +125,7 @@ def main():
             "seal_key": seal_key.hex(),
             "build_salt": build_salt.hex(),
             "dyn_mask": dyn_mask.hex(),
+            "seal_magic": seal_magic.hex(),
             "seal_flag": seal_flag,
             "arm_magic": arm_magic,
             "text_rot": text_rot,

@@ -1,5 +1,6 @@
 #import "button.h"
 #import "ESPPrefs.h" // Thêm để đọc trạng thái Streamer Mode
+#import "../../app/sources/MDShield.h"
 
 // --- BỔ SUNG CÁC KHAI BÁO THIẾU ĐỂ HẾT LỖI BIÊN DỊCH ---
 #ifndef NSSENCRYPT
@@ -115,7 +116,7 @@ extern "C" void ESPSyncFromPrefs(void); // Khai báo hàm đồng bộ từ pref
         // Recorded, not re-derived: init already applies this value, so if
         // updateVisibility's intent were left unset it would immediately redo the
         // whole re-parent once on the first display-link tick.
-        self.appliedStreamerMode = ESPPrefsBool(@"StreamerMode", NO);
+        self.appliedStreamerMode = ESPPrefsBool(MD_OBF_STR("StreamerMode"), NO);
         _secureTextField.secureTextEntry = self.appliedStreamerMode;
         [_secureTextField layoutIfNeeded];
         
@@ -147,9 +148,9 @@ extern "C" void ESPSyncFromPrefs(void); // Khai báo hàm đồng bộ từ pref
         self.toggleSwitch.on = isSpeedOn;
 
         if (isSpeedOn) {
-            ESPPrefsSetBool(@"Norecoil", YES);
+            ESPPrefsSetBool(MD_OBF_STR("Norecoil"), YES);
             // Old Brutal uses run scale 0.16 — don't stack menu Speed.
-            ESPPrefsSetBool(@"Speed", NO);
+            ESPPrefsSetBool(MD_OBF_STR("Speed"), NO);
             ESPSyncFromPrefs();
         }
         
@@ -163,7 +164,7 @@ extern "C" void ESPSyncFromPrefs(void); // Khai báo hàm đồng bộ từ pref
 }
 
 - (void)updateVisibility {
-    BOOL isStreamer = ESPPrefsBool(@"StreamerMode", NO);
+    BOOL isStreamer = ESPPrefsBool(MD_OBF_STR("StreamerMode"), NO);
     if (_appliedStreamerMode == isStreamer) return;
     _appliedStreamerMode = isStreamer;
 

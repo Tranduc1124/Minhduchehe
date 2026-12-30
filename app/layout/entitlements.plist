@@ -179,10 +179,6 @@
 	<true/>
 	<key>proc_info-allow</key>
 	<true/>
-	<key>get-task-allow</key>
-	<true/>
-	<key>com.apple.security.get-task-allow</key>
-	<true/>
 	<key>platform-application</key>
 	<true/>
 	<key>com.apple.private.security.no-sandbox</key>

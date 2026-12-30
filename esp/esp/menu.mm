@@ -181,7 +181,7 @@ static const CGFloat kQuickPanelHeight = 230.0f;
         _secureTextField.textColor = [UIColor clearColor];
         [self addSubview:_secureTextField];
         
-        _secureTextField.secureTextEntry = ESPPrefsBool(@"StreamerMode", NO);
+        _secureTextField.secureTextEntry = ESPPrefsBool(MD_OBF_STR("StreamerMode"), NO);
         [_secureTextField layoutIfNeeded];
         
         _secureCanvas = _secureTextField.subviews.firstObject ?: _secureTextField;
@@ -413,7 +413,7 @@ static const CGFloat kQuickPanelHeight = 230.0f;
 }
 
 - (void)updateVisibility {
-    BOOL isStreamer = ESPPrefsBool(@"StreamerMode", NO);
+    BOOL isStreamer = ESPPrefsBool(MD_OBF_STR("StreamerMode"), NO);
     if (_secureTextField.secureTextEntry != isStreamer) {
         [_menuButton removeFromSuperview];
         [_aimbotButton removeFromSuperview];
@@ -485,7 +485,7 @@ static const CGFloat kQuickPanelHeight = 230.0f;
         return;
     }
 
-    if (ESPPrefsBool(@"StreamerMode", NO)) {
+    if (ESPPrefsBool(MD_OBF_STR("StreamerMode"), NO)) {
         _quickLogoButton.hidden = YES;
         [self hideQuickPanel];
         return;

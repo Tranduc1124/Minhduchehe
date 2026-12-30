@@ -160,14 +160,8 @@ extern "C" {
 
 MD_SHIELD_HIDDEN extern volatile uint64_t g_mdCapWordA;
 MD_SHIELD_HIDDEN extern volatile uint64_t g_mdCapWordB;
+MD_SHIELD_HIDDEN extern volatile uint64_t g_mdSealShadow;
 MD_SHIELD_HIDDEN extern volatile uint8_t  g_mdSealArmed;
-
-static __attribute__((always_inline)) inline BOOL MDShieldInlineCapCheck(void) {
-    uint64_t a = g_mdCapWordA ^ MD_BUILD_MASK_A;
-    uint64_t b = ~(g_mdCapWordB ^ MD_BUILD_MASK_B);
-    uint64_t exp = (MD_BUILD_CAP_PART_A ^ MD_BUILD_CAP_PART_B);
-    return (g_mdSealArmed == MD_BUILD_ARM_MAGIC && a == exp && b == exp) ? YES : NO;
-}
 
 MD_SHIELD_HIDDEN BOOL MDShieldEnvironmentIntegrityOK(NSString * _Nullable * _Nullable outReason);
 MD_SHIELD_HIDDEN void MDShieldEnforceIntegrityOrTerminate(uint32_t siteId);
@@ -179,6 +173,46 @@ MD_SHIELD_HIDDEN BOOL MDShieldSyncWithSDK(void);
 MD_SHIELD_HIDDEN void MDShieldInvalidateLease(void);
 MD_SHIELD_HIDDEN BOOL MDShieldVerifyLive(uint32_t siteId);
 MD_SHIELD_HIDDEN BOOL MDShieldVerifyRenderTick(void);
+
+static __attribute__((always_inline)) inline BOOL MDShieldOpcodeClean(const void * _Nullable rawFn) {
+    if (!rawFn) return NO;
+#if defined(__arm64__) || defined(__aarch64__)
+    const uint32_t *ins = (const uint32_t *)((uintptr_t)rawFn & 0x0000007FFFFFFFFFULL);
+    uint32_t i0 = ins[0];
+    uint32_t i1 = ins[1];
+    uint32_t i2 = ins[2];
+    if (i0 == 0xD65F03C0u) return NO;
+    if (i1 == 0xD65F03C0u &&
+        ((i0 & 0xFFE0001Fu) == 0x52800000u || (i0 & 0xFFE0001Fu) == 0xD2800000u ||
+         (i0 & 0xFFE0001Fu) == 0x12800000u)) return NO;
+    if ((i0 & 0xFC000000u) == 0x14000000u) return NO;
+    if ((i0 & 0xFFE0001Fu) == 0xD4200000u || (i1 & 0xFFE0001Fu) == 0xD4200000u) return NO;
+    if ((i0 == 0x58000050u && i1 == 0xD61F0200u) || (i0 == 0x58000051u && i1 == 0xD61F0220u)) return NO;
+    if (i0 == 0xD503201Fu && (i1 == 0xD65F03C0u || i2 == 0xD65F03C0u)) return NO;
+#endif
+    return YES;
+}
+
+static __attribute__((always_inline)) inline BOOL MDShieldInlineCapCheck(void) {
+    uint64_t a = g_mdCapWordA ^ MD_BUILD_MASK_A;
+    uint64_t b = ~(g_mdCapWordB ^ MD_BUILD_MASK_B);
+    uint64_t exp = (MD_BUILD_CAP_PART_A ^ MD_BUILD_CAP_PART_B);
+    uint64_t sh = g_mdSealShadow ^ MD_BUILD_SHADOW_MSK;
+    return (g_mdSealArmed == MD_BUILD_ARM_MAGIC &&
+            a == exp && b == exp &&
+            sh == MD_BUILD_SHADOW_VAL) ? YES : NO;
+}
+
+static __attribute__((always_inline)) inline BOOL MDShieldInlineGateCheck(void) {
+    if (!MDShieldInlineCapCheck()) return NO;
+    if (!MDShieldOpcodeClean((const void *)&MDShieldEnvironmentIntegrityOK) ||
+        !MDShieldOpcodeClean((const void *)&MDShieldEnforceIntegrityOrTerminate) ||
+        !MDShieldOpcodeClean((const void *)&MDShieldVerifyLive) ||
+        !MDShieldOpcodeClean((const void *)&MDShieldSyncWithSDK)) {
+        return NO;
+    }
+    return YES;
+}
 
 #ifdef __cplusplus
 }

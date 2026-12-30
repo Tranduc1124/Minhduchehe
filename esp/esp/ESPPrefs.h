@@ -26,6 +26,7 @@ void ESPPrefsReloadIfChanged(void);
 BOOL ESPPrefsBool(NSString *key, BOOL defaultValue);
 float ESPPrefsFloat(NSString *key, float defaultValue);
 BOOL ESPPrefsAnyESPEnabled(void);
+BOOL ESPPrefsStreamerEnabled(void);
 
 id AppSettingsObjectForKey(NSString *key);
 void AppSettingsSetObject(NSString *key, id value);

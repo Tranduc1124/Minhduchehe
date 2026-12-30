@@ -96,7 +96,7 @@ void ClearProBoxScreenForPawn(uint64_t pawn);
 @end
 
 static float ESPTickHzFromPrefs(void) {
-    float hz = ESPPrefsFloat(@"EspTickHz", ESP_TICK_DEFAULT_HZ);
+    float hz = ESPPrefsFloat(MD_OBF_STR("EspTickHz"), ESP_TICK_DEFAULT_HZ);
     if (hz < ESP_TICK_MIN_HZ) hz = ESP_TICK_MIN_HZ;
     if (hz > ESP_TICK_MAX_HZ) hz = ESP_TICK_MAX_HZ;
     return hz;
@@ -2177,7 +2177,7 @@ static inline Vector3 AimLookAtHeadLive(uint64_t localPawn, uint64_t targetPawn,
 
     static int s_lookLiveLog = 0;
     if (++s_lookLiveLog % 60 == 1) {
-        NSLog(@"[AIM] AimLookAtHeadLive: target=0x%llx, bone=(%.1f, %.1f, %.1f), dist=%.1f, mode=%d",
+        NSLog(MD_OBF_STR("[AIM] AimLookAtHeadLive: target=0x%llx, bone=(%.1f, %.1f, %.1f), dist=%.1f, mode=%d"),
               (unsigned long long)targetPawn, bone.x, bone.y, bone.z, distanceMeters, aimPosMode);
     }
 
@@ -3092,10 +3092,10 @@ static uint64_t look_axis_for(uint64_t player) {
         if (isVaildPtr(s_axis)) {
             int32_t type = ReadAddr<int32_t>(s_axis + kAxisType);
             Vector3 p = ReadAddr<Vector3>(s_axis + kAxisCurrentScreenPos);
-            NSLog(@"[MD-AIM] look axis OK  handler=%p axis=%p type=%d screenPos=(%.1f, %.1f)",
+            NSLog(MD_OBF_STR("[MD-AIM] look axis OK  handler=%p axis=%p type=%d screenPos=(%.1f, %.1f)"),
                   (void *)handler, (void *)s_axis, (int)type, p.x, p.y);
         } else {
-            NSLog(@"[MD-AIM] look axis NOT FOUND (handler=%p) — rotation is moving without input",
+            NSLog(MD_OBF_STR("[MD-AIM] look axis NOT FOUND (handler=%p) — rotation is moving without input"),
                   (void *)handler);
         }
     }
@@ -3138,7 +3138,7 @@ static bool drive_look_axis_input(uint64_t player, const Quaternion &prev, const
 
     // px-per-degree, from the drag area, calibrated once via the AimPxPerDeg
     // pref. A flat constant cannot track sensitivity or zoom.
-    float pxPerDeg = ESPPrefsFloat(@"AimPxPerDeg", 0.f);
+    float pxPerDeg = ESPPrefsFloat(MD_OBF_STR("AimPxPerDeg"), 0.f);
     if (!(pxPerDeg > 0.01f) || pxPerDeg > 64.f)
         pxPerDeg = (sw * 0.22f) * 0.0085f;   // ~2.0 px/deg at 1080 pt width
 
@@ -3340,8 +3340,7 @@ static void write_aim_rotations(uint64_t player, const Quaternion &out) {
 
     if (now - g_awLastLog >= 1.0) {
         g_awLastLog = now;
-        NSLog(@"[AIM-WRITE] calls=%u wrote=%u stuck=%u starved=%u gap=%.3f ang=%.2f "
-              @"axis=%d tick=%u",
+        NSLog(MD_OBF_STR("[AIM-WRITE] calls=%u wrote=%u stuck=%u starved=%u gap=%.3f ang=%.2f axis=%d tick=%u"),
               g_awCalls, g_awWrote, g_awStuck, g_awStarved, (double)g_awGap, (double)g_awAng,
               isVaildPtr(look_axis_for(player)) ? 1 : 0,
               (unsigned)(minGap * 60.0));
@@ -3639,104 +3638,81 @@ void ESPSyncFromPrefs(void) {
     s_lastFullSync = nowSync;
     (void)syncTick;
 
-    isStreamerMode = ESPPrefsBool(@"StreamerMode", NO);
+    isStreamerMode = ESPPrefsBool(MD_OBF_STR("StreamerMode"), NO);
 
-    Norecoil   = ESPPrefsBool(@"Norecoil", NO);
+    Norecoil   = ESPPrefsBool(MD_OBF_STR("Norecoil"), NO);
     // Brutal run scale (slider). Default 0.16 = old crawl; adjustable Lite+Pro.
     {
-        float bs = ESPPrefsFloat(@"BrutalSpeed", 0.16f);
+        float bs = ESPPrefsFloat(MD_OBF_STR("BrutalSpeed"), 0.16f);
         if (bs < 0.05f) bs = 0.05f;
         if (bs > 0.80f) bs = 0.80f;
         speedvalue = Norecoil ? bs : 1.0f;
     }
     // Menu Speed only when Brutal OFF (same mutual exclusion as before).
-    isSpeed = ESPPrefsBool(@"Speed", NO);
-    moveSpeedScale = ESPPrefsFloat(@"SpeedValue", 1.22f);
+    isSpeed = ESPPrefsBool(MD_OBF_STR("Speed"), NO);
+    moveSpeedScale = ESPPrefsFloat(MD_OBF_STR("SpeedValue"), 1.22f);
     if (moveSpeedScale < 1.0f) moveSpeedScale = 1.0f;
     if (moveSpeedScale > 1.45f) moveSpeedScale = 1.45f;
     if (!isSpeed) moveSpeedScale = 1.0f;
     if (Norecoil) {
-        if (isSpeed || ESPPrefsBool(@"Speed", NO)) {
-            ESPPrefsSetBool(@"Speed", NO);
+        if (isSpeed || ESPPrefsBool(MD_OBF_STR("Speed"), NO)) {
+            ESPPrefsSetBool(MD_OBF_STR("Speed"), NO);
         }
         isSpeed = NO;
         moveSpeedScale = 1.0f;
     }
-    // FOV ring visibility. The aimbot and aimSphereMode are deliberately not in
-    // this condition: they used to be, and the effect was that turning the
-    // aimbot off deleted the ring, choosing the 180 or 360 sphere deleted it too,
-    // and the only way to make the circle smaller was to weaken the aim.
-    isShowFovCircle = ESPPrefsBool(@"ShowFovCircle", YES);
-    // 10 to 190. Below 5 the ring is a dot and above 190 it is clipped by the
-    // short edge of the screen, so both ends are refused rather than passed to
-    // cosf and sinf as-is.
-    fovSize = ESPPrefsFloat(@"FovSize", 120.0f);
+    isShowFovCircle = ESPPrefsBool(MD_OBF_STR("ShowFovCircle"), YES);
+    fovSize = ESPPrefsFloat(MD_OBF_STR("FovSize"), 120.0f);
     if (fovSize < 5.0f)  fovSize = 120.0f;
     if (fovSize > 190.0f) fovSize = 190.0f;
 
     isESP      = ESPPrefsBool(MD_OBF_STR("EnableESP"), NO);
     isESP2     = ESPPrefsBool(MD_OBF_STR("EnableESP2"), NO);
-    isBox      = ESPPrefsBool(@"Box", YES);
-    boxMode    = (int)ESPPrefsFloat(@"BoxMode", 0.0f);
-    isBone     = ESPPrefsBool(@"Bone", YES);
-    isHealth   = ESPPrefsBool(@"Health", YES);
-    isName     = ESPPrefsBool(@"Name", YES);
-    // "Distance" is ESP toggle (bool). Aim range uses dedicated "AimDistance".
-    isDis      = ESPPrefsBool(@"Distance", YES);
-    isLine     = ESPPrefsBool(@"Line", YES);
-    isEspBot   = ESPPrefsBool(@"EspBot", YES);
-    isWeapon   = ESPPrefsBool(@"Weapon", NO);
-    isCount    = ESPPrefsBool(@"Count", YES);
-    isAlert360 = ESPPrefsBool(@"Alert360", NO);
-    isAlertNum = ESPPrefsBool(@"AlertNum", NO);
+    isBox      = ESPPrefsBool(MD_OBF_STR("Box"), YES);
+    boxMode    = (int)ESPPrefsFloat(MD_OBF_STR("BoxMode"), 0.0f);
+    isBone     = ESPPrefsBool(MD_OBF_STR("Bone"), YES);
+    isHealth   = ESPPrefsBool(MD_OBF_STR("Health"), YES);
+    isName     = ESPPrefsBool(MD_OBF_STR("Name"), YES);
+    isDis      = ESPPrefsBool(MD_OBF_STR("Distance"), YES);
+    isLine     = ESPPrefsBool(MD_OBF_STR("Line"), YES);
+    isEspBot   = ESPPrefsBool(MD_OBF_STR("EspBot"), YES);
+    isWeapon   = ESPPrefsBool(MD_OBF_STR("Weapon"), NO);
+    isCount    = ESPPrefsBool(MD_OBF_STR("Count"), YES);
+    isAlert360 = ESPPrefsBool(MD_OBF_STR("Alert360"), NO);
+    isAlertNum = ESPPrefsBool(MD_OBF_STR("AlertNum"), NO);
 
-    isEspCheckVisible = ESPPrefsBool(@"EspCheckVisible", NO);
-    // AimOnBot = YES means aimbot/assist/silent can target bots.
-    // Keep legacy AimIgnoreBot in sync (Ignore = !AimOnBot).
+    isEspCheckVisible = ESPPrefsBool(MD_OBF_STR("EspCheckVisible"), NO);
     {
         BOOL aimOnBot = YES;
-        id aimOnBotPref = AppSettingsObjectForKey(@"AimOnBot");
+        id aimOnBotPref = AppSettingsObjectForKey(MD_OBF_STR("AimOnBot"));
         if (aimOnBotPref != nil) {
-            aimOnBot = ESPPrefsBool(@"AimOnBot", YES);
+            aimOnBot = ESPPrefsBool(MD_OBF_STR("AimOnBot"), YES);
         } else {
-            // Migrate old builds that only had AimIgnoreBot.
-            aimOnBot = !ESPPrefsBool(@"AimIgnoreBot", NO);
-            ESPPrefsSetBool(@"AimOnBot", aimOnBot);
+            aimOnBot = !ESPPrefsBool(MD_OBF_STR("AimIgnoreBot"), NO);
+            ESPPrefsSetBool(MD_OBF_STR("AimOnBot"), aimOnBot);
         }
         isAimIgnoreBot = !aimOnBot;
-        ESPPrefsSetBool(@"AimIgnoreBot", isAimIgnoreBot);
-        // When aiming bots, also show bot ESP so you can verify lock on training bots.
+        ESPPrefsSetBool(MD_OBF_STR("AimIgnoreBot"), isAimIgnoreBot);
         if (aimOnBot) isEspBot = YES;
     }
-    isAimIgnoreKnock = ESPPrefsBool(@"AimIgnoreKnock", NO);
-    // Aim behind wall only (bom keo feature removed).
-    isAimBehindWall = ESPPrefsBool(@"AimBehindWall", NO);
-    // Force-clear legacy ice-wall pref so old installs cannot soft-enable it.
-    ESPPrefsSetBool(@"AimBehindIceWall", NO);
-    isAimRage = ESPPrefsBool(@"AimRage", NO);
-    // Aimbot + Aim Assist can run together (share target priority / AimPos).
-    // Only Legit is exclusive vs hard LookAt (soft Slerp fights Aimbot).
-    // Aimbot is disabled in this build (maintenance). Clear a stale ON value
-    // from an older install once, then keep the engine flag false regardless
-    // of what the pref says. The UI setter also refuses Aimbot=YES and shows
-    // the maintenance notice, so this is the second line of defence.
-    // Camera aimbot / assist / legit & range overrides removed: Silent Aim + FOV default only.
-    if (ESPPrefsBool(@"Aimbot", NO))      ESPPrefsSetBool(@"Aimbot", NO);
-    if (ESPPrefsBool(@"AimAssist", NO))   ESPPrefsSetBool(@"AimAssist", NO);
-    if (ESPPrefsBool(@"AimLegit", NO))    ESPPrefsSetBool(@"AimLegit", NO);
-    if (ESPPrefsBool(@"AimMaster", NO))   ESPPrefsSetBool(@"AimMaster", NO);
-    if ((int)ESPPrefsFloat(@"AimSphereMode", 0.0f) != 0) ESPPrefsSetFloat(@"AimSphereMode", 0.0f);
-    if (ESPPrefsBool(@"Aim360", NO))      ESPPrefsSetBool(@"Aim360", NO);
+    isAimIgnoreKnock = ESPPrefsBool(MD_OBF_STR("AimIgnoreKnock"), NO);
+    isAimBehindWall = ESPPrefsBool(MD_OBF_STR("AimBehindWall"), NO);
+    ESPPrefsSetBool(MD_OBF_STR("AimBehindIceWall"), NO);
+    isAimRage = ESPPrefsBool(MD_OBF_STR("AimRage"), NO);
+    if (ESPPrefsBool(MD_OBF_STR("Aimbot"), NO))      ESPPrefsSetBool(MD_OBF_STR("Aimbot"), NO);
+    if (ESPPrefsBool(MD_OBF_STR("AimAssist"), NO))   ESPPrefsSetBool(MD_OBF_STR("AimAssist"), NO);
+    if (ESPPrefsBool(MD_OBF_STR("AimLegit"), NO))    ESPPrefsSetBool(MD_OBF_STR("AimLegit"), NO);
+    if (ESPPrefsBool(MD_OBF_STR("AimMaster"), NO))   ESPPrefsSetBool(MD_OBF_STR("AimMaster"), NO);
+    if ((int)ESPPrefsFloat(MD_OBF_STR("AimSphereMode"), 0.0f) != 0) ESPPrefsSetFloat(MD_OBF_STR("AimSphereMode"), 0.0f);
+    if (ESPPrefsBool(MD_OBF_STR("Aim360"), NO))      ESPPrefsSetBool(MD_OBF_STR("Aim360"), NO);
     isAimbot      = NO;
     isAimAssist   = NO;
     isAimLegit    = NO;
     aimSphereMode = 0;
-    isKillGameAA  = ESPPrefsBool(@"KillGameAA", YES);
-    // Silent / magic bullet — independent of Aimbot (works alone or together).
-    // Approach from AimSilent.h: high-freq thread rewrites AimingInfo direction.
+    isKillGameAA  = ESPPrefsBool(MD_OBF_STR("KillGameAA"), YES);
     bool wasSilent = isAimSilent;
     isAimSilent = ESPPrefsBool(MD_OBF_STR("AimSilent"), NO);
-    isAimTargetLine = ESPPrefsBool(@"AimTargetLine", YES);
+    isAimTargetLine = ESPPrefsBool(MD_OBF_STR("AimTargetLine"), YES);
     if (wasSilent && !isAimSilent) {
         SilentAimStop();
     }
@@ -4146,7 +4122,7 @@ static void ESPDiagHeartbeat(void) {
         _secureTextField.textColor = [UIColor clearColor];
         [self addSubview:_secureTextField];
         
-        const BOOL initStreamer = ESPPrefsBool(@"StreamerMode", NO);
+        const BOOL initStreamer = ESPPrefsBool(MD_OBF_STR("StreamerMode"), NO);
         _appliedStreamerMode = initStreamer;
         _secureTextField.secureTextEntry = initStreamer;
         [_secureTextField layoutIfNeeded];
@@ -4584,7 +4560,7 @@ static inline uint64_t ESPPhaseNowUS(void) {
                         Moudule_Base = (uint64_t)base;
                         s_attachedPid = ds_pid();
                         gEngine = (void *)1; // DSMemory
-                        NSLog(@"[ESP] Attached to game PID=%d, Moudule_Base=0x%llx", ds_pid(), (unsigned long long)Moudule_Base);
+                        NSLog(MD_OBF_STR("[ESP] Attached to target PID=%d, base=0x%llx"), ds_pid(), (unsigned long long)Moudule_Base);
                     } else {
                         Moudule_Base = 0;
                         s_attachedPid = -1;
@@ -4728,8 +4704,7 @@ static inline uint64_t ESPPhaseNowUS(void) {
         {
             static uint32_t s_layerLogTick = 0;
             if ((++s_layerLogTick % 300u) == 1u) {
-                NSLog(@"[APP-LAYER] esp=%d esp2=%d box=%d line=%d bone=%d hp=%d show=%d | "
-                      @"dirty box=%d bone=%d snap=%d hpG=%d fovNil=%d aimNil=%d",
+                NSLog(MD_OBF_STR("[APP-LAYER] esp=%d esp2=%d box=%d line=%d bone=%d hp=%d show=%d | dirty box=%d bone=%d snap=%d hpG=%d fovNil=%d aimNil=%d"),
                       (int)isESP, (int)isESP2, (int)isBox, (int)isLine, (int)isBone, (int)isHealth,
                       (int)showVisuals,
                       (int)s_dirtyBox, (int)s_dirtyBone,
@@ -5008,15 +4983,7 @@ static void EspEmitStatusLine(void) {
     pRemap = cs.remaps; pEvict = cs.evicts; pHit = cs.hits;
     pMiss = cs.misses; pNoVictim = cs.novictim;
 
-    NSLog(@"[ESP] gate=%d match=0x%llx dict=0x%llx local=0x%llx "
-          @"cap=%d dc=%d walk=%d clamped=%d iters=%d read=%d live=%d dup=%d "
-          @"probe=%d stopLive=%d drop=%d snapN=%d real=%d bot=%d off=%d team?=0x%x "
-          @"self=%d dmin=%.1f dmax=%.1f aim=0x%llx "
-          @"rej{self=%d team=%d banned=%d hpUnread=%d dead=%d hpBad=%d noUid=%d "
-          @"noAnchor=%d collapsed=%d noBone=%d noHead=%d origin=%d headFar=%d "
-          @"far=%d near=%d hpZero=%d} "
-          @"cache{slots=%d hit=%llu miss=%llu remap=%llu evict=%llu novictim=%llu "
-          @"stale=%llu orphan=%llu dead=%llu blind=%d sweeps=%llu deg=%d blk=%d}",
+    NSLog(MD_OBF_STR("[ESP] gate=%d match=0x%llx dict=0x%llx local=0x%llx cap=%d dc=%d walk=%d clamped=%d iters=%d read=%d live=%d dup=%d probe=%d stopLive=%d drop=%d snapN=%d real=%d bot=%d off=%d team?=0x%x self=%d dmin=%.1f dmax=%.1f aim=0x%llx rej{self=%d team=%d banned=%d hpUnread=%d dead=%d hpBad=%d noUid=%d noAnchor=%d collapsed=%d noBone=%d noHead=%d origin=%d headFar=%d far=%d near=%d hpZero=%d} cache{slots=%d hit=%llu miss=%llu remap=%llu evict=%llu novictim=%llu stale=%llu orphan=%llu dead=%llu blind=%d sweeps=%llu deg=%d blk=%d}"),
           g_st.gate,
           (unsigned long long)g_st.match, (unsigned long long)g_st.dict,
           (unsigned long long)g_st.local,
@@ -5155,7 +5122,7 @@ static void EspEmitStatusLine(void) {
         AimLockClear();
         static int s_lobbyLog = 0;
         if (++s_lobbyLog % 300 == 1) {
-            NSLog(@"[ESP] Lobby mode: waiting for match...");
+            NSLog(MD_OBF_STR("[ESP] Lobby mode: waiting for match..."));
         }
         DIAG_EARLY(@"lobby");
         return stats;
@@ -5170,7 +5137,7 @@ static void EspEmitStatusLine(void) {
 
     static int s_okLog = 0;
     if (++s_okLog % 300 == 1) {
-        NSLog(@"[ESP] >>> IN-MATCH ACTIVE: matchGame=0x%llx, match=0x%llx, camera=0x%llx <<<",
+        NSLog(MD_OBF_STR("[ESP] >>> IN-MATCH ACTIVE: matchGame=0x%llx, match=0x%llx, camera=0x%llx <<<"),
               (unsigned long long)matchGame, (unsigned long long)match, (unsigned long long)camera);
     }
 
@@ -6277,9 +6244,7 @@ static void EspEmitStatusLine(void) {
     if (dictClamped) {
         if (dictCapLogNow) {
             s_dictCapLog = dictCapNow;
-            NSLog(@"[ESP] !walk-clamped dict=0x%llx cap=%d dc=%d walk=%d live=%d "
-                  @"dup=%d snapDrop=%d -- %d of %d slots not read; entries are "
-                  @"hash-placed so the players missed are a spread-out subset",
+            NSLog(MD_OBF_STR("[ESP] !walk-clamped dict=0x%llx cap=%d dc=%d walk=%d live=%d dup=%d snapDrop=%d -- %d of %d slots not read; entries are hash-placed so the players missed are a spread-out subset"),
                   (unsigned long long)playerDict, slotCap, dictCount, loopCount,
                   dictLive, dictDupes, snapDrop, slotCap - loopCount, slotCap);
         }
@@ -7527,8 +7492,7 @@ static void EspEmitStatusLine(void) {
         // says which of those three the build is in.
         const float gateR = (isAimbot && !useSphereAim) ? aimFov
                           : (useAssistOnly ? assistRadius : -1.0f);
-        NSLog(@"[AIM-DIAG] isAimbot=%d useAssist=%d trig=%d isFiring=%d isScoping=%d act=%d target=0x%llx "
-              @"aimFov=%.1f aimFovSq=%.0f sphere=%d firing=%d fireSrc=0x%x gateR=%.0f lock=%d",
+        NSLog(MD_OBF_STR("[AIM-DIAG] isAimbot=%d useAssist=%d trig=%d isFiring=%d isScoping=%d act=%d target=0x%llx aimFov=%.1f aimFovSq=%.0f sphere=%d firing=%d fireSrc=0x%x gateR=%.0f lock=%d"),
               (int)isAimbot, (int)useAssist, trig, (int)isFiring, (int)isScoping, (int)shouldActivate,
               (unsigned long long)bestTarget,
               (double)aimFov, (double)aimFovSq, (int)aimSphereMode, (int)isFiring,

@@ -4,6 +4,7 @@
 #import "GameOffsets.h"
 #import "HUDHelper.h"
 #import "ESPPrefs.h"
+#import "MDShield.h"
 
 @interface GamePickerViewController ()
 @property (nonatomic, copy) NSArray<NSString *> *ids;
@@ -85,17 +86,17 @@
 
     if (IsESPSessionRunning()) {
         UIAlertController *alert =
-            [UIAlertController alertControllerWithTitle:@"Restart session?"
-                                                message:@"ESP is active on the previous target. Stop it now to switch?"
+            [UIAlertController alertControllerWithTitle:MD_OBF_STR("Restart session?")
+                                                message:MD_OBF_STR("ESP is active on the previous target. Stop it now to switch?")
                                          preferredStyle:UIAlertControllerStyleAlert];
         [alert addAction:[UIAlertAction actionWithTitle:@"Cancel"
                                                   style:UIAlertActionStyleCancel
                                                 handler:nil]];
-        [alert addAction:[UIAlertAction actionWithTitle:@"Stop Session"
+        [alert addAction:[UIAlertAction actionWithTitle:MD_OBF_STR("Stop Session")
                                                   style:UIAlertActionStyleDestructive
                                                 handler:^(__unused UIAlertAction *action) {
             StopESPSession();
-            ESPPrefsSetBool(@"App_LocalHUDState", NO);
+            ESPPrefsSetBool(MD_OBF_STR("App_LocalHUDState"), NO);
             ESPPrefsSync();
             [self.navigationController popViewControllerAnimated:YES];
         }]];

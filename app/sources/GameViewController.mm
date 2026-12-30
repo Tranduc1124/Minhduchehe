@@ -515,12 +515,12 @@
         [self applyPill:@"STARTING" color:MDThemeOrange()];
         [self applyHeroIcon:@"hourglass" color:MDThemeOrange()];
         _heroTitleLabel.text = @"Starting…";
-        _heroSubtitleLabel.text = @"Waiting for first SpringBoard overlay frame.";
+        _heroSubtitleLabel.text = MD_OBF_STR("Waiting for first SpringBoard overlay frame.");
 
         _primaryBtn.enabled = YES;
         _primaryBtn.backgroundColor = MDThemePanel2();
         [_primaryBtn setTitleColor:MDThemeText() forState:UIControlStateNormal];
-        [_primaryBtn setTitle:@"Cancel Start" forState:UIControlStateNormal];
+        [_primaryBtn setTitle:MD_OBF_STR("Cancel Start") forState:UIControlStateNormal];
         _primaryBtn.layer.borderWidth = 1.0f;
         _primaryBtn.layer.borderColor = MDThemeLine().CGColor;
         [_primarySpinner startAnimating];
@@ -528,25 +528,25 @@
     } else if (hudOn) {
         [self applyPill:@"LIVE" color:MDThemeGreen()];
         [self applyHeroIcon:@"waveform.path.ecg" color:MDThemeGreen()];
-        _heroTitleLabel.text = @"Session Active";
-        _heroSubtitleLabel.text = @"Overlay attached and running in background.";
+        _heroTitleLabel.text = MD_OBF_STR("Session Active");
+        _heroSubtitleLabel.text = MD_OBF_STR("Overlay attached and running in background.");
 
         _primaryBtn.enabled = YES;
         _primaryBtn.backgroundColor = MDThemeRed();
         [_primaryBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
-        [_primaryBtn setTitle:@"Stop ESP" forState:UIControlStateNormal];
+        [_primaryBtn setTitle:MD_OBF_STR("Stop ESP") forState:UIControlStateNormal];
         _primaryBtn.layer.borderWidth = 0.0f;
         [_primarySpinner stopAnimating];
     } else if (pending) {
-        [self applyPill:@"BOOTING" color:MDThemeOrange()];
+        [self applyPill:MD_OBF_STR("BOOTING") color:MDThemeOrange()];
         [self applyHeroIcon:@"hourglass" color:MDThemeOrange()];
-        _heroTitleLabel.text = @"Initializing…";
-        _heroSubtitleLabel.text = @"Preparing kernel session. This takes a moment.";
+        _heroTitleLabel.text = MD_OBF_STR("Initializing…");
+        _heroSubtitleLabel.text = MD_OBF_STR("Preparing kernel session. This takes a moment.");
 
         _primaryBtn.enabled = NO;
         _primaryBtn.backgroundColor = MDThemePanel2();
         [_primaryBtn setTitleColor:MDThemeMuted() forState:UIControlStateNormal];
-        [_primaryBtn setTitle:@"Starting…" forState:UIControlStateNormal];
+        [_primaryBtn setTitle:MD_OBF_STR("Starting…") forState:UIControlStateNormal];
         _primaryBtn.layer.borderWidth = 1.0f;
         _primaryBtn.layer.borderColor = MDThemeLine().CGColor;
         [_primarySpinner startAnimating];
@@ -554,19 +554,19 @@
     } else if (kernelOnly) {
         [self applyPill:@"READY" color:MDThemeTeal()];
         [self applyHeroIcon:@"checkmark.circle.fill" color:MDThemeTeal()];
-        _heroTitleLabel.text = @"Kernel Ready";
-        _heroSubtitleLabel.text = @"Kernel r/w active. Tap below to start overlay.";
+        _heroTitleLabel.text = MD_OBF_STR("Kernel Ready");
+        _heroSubtitleLabel.text = MD_OBF_STR("Kernel r/w active. Tap below to start overlay.");
 
         _primaryBtn.enabled = YES;
         _primaryBtn.backgroundColor = MDThemeAccent();
         [_primaryBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
-        [_primaryBtn setTitle:@"Start ESP" forState:UIControlStateNormal];
+        [_primaryBtn setTitle:MD_OBF_STR("Start ESP") forState:UIControlStateNormal];
         _primaryBtn.layer.borderWidth = 0.0f;
         [_primarySpinner stopAnimating];
     } else {
         [self applyPill:@"INACTIVE" color:MDThemeMuted()];
         [self applyHeroIcon:@"power" color:MDThemeMuted()];
-        _heroTitleLabel.text = @"Session Off";
+        _heroTitleLabel.text = MD_OBF_STR("Session Off");
         _heroSubtitleLabel.text = @"Tap Activate to initialize exploit & overlay.";
 
         _primaryBtn.enabled = YES;
@@ -596,9 +596,9 @@
     BOOL autoBoot = ESPPrefsBool(MD_OBF_STR("AutoBootOnLaunch"), NO);
     BOOL keepAlive = ESPPrefsBool(MD_OBF_STR("KeepAliveOn"), YES);
     NSString *launchSummary = @"Standard";
-    if (autoBoot && keepAlive) launchSummary = @"AutoBoot · KeepAlive";
-    else if (keepAlive) launchSummary = @"KeepAlive";
-    else if (autoBoot) launchSummary = @"AutoBoot";
+    if (autoBoot && keepAlive) launchSummary = MD_OBF_STR("AutoBoot · KeepAlive");
+    else if (keepAlive) launchSummary = MD_OBF_STR("KeepAlive");
+    else if (autoBoot) launchSummary = MD_OBF_STR("AutoBoot");
     [_launchRow setValueText:launchSummary color:MDThemeMuted()];
 }
 
@@ -648,7 +648,7 @@
         return;
     }
     MDShieldEnforceIntegrityOrTerminate(0x3001u);
-    if (!MDShieldInlineCapCheck() || !MDShieldVerifyLive(0x3002u) || ![[MDLicenseManager shared] isAuthorized]) {
+    if (!MDShieldInlineGateCheck() || !MDShieldVerifyLive(0x3002u) || ![[MDLicenseManager shared] isAuthorized]) {
         [MDLog appendLine:MD_OBF_STR("ERR Session gate denied (0xE2).")];
         [[MDLicenseManager shared] startWithAuthorizedHandler:nil revokedHandler:nil];
         return;
@@ -663,17 +663,15 @@
 - (void)stopSession {
     ++_hudRequestSerial;
     _pendingHUDEnableUntil = 0;
-    [MDLog appendLine:@"— Stopping session."];
+    [MDLog appendLine:MD_OBF_STR("— Stopping session.")];
     StopESPSession();
     [self markSessionRunning:NO];
-    [MDLog appendLine:@"OK Session stopped."];
+    [MDLog appendLine:MD_OBF_STR("OK Session stopped.")];
     [self refreshStatus];
 }
 
-static NSString *const kMDGameSessionKey = @"App_LocalHUDState";
-
 - (void)markSessionRunning:(BOOL)running {
-    ESPPrefsSetBool(kMDGameSessionKey, running);
+    ESPPrefsSetBool(MD_OBF_STR("App_LocalHUDState"), running);
     ESPPrefsSync();
 }
 
@@ -695,7 +693,7 @@ static NSString *const kMDGameSessionKey = @"App_LocalHUDState";
 
 - (void)startHUDForRequest:(NSInteger)requestSerial {
     MDShieldEnforceIntegrityOrTerminate(0x3003u);
-    if (!MDShieldInlineCapCheck() || !MDShieldVerifyLive(0x3004u) || ![[MDLicenseManager shared] isAuthorized]) {
+    if (!MDShieldInlineGateCheck() || !MDShieldVerifyLive(0x3004u) || ![[MDLicenseManager shared] isAuthorized]) {
         _pendingHUDEnableUntil = 0;
         [MDLog appendLine:MD_OBF_STR("ERR Session gate denied (0xE3).")];
         [self stopSession];

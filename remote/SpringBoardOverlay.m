@@ -2209,7 +2209,7 @@ int SBoardStartOverlay(void) {
         uint64_t livePid = do_remote_call_stable(3000, "getpid", 0,0,0,0,0,0,0,0);
         if (livePid != 0 && remote_call_current_success()) {
             r_msg2_main(g_sbWin, "setHidden:", 0, 0,0,0);
-            const int wantStreamer = ESPPrefsBool(@"StreamerMode", NO) ? 1 : 0;
+            const int wantStreamer = ESPPrefsStreamerEnabled() ? 1 : 0;
             if (g_sbAppliedStreamer != wantStreamer) {
                 sb_apply_capture_exclusion_locked(wantStreamer != 0);
             }
@@ -2917,7 +2917,7 @@ int SBoardStartOverlay(void) {
     (void)persistentPath();
     (void)ptsBuffer();
     (void)sb_ensure_setpath_invocation();
-    sb_apply_capture_exclusion_locked(ESPPrefsBool(@"StreamerMode", NO));
+    sb_apply_capture_exclusion_locked(ESPPrefsStreamerEnabled());
     pthread_mutex_unlock(&g_sbIoLock);
     pthread_mutex_lock(&g_sbLock);
     g_sbOverlayOn = YES;
@@ -3131,7 +3131,7 @@ void SBRemotePushESPFrame(UIView *espView) {
     g_sbSessionDead = 0;
 
     {
-        const int wantStreamer = ESPPrefsBool(@"StreamerMode", NO) ? 1 : 0;
+        const int wantStreamer = ESPPrefsStreamerEnabled() ? 1 : 0;
         if (g_sbAppliedStreamer != wantStreamer &&
             pthread_mutex_trylock(&g_sbIoLock) == 0) {
             @try {

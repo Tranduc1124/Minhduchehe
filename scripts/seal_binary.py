@@ -25,11 +25,6 @@ DYLIB_AND_RPATH_CMDS = {
     0x1C | 0x80000000, # LC_RPATH
 }
 
-SEAL_MAGIC = bytes([
-    0x9B, 0x4E, 0xA1, 0x2F, 0xC8, 0x73, 0x15, 0xE6,
-    0x3A, 0x8D, 0x50, 0xF2, 0x61, 0x09, 0xB4, 0x7C,
-])
-
 IMMUTABLE_TEXT_SECTIONS = (
     "__text",
     "__cstring",
@@ -105,7 +100,7 @@ def parse_slice_and_lc_digest(buf: bytes | bytearray, slice_off: int, build_salt
                 _, size, file_off = struct.unpack_from("<QQI", buf, sect_off + 32)
                 if segname == "__TEXT" and secname in IMMUTABLE_TEXT_SECTIONS:
                     text_sections[secname] = (slice_off + file_off, size)
-                elif segname == "__DATA" and secname == "__mdseal":
+                elif segname == "__DATA" and secname == "__data":
                     seal_sec_range = (slice_off + file_off, size)
                 sect_off += 80
             if segname != "__LINKEDIT":
@@ -153,6 +148,7 @@ def seal_or_verify_slice(
     seal_key = bytes.fromhex(meta["seal_key"])
     build_salt = bytes.fromhex(meta["build_salt"])
     dyn_mask = bytes.fromhex(meta["dyn_mask"])
+    seal_magic = bytes.fromhex(meta["seal_magic"])
 
     text_sections, seal_sec_range, lc_digest, non_sig_cmds, dylib_cnt = parse_slice_and_lc_digest(
         buf, slice_off, build_salt
@@ -168,7 +164,7 @@ def seal_or_verify_slice(
     else:
         search_start, search_end = slice_off, slice_off + slice_size
 
-    pos = buf.find(SEAL_MAGIC, search_start, search_end)
+    pos = buf.find(seal_magic, search_start, search_end)
     if pos < 0:
         raise RuntimeError(f"[{label}] Seal marker not found in slice")
 

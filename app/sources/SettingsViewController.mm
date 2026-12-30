@@ -155,8 +155,8 @@ typedef NS_ENUM(NSInteger, SettingsSection) {
                 BOOL hudOn = IsESPSessionRunning();
                 [cell applyIconNamed:(hudOn ? @"stop.fill" : @"power")
                                color:(hudOn ? MDThemeRed() : MDThemeMuted())];
-                [cell applyTitle:@"Stop ESP"
-                         subtitle:(hudOn ? @"Session is active." : @"No active session.")
+                [cell applyTitle:MD_OBF_STR("Stop ESP")
+                         subtitle:(hudOn ? MD_OBF_STR("Session is active.") : MD_OBF_STR("No active session."))
                             value:nil
                      showsChevron:YES
                          tappable:YES];
@@ -248,8 +248,8 @@ typedef NS_ENUM(NSInteger, SettingsSection) {
     }
 
     UIAlertController *alert =
-        [UIAlertController alertControllerWithTitle:@"Stop ESP?"
-                                            message:@"ESP is running. Stop it?"
+        [UIAlertController alertControllerWithTitle:MD_OBF_STR("Stop ESP?")
+                                            message:MD_OBF_STR("ESP is running. Stop it?")
                                      preferredStyle:UIAlertControllerStyleAlert];
 
     [alert addAction:[UIAlertAction actionWithTitle:@"Cancel"
@@ -257,7 +257,7 @@ typedef NS_ENUM(NSInteger, SettingsSection) {
                                             handler:nil]];
 
     __weak __typeof(self) weakSelf = self;
-    [alert addAction:[UIAlertAction actionWithTitle:@"Stop ESP"
+    [alert addAction:[UIAlertAction actionWithTitle:MD_OBF_STR("Stop ESP")
                                               style:UIAlertActionStyleDestructive
                                             handler:^(__unused UIAlertAction *action) {
         [weakSelf stopESP];
@@ -271,7 +271,7 @@ typedef NS_ENUM(NSInteger, SettingsSection) {
     StopESPSession();
     ESPPrefsSetBool(kMDGameSessionKey, NO);
     ESPPrefsSync();
-    [MDLog appendLine:@"OK Session stopped."];
+    [MDLog appendLine:MD_OBF_STR("OK Session stopped.")];
     [_tableView reloadData];
 }
 

@@ -47,7 +47,7 @@ static NSArray<NSArray *> *LORows(void) {
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
-    return @"Auto exploit prepares kernel r/w on startup (tap Start ESP to draw). Keep alive prevents iOS from suspending the overlay.";
+    return MD_OBF_STR("Auto boot prepares runtime access on startup (tap Start ESP to draw). Keep alive prevents iOS from suspending the overlay.");
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tableView
