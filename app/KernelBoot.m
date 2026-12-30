@@ -171,8 +171,14 @@ static void boot_start_sb_overlay(BOOL withESPHost) {
         BOOL vmOK = boot_verify_local_vm_remap();
         int rcSelf = rc_run_local_self_test();
         if (!vmOK || rcSelf != 0) {
-            L(@"ERR Local self-check failed (vm=%d rc=%d) — host untouched.",
-              (int)vmOK, rcSelf);
+            const char *rcDiag = (rcSelf != 0) ? remote_call_last_diag() : NULL;
+            if (rcDiag && rcDiag[0]) {
+                L(@"ERR Local self-check failed (vm=%d rc=%d: %s) — host untouched.",
+                  (int)vmOK, rcSelf, rcDiag);
+            } else {
+                L(@"ERR Local self-check failed (vm=%d rc=%d) — host untouched.",
+                  (int)vmOK, rcSelf);
+            }
             return;
         }
         if (withESPHost) {
