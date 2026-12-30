@@ -1965,7 +1965,9 @@ uint64_t do_remote_call_stable(int timeout, const char *name,
     // vphoneBridge branch above is the one case with no trojan thread to poison, so
     // the latch is necessarily clear there.
     if (g_RC_crossingPoisoned) {
+        RC_FAIL_DIAG("stable/%s crossingPoisoned", name ?: "?");
         RC_DIAG("stable/%s refused: crossing poisoned by an earlier wait2 timeout", name ?: "?");
+        g_RC_success = false;
         pthread_mutex_unlock(&g_universal_ipc_mutex);
         return 0;
     }
@@ -1982,6 +1984,7 @@ uint64_t do_remote_call_stable(int timeout, const char *name,
     // our exception port catching it → SIGBUS 0x401 (seen in IPS).
     uint64_t pcAddr = rc_local_sym(name);
     if (!pcAddr) {
+        RC_FAIL_DIAG("stable/%s missing sym", name ?: "?");
         printf("[%s:%d] Unable to find symbol: %s\n", __FUNCTION__, __LINE__, name);
         g_RC_success = false;
         pthread_mutex_unlock(&g_universal_ipc_mutex);
@@ -2267,6 +2270,31 @@ uint64_t do_remote_call_stable_addr_internal(int timeout, uint64_t pcAddr, const
         return 0;
     }
     uint64_t retValue = exc2.threadState.__x[0];
+    uint64_t retPC = native_strip(exc2.threadState.__pc);
+    if (retPC != FAKE_LR_TROJAN || (name && strcmp(name, "getpid") == 0 && retValue == 0)) {
+        RC_FAIL_DIAG("stable/%s wait2 anomaly pc=0x%llx lr=0x%llx x0=0x%llx exc=%u code=0x%llx/0x%llx call=0x%llx bor=%d",
+                     name ?: "?",
+                     (unsigned long long)retPC,
+                     (unsigned long long)native_strip(exc2.threadState.__lr),
+                     (unsigned long long)retValue,
+                     (unsigned)exc2.exception,
+                     (unsigned long long)exc2.codeFirst,
+                     (unsigned long long)exc2.codeSecond,
+                     (unsigned long long)g_RC_callThreadAddr,
+                     (int)g_RC_borrowedCallThread);
+        RC_DIAG("stable/%s wait2 anomaly pc=0x%llx lr=0x%llx x0=0x%llx exc=%u",
+                name ?: "?",
+                (unsigned long long)retPC,
+                (unsigned long long)native_strip(exc2.threadState.__lr),
+                (unsigned long long)retValue,
+                (unsigned)exc2.exception);
+        if (retPC != FAKE_LR_TROJAN) {
+            g_RC_crossingPoisoned = true;
+            g_RC_wedgeKeepPorts = true;
+            g_RC_success = false;
+            return 0;
+        }
+    }
     // Re-park: reply keeps thread blocked in exception until next hijack.
     rc_prepare_exception_reply(g_RC_callThreadAddr);
     reply_with_state(&exc2, &exc2.threadState);
@@ -2645,8 +2673,6 @@ int destroy_remote_call_internal(void) {
     // wedged abandon had to keep.
     g_RC_crossingPoisoned = false;
     g_RC_creatorParkAbortedUnchanged = false;
-    g_RC_bridgeDiag[0] = '\0';
-    g_RC_failDiag[0] = '\0';
     g_RC_wedgeKeepPorts = false;
     g_RC_vphoneBridge = false;
     g_RC_trojanMem = 0;

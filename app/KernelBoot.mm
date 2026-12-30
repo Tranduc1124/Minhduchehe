@@ -204,7 +204,7 @@ static void boot_start_sb_overlay(BOOL withESPHost) {
             NSString *whyStr = why ? [NSString stringWithUTF8String:why] : @"?";
             NSLog(MD_OBF_STR("[BOOT] Host overlay attempt %d failed rc=%d fail=%@ code=%d diag=%s"),
                   attempt + 1, sbret, whyStr, (int)fail, diag ?: "");
-            if (attempt == 0 && diag && diag[0]) {
+            if (attempt < 2 && diag && diag[0]) {
                 L(MD_OBF_STR("WARN Host overlay attempt %d rc=%d (%@ | %s)"),
                   attempt + 1, sbret, whyStr, diag);
             } else {
