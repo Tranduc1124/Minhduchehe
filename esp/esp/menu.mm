@@ -278,7 +278,7 @@ static const CGFloat kQuickPanelHeight = 230.0f;
     _quickLogoButton.layer.borderColor = [UIColor colorWithWhite:1.0f alpha:0.18f].CGColor;
     _quickLogoButton.userInteractionEnabled = NO;
 
-    [_quickLogoButton setTitle:@"MINDO" forState:UIControlStateNormal];
+    [_quickLogoButton setTitle:MD_OBF_STR("Mindze") forState:UIControlStateNormal];
     [_quickLogoButton setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
     _quickLogoButton.titleLabel.font = [UIFont boldSystemFontOfSize:12.0f];
     _quickLogoButton.titleLabel.adjustsFontSizeToFitWidth = YES;
@@ -294,7 +294,7 @@ static const CGFloat kQuickPanelHeight = 230.0f;
     [self addSubview:_quickPanel];
 
     UILabel *title = [[UILabel alloc] initWithFrame:CGRectMake(20.0f, 16.0f, 200.0f, 34.0f)];
-    title.text = @"MINDO";
+    title.text = MD_OBF_STR("Mindze");
     title.textColor = [UIColor whiteColor];
     title.font = [UIFont boldSystemFontOfSize:26.0f];
     [_quickPanel addSubview:title];

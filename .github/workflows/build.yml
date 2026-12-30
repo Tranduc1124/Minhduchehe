@@ -1,4 +1,4 @@
-name: Build MINDO & MINDO X VanhDz
+name: Build Mindze
 
 on:
   push:
@@ -51,29 +51,29 @@ jobs:
           xattr -c /usr/local/bin/ldid || true
           command -v ldid
 
-      - name: Build MINDO Only
+      - name: Build Mindze Only
         run: |
           set -o pipefail
           cd "$GITHUB_WORKSPACE"
           rm -rf packages
-          make -f Makefile.app BRAND=mindo clean || true
-          make -j"$(sysctl -n hw.ncpu)" -f Makefile.app BRAND=mindo package FINALPACKAGE=1 2>&1 | tail -60
+          make -f Makefile.app BRAND=mindze clean || true
+          make -j"$(sysctl -n hw.ncpu)" -f Makefile.app BRAND=mindze package FINALPACKAGE=1 2>&1 | tail -60
           echo "=== packages ==="
           ls -la packages/ || true
 
-      - name: Upload MINDO.ipa
+      - name: Upload Mindze.ipa
         if: success()
         uses: actions/upload-artifact@v4
         with:
-          name: MINDO.ipa
-          path: packages/MINDO.ipa
+          name: Mindze.ipa
+          path: packages/Mindze.ipa
           if-no-files-found: error
 
       - name: Attach IPA to latest release
         if: success()
         run: |
           TAG="latest-build"
-          gh release upload "$TAG" packages/MINDO.ipa --clobber --repo "$GITHUB_REPOSITORY" 2>/dev/null || \
-          gh release create "$TAG" packages/MINDO.ipa --title "MINDO latest build" --notes "Auto build $(date -u +%Y-%m-%d_%H:%M) UTC — commit ${GITHUB_SHA::7}" --repo "$GITHUB_REPOSITORY"
+          gh release upload "$TAG" packages/Mindze.ipa --clobber --repo "$GITHUB_REPOSITORY" 2>/dev/null || \
+          gh release create "$TAG" packages/Mindze.ipa --title "Mindze latest build" --notes "Auto build $(date -u +%Y-%m-%d_%H:%M) UTC — commit ${GITHUB_SHA::7}" --repo "$GITHUB_REPOSITORY"
         env:
           GH_TOKEN: ${{ github.token }}

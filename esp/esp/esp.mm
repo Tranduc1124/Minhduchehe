@@ -3793,6 +3793,7 @@ void ESPSyncFromPrefs(void) {
     if (![newName isKindOfClass:[NSString class]] || ((NSString *)newName).length == 0 ||
         [newName containsString:MD_OBF_STR("thanhhoa")] || [newName containsString:MD_OBF_STR("Thanhhoa")] ||
         [newName isEqualToString:MD_OBF_STR("@Bolaminhduc")] ||
+        [newName isEqualToString:MD_OBF_STR("MINDO")] ||
         [newName isEqualToString:MD_OBF_STR("MINDO X VANHDZ")]) {
         newName = customDefault;
         AppSettingsSetObject(@"CustomName", customDefault);

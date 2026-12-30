@@ -21,7 +21,7 @@ NSString *MDBrandDisplayName(void) {
 #if MD_BRAND_VANHDZ
     return MD_OBF_STR("MINDO X VanhDz");
 #else
-    return MD_OBF_STR("MINDO");
+    return MD_OBF_STR("Mindze");
 #endif
 }
 
@@ -29,12 +29,12 @@ NSString *MDBrandActivationTitle(void) {
 #if MD_BRAND_VANHDZ
     return MD_OBF_STR("Kích hoạt MINDO X VanhDz");
 #else
-    return MD_OBF_STR("Kích hoạt MINDO");
+    return MD_OBF_STR("Kích hoạt Mindze");
 #endif
 }
 
 NSString *MDBrandKeyPlaceholder(void) {
-    return MD_OBF_STR("MINDO-XXXX-XXXX-XXXX");
+    return MD_OBF_STR("MINDZE-XXXX-XXXX-XXXX");
 }
 
 NSString *MDBrandProfileSub(void) {
@@ -49,7 +49,7 @@ NSString *MDBrandFooterLeft(void) {
 #if MD_BRAND_VANHDZ
     return MD_OBF_STR("MINDO X VanhDz • External");
 #else
-    return MD_OBF_STR("MINDO • External");
+    return MD_OBF_STR("Mindze • External");
 #endif
 }
 
@@ -65,7 +65,7 @@ NSString *MDBrandAboutText(void) {
 #if MD_BRAND_VANHDZ
     return MD_OBF_STR("MINDO X VanhDz External");
 #else
-    return MD_OBF_STR("MINDO External\ndev: @Bolaminhduc");
+    return MD_OBF_STR("Mindze External\ndev: @Bolaminhduc");
 #endif
 }
 
@@ -105,7 +105,7 @@ BOOL MDBrandVerifyInfoPlistIntegrity(void) {
 #if MD_BRAND_VANHDZ
     NSString *expectedExec = MD_OBF_STR("MINDOXVanhDz");
 #else
-    NSString *expectedExec = MD_OBF_STR("MINDO");
+    NSString *expectedExec = MD_OBF_STR("Mindze");
 #endif
     if (![exec isKindOfClass:[NSString class]] || ![exec isEqualToString:expectedExec]) {
         return NO;
