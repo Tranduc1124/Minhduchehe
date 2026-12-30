@@ -572,8 +572,8 @@ static void ESPRenderPawnCore(
     float y = minY;
     if (x + boxWidth < 0.0f || x > layerWidth || y + boxHeight < 0.0f || y > layerHeight) return;
 
-    const CGFloat barW   = fmaxf(1.4f, fminf(2.6f, boxWidth * 0.08f));
-    const CGFloat barGap = fmaxf(1.8f, fminf(3.6f, boxWidth * 0.08f));
+    const CGFloat barW   = fmaxf(1.1f, fminf(2.5f, boxWidth * 0.08f));
+    const CGFloat barGap = fmaxf(1.6f, fminf(3.6f, boxWidth * 0.08f));
     const CGFloat sx = floorf(x);
     const CGFloat sy = floorf(y);
     const CGFloat sw = fmaxf(3.0f, roundf(boxWidth));

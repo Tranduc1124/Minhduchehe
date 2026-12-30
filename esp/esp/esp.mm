@@ -2421,7 +2421,7 @@ int aimMode = 1;
 bool isStreamerMode = NO;
 
 float espDistanceLimit = 150.0f;
-float boxThick = 1.0f;
+float boxThick = 0.7f;
 float boxR = 0.0f, boxG = 0.898f, boxB = 1.0f;
 // 0 = Color Picker (custom RGB), 1 = Rainbow cycle
 int boxColorMode = 0;
@@ -4116,7 +4116,7 @@ void ESPSyncFromPrefs(void) {
         isEspCheckVisible = YES;
     }
 
-    boxThick = ESPPrefsFloat(@"BoxThickness", 1.0f);
+    boxThick = ESPPrefsFloat(@"BoxThickness", 0.7f);
     boxR = ESPPrefsFloat(@"BoxColorR", 0.0f); boxG = ESPPrefsFloat(@"BoxColorG", 1.0f); boxB = ESPPrefsFloat(@"BoxColorB", 0.0f);
     boxColorMode = (int)ESPPrefsFloat(@"BoxColorMode", 0.0f);
     if (boxColorMode < 0) boxColorMode = 0;
@@ -4730,7 +4730,7 @@ static inline uint64_t ESPPhaseNowUS(void) {
                 s_liveFovB = ESPPrefsFloat(@"FovColorB", fovB);
             }
 
-            float wantBoxR = 1.0f, wantBoxG = 1.0f, wantBoxB = 1.0f, wantBoxW = 1.0f;
+            float wantBoxR = 1.0f, wantBoxG = 1.0f, wantBoxB = 1.0f, wantBoxW = 0.7f;
             float wantBoneR = s_liveBoneR, wantBoneG = s_liveBoneG, wantBoneB = s_liveBoneB, wantBoneW = boneThick;
             float wantLineR = 1.0f, wantLineG = 1.0f, wantLineB = 1.0f, wantLineW = 1.0f;
             float wantFovR = 1.0f, wantFovG = 1.0f, wantFovB = 1.0f, wantFovW = 0.6f;
@@ -4751,7 +4751,12 @@ static inline uint64_t ESPPhaseNowUS(void) {
             static float s_appLineR = -1.f, s_appLineG = -1.f, s_appLineB = -1.f, s_appLineW = -1.f;
             static float s_appFovR = -1.f, s_appFovG = -1.f, s_appFovB = -1.f, s_appFovW = -1.f;
 
-            if (s_appBoxW != wantBoxW) { self.boxLayer.lineWidth = wantBoxW; s_appBoxW = wantBoxW; }
+            if (s_appBoxW != wantBoxW) {
+                self.boxLayer.lineWidth = wantBoxW;
+                self.boxBotLayer.lineWidth = wantBoxW;
+                self.boxKnockedLayer.lineWidth = wantBoxW;
+                s_appBoxW = wantBoxW;
+            }
             if (s_appBoxR != wantBoxR || s_appBoxG != wantBoxG || s_appBoxB != wantBoxB) {
                 self.boxLayer.strokeColor = [UIColor colorWithRed:wantBoxR green:wantBoxG blue:wantBoxB alpha:1.0f].CGColor;
                 s_appBoxR = wantBoxR; s_appBoxG = wantBoxG; s_appBoxB = wantBoxB;
@@ -6975,9 +6980,9 @@ static void EspEmitStatusLine(void) {
                         bool *hpDirtyFlag = &buffers->hpFillGreenDirty;
                         if (hpPerc < 0.30f) { currentHpPath = buffers->hpFillRedPath; hpDirtyFlag = &buffers->hpFillRedDirty; }
                         else if (hpPerc < 0.65f) { currentHpPath = buffers->hpFillOrangePath; hpDirtyFlag = &buffers->hpFillOrangeDirty; }
-                        float hpBarWidth = fmaxf(1.4f, fminf(2.6f, boxWidth * 0.08f));
+                        float hpBarWidth = fmaxf(1.1f, fminf(2.5f, boxWidth * 0.08f));
                         float hpBarHeight = boxHeight * hpPerc;
-                        float hpGap = fmaxf(1.8f, fminf(3.6f, boxWidth * 0.08f));
+                        float hpGap = fmaxf(1.6f, fminf(3.6f, boxWidth * 0.08f));
                         float hpBarX = floorf(boxX - hpGap - hpBarWidth);
                         float hpBarY = boxY + (boxHeight - hpBarHeight);
                         if (buffers->bgFillBlackPath) {

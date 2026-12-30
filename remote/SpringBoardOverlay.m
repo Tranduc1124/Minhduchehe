@@ -1968,6 +1968,120 @@ static BOOL sb_ios_capture_snapshot(UIView *espView, SbIosFrameSnapshot *outSnap
     return YES;
 }
 
+typedef struct {
+    CGContextRef ctx;
+    double scale;
+    double pts[10];
+    int nPts;
+    bool hasSub;
+    bool nonRect;
+} SbBoxRasterCtx;
+
+static void sb_emit_adaptive_box_rects(CGContextRef ctx, double minX, double minY,
+                                       double maxX, double maxY, double s) {
+    if (s <= 0.0) s = 1.5;
+    double wPt = maxX - minX;
+    double hPt = maxY - minY;
+    if (wPt <= 0.25 || hPt <= 0.25 || !isfinite(wPt) || !isfinite(hPt)) return;
+
+    double px0 = floor(minX * s);
+    double py0 = floor(minY * s);
+    double bwPx = fmax(3.0, round(wPt * s));
+    double bhPx = fmax(5.0, round(hPt * s));
+
+    // Scale stroke thickness in buffer pixels with screen box height so distant boxes
+    // stay razor-thin hairlines without 2px un-antialiased doubling at 1.5x scale.
+    double u = (hPt - 14.0) / 56.0;
+    if (u < 0.0) u = 0.0;
+    if (u > 1.0) u = 1.0;
+    double tPx = 0.60 + u * 0.50; // 0.60px far -> 1.10px close
+    tPx = fmin(tPx, fmin(bwPx, bhPx) * 0.35);
+
+    double x0 = px0 / s;
+    double y0 = py0 / s;
+    double bw = bwPx / s;
+    double t  = tPx / s;
+    double x1 = (px0 + bwPx - tPx) / s;
+    double y1 = (py0 + bhPx - tPx) / s;
+
+    CGContextAddRect(ctx, CGRectMake(x0, y0, bw, t));
+    CGContextAddRect(ctx, CGRectMake(x0, y1, bw, t));
+
+    // Keep Left/Right clear of row py0 and row py1-1 when tPx <= 1.0 so corner pixels
+    // receive exact single-edge coverage instead of additive corner darkening/brightening.
+    double insetPx = (tPx <= 1.0) ? fmin(1.0, bhPx * 0.5) : fmin(tPx, bhPx * 0.5);
+    double sideH = (bhPx - 2.0 * insetPx) / s;
+    if (sideH > 0.02) {
+        double sideY = (py0 + insetPx) / s;
+        CGContextAddRect(ctx, CGRectMake(x0, sideY, t, sideH));
+        CGContextAddRect(ctx, CGRectMake(x1, sideY, t, sideH));
+    }
+}
+
+static void sb_flush_box_subpath(SbBoxRasterCtx *c) {
+    if (!c->hasSub) return;
+    c->hasSub = false;
+    if (c->nPts != 4 && c->nPts != 5) {
+        c->nonRect = true;
+        return;
+    }
+    double minX = c->pts[0], maxX = c->pts[0];
+    double minY = c->pts[1], maxY = c->pts[1];
+    for (int k = 1; k < 4; k++) {
+        double px = c->pts[k * 2], py = c->pts[k * 2 + 1];
+        if (px < minX) minX = px;
+        if (px > maxX) maxX = px;
+        if (py < minY) minY = py;
+        if (py > maxY) maxY = py;
+    }
+    int c00 = 0, c01 = 0, c11 = 0, c10 = 0;
+    for (int k = 0; k < 4; k++) {
+        double px = c->pts[k * 2], py = c->pts[k * 2 + 1];
+        bool loX = fabs(px - minX) <= 0.25, hiX = fabs(px - maxX) <= 0.25;
+        bool loY = fabs(py - minY) <= 0.25, hiY = fabs(py - maxY) <= 0.25;
+        if (loX && loY) c00++;
+        else if (hiX && loY) c01++;
+        else if (hiX && hiY) c11++;
+        else if (loX && hiY) c10++;
+    }
+    if (c00 == 1 && c01 == 1 && c11 == 1 && c10 == 1) {
+        sb_emit_adaptive_box_rects(c->ctx, minX, minY, maxX, maxY, c->scale);
+    } else {
+        c->nonRect = true;
+    }
+}
+
+static void sb_box_cgpath_cb(void *info, const CGPathElement *el) {
+    SbBoxRasterCtx *c = (SbBoxRasterCtx *)info;
+    const CGPoint *pts = el->points;
+    switch (el->type) {
+        case kCGPathElementMoveToPoint:
+            if (c->hasSub) sb_flush_box_subpath(c);
+            c->pts[0] = (double)pts[0].x;
+            c->pts[1] = (double)pts[0].y;
+            c->nPts = 1;
+            c->hasSub = true;
+            break;
+        case kCGPathElementAddLineToPoint:
+            if (c->hasSub) {
+                if (c->nPts < 5) {
+                    c->pts[c->nPts * 2]     = (double)pts[0].x;
+                    c->pts[c->nPts * 2 + 1] = (double)pts[0].y;
+                }
+                c->nPts++;
+            }
+            break;
+        case kCGPathElementAddQuadCurveToPoint:
+        case kCGPathElementAddCurveToPoint:
+            c->nonRect = true;
+            c->hasSub = false;
+            break;
+        case kCGPathElementCloseSubpath:
+            sb_flush_box_subpath(c);
+            break;
+    }
+}
+
 // Rasterize snapshot on g_iosPubQueue into single worker-owned bitmap (no pixel hashing).
 static void sb_ios_rasterize_snapshot_worker(SbIosFrameSnapshot *snap) {
     if (!snap || !g_iosLocalBuf || !g_iosCtx || g_iosLocalSize == 0) return;
@@ -2043,14 +2157,27 @@ static void sb_ios_rasterize_snapshot_worker(SbIosFrameSnapshot *snap) {
             CGContextStrokePath(ctx);
         }
 
-        // 2. Boxes (crisp axis-aligned 1.0pt white)
+        // 2. Boxes (pixel-aligned adaptive hairline: razor-thin at distance, crisp up close)
         if (snap->boxCount > 0) {
-            CGContextSetShouldAntialias(ctx, false);
-            CGContextSetLineWidth(ctx, 1.0);
-            CGContextSetRGBStrokeColor(ctx, 1.0, 1.0, 1.0, 1.0);
+            CGContextSetShouldAntialias(ctx, true);
+            CGContextSetRGBFillColor(ctx, 1.0, 1.0, 1.0, 1.0);
             CGContextBeginPath(ctx);
-            for (int k = 0; k < snap->boxCount; k++) CGContextAddPath(ctx, snap->boxPaths[k]);
-            CGContextStrokePath(ctx);
+            SbBoxRasterCtx boxCtx;
+            memset(&boxCtx, 0, sizeof(boxCtx));
+            boxCtx.ctx = ctx;
+            boxCtx.scale = g_iosScale;
+            for (int k = 0; k < snap->boxCount; k++) {
+                CGPathApply(snap->boxPaths[k], &boxCtx, sb_box_cgpath_cb);
+                sb_flush_box_subpath(&boxCtx);
+            }
+            CGContextFillPath(ctx);
+            if (boxCtx.nonRect) {
+                CGContextSetLineWidth(ctx, 0.65);
+                CGContextSetRGBStrokeColor(ctx, 1.0, 1.0, 1.0, 1.0);
+                CGContextBeginPath(ctx);
+                for (int k = 0; k < snap->boxCount; k++) CGContextAddPath(ctx, snap->boxPaths[k]);
+                CGContextStrokePath(ctx);
+            }
         }
 
         // 3. Health track & 3-tier gradient bars (axis-aligned crisp rects)
