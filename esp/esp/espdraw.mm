@@ -34,9 +34,18 @@ extern "C" {
 #endif
 
 void ESPAnkleStabilizerReset(void);
+static Vector3 g_espCurrentDispDelta = {0.0f, 0.0f, 0.0f};
+void ESPSetCurrentDispDelta(float dx, float dy, float dz);
+void ESPSetCurrentDispDelta(float dx, float dy, float dz) {
+    g_espCurrentDispDelta.x = dx;
+    g_espCurrentDispDelta.y = dy;
+    g_espCurrentDispDelta.z = dz;
+}
+
 void ESPAnkleStabilizerReset(void) {
     memset(g_ankleStab, 0, sizeof(g_ankleStab));
     g_ankleStabClock = 1;
+    g_espCurrentDispDelta = {0.0f, 0.0f, 0.0f};
 }
 
 static inline float Clamp01f(float v) {
@@ -382,10 +391,19 @@ static void ESPRenderPawnCore(
     const bool rightOk = validBonePos(rightAnkle);
     if (leftOk && rightOk) {
         feet = (leftAnkle + rightAnkle) * 0.5f;
+        feet.x += g_espCurrentDispDelta.x;
+        feet.y += g_espCurrentDispDelta.y;
+        feet.z += g_espCurrentDispDelta.z;
     } else if (leftOk) {
         feet = leftAnkle;
+        feet.x += g_espCurrentDispDelta.x;
+        feet.y += g_espCurrentDispDelta.y;
+        feet.z += g_espCurrentDispDelta.z;
     } else if (rightOk) {
         feet = rightAnkle;
+        feet.x += g_espCurrentDispDelta.x;
+        feet.y += g_espCurrentDispDelta.y;
+        feet.z += g_espCurrentDispDelta.z;
     }
     feet.y -= 0.08f;
 
@@ -435,14 +453,12 @@ static void ESPRenderPawnCore(
             ae.valid = true;
         } else {
             const float dhRate = fabsf(rawH - ae.bodyH) / fmaxf(dtA, 0.001f);
-            const float cutoffH = 11.0f + 5.0f * fminf(dhRate, 8.0f);
-            const float tauH = 1.0f / (2.0f * 3.14159265f * cutoffH);
-            const float aH = 1.0f / (1.0f + tauH / dtA);
+            const float cutoffH = 12.0f + 5.0f * fminf(dhRate, 8.0f);
+            const float aH = 1.0f - expf(-2.0f * 3.14159265f * cutoffH * dtA);
             ae.bodyH += aH * (rawH - ae.bodyH);
 
-            const float cutoffXZ = 18.0f;
-            const float tauXZ = 1.0f / (2.0f * 3.14159265f * cutoffXZ);
-            const float aXZ = 1.0f / (1.0f + tauXZ / dtA);
+            const float cutoffXZ = 24.0f;
+            const float aXZ = 1.0f - expf(-2.0f * 3.14159265f * cutoffXZ * dtA);
             ae.dx += aXZ * (rawDx - ae.dx);
             ae.dz += aXZ * (rawDz - ae.dz);
         }

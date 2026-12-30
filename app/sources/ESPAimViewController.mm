@@ -155,93 +155,6 @@
 
 @end
 
-#pragma mark - Stepper row
-
-@interface MDStepperCell : UITableViewCell
-@property (nonatomic, strong) UIStepper *stepper;
-@property (nonatomic, strong) UILabel *titleLabel;
-@property (nonatomic, strong) UIView *valuePill;
-@property (nonatomic, strong) UILabel *valueLabel;
-- (void)applyTitle:(NSString *)title value:(NSInteger)value min:(NSInteger)min max:(NSInteger)max;
-@end
-
-@implementation MDStepperCell
-
-- (instancetype)initWithStyle:(UITableViewCellStyle)style reuseIdentifier:(NSString *)ident {
-    self = [super initWithStyle:style reuseIdentifier:ident];
-    if (!self) return nil;
-    self.backgroundColor = MDThemePanel();
-    self.selectionStyle = UITableViewCellSelectionStyleNone;
-    self.textLabel.text = nil;
-    self.detailTextLabel.text = nil;
-
-    _titleLabel = [[UILabel alloc] initWithFrame:CGRectZero];
-    _titleLabel.font = MDThemeFont(15.5f, UIFontWeightMedium);
-    _titleLabel.textColor = MDThemeText();
-    _titleLabel.numberOfLines = 1;
-    _titleLabel.translatesAutoresizingMaskIntoConstraints = NO;
-    [self.contentView addSubview:_titleLabel];
-
-    _valuePill = [[UIView alloc] initWithFrame:CGRectZero];
-    _valuePill.backgroundColor = MDThemeAccentSoft(0.12f);
-    _valuePill.layer.cornerRadius = 7.0f;
-    _valuePill.translatesAutoresizingMaskIntoConstraints = NO;
-    [self.contentView addSubview:_valuePill];
-
-    _valueLabel = [[UILabel alloc] initWithFrame:CGRectZero];
-    _valueLabel.font = MDUIMonoFont(12.5f, UIFontWeightBold);
-    _valueLabel.textColor = MDThemeAccent();
-    _valueLabel.translatesAutoresizingMaskIntoConstraints = NO;
-    [_valuePill addSubview:_valueLabel];
-
-    _stepper = [[UIStepper alloc] initWithFrame:CGRectZero];
-    _stepper.stepValue = 15.0;
-    _stepper.translatesAutoresizingMaskIntoConstraints = NO;
-    [_stepper addTarget:self
-                  action:@selector(stepperChanged:)
-        forControlEvents:UIControlEventValueChanged];
-    [self.contentView addSubview:_stepper];
-
-    [NSLayoutConstraint activateConstraints:@[
-        [self.contentView.heightAnchor constraintGreaterThanOrEqualToConstant:56.0f],
-
-        [_titleLabel.leadingAnchor constraintEqualToAnchor:self.contentView.leadingAnchor constant:16.0f],
-        [_titleLabel.centerYAnchor constraintEqualToAnchor:self.contentView.centerYAnchor],
-
-        [_stepper.trailingAnchor constraintEqualToAnchor:self.contentView.trailingAnchor constant:-16.0f],
-        [_stepper.centerYAnchor constraintEqualToAnchor:self.contentView.centerYAnchor],
-
-        [_valuePill.trailingAnchor constraintEqualToAnchor:_stepper.leadingAnchor constant:-10.0f],
-        [_valuePill.centerYAnchor constraintEqualToAnchor:self.contentView.centerYAnchor],
-        [_valuePill.leadingAnchor constraintGreaterThanOrEqualToAnchor:_titleLabel.trailingAnchor constant:8.0f],
-        [_valuePill.heightAnchor constraintEqualToConstant:24.0f],
-
-        [_valueLabel.leadingAnchor constraintEqualToAnchor:_valuePill.leadingAnchor constant:8.0f],
-        [_valueLabel.trailingAnchor constraintEqualToAnchor:_valuePill.trailingAnchor constant:-8.0f],
-        [_valueLabel.centerYAnchor constraintEqualToAnchor:_valuePill.centerYAnchor],
-    ]];
-    return self;
-}
-
-- (void)applyTitle:(NSString *)title value:(NSInteger)value min:(NSInteger)min max:(NSInteger)max {
-    _titleLabel.text = title;
-    _valueLabel.text = [NSString stringWithFormat:@"%ld Hz", (long)value];
-    _stepper.minimumValue = min;
-    _stepper.maximumValue = max;
-    _stepper.value = value;
-}
-
-- (void)stepperChanged:(UIStepper *)sender {
-    _valueLabel.text = [NSString stringWithFormat:@"%ld Hz", (long)sender.value];
-    NSString *key = sender.accessibilityIdentifier;
-    if (key.length == 0) return;
-    ESPPrefsSetFloat(key, (float)sender.value);
-    ESPPrefsSync();
-    ESPSyncFromPrefs();
-}
-
-@end
-
 #pragma mark - Segment row
 
 @interface MDSegmentCell : UITableViewCell
@@ -322,8 +235,7 @@
 #pragma mark - Controller
 
 typedef NS_ENUM(NSInteger, ESPSection) {
-    ESPSectionRate = 0,
-    ESPSectionScreen,
+    ESPSectionScreen = 0,
     ESPSectionDraw,
     ESPSectionAim,
     ESPSectionCount
@@ -348,7 +260,6 @@ typedef NS_ENUM(NSInteger, ESPSection) {
     self.tableView.estimatedRowHeight = 56.0f;
     [self.tableView registerClass:[MDToggleCell class] forCellReuseIdentifier:@"toggle"];
     [self.tableView registerClass:[MDSliderCell class] forCellReuseIdentifier:@"slider"];
-    [self.tableView registerClass:[MDStepperCell class] forCellReuseIdentifier:@"stepper"];
     [self.tableView registerClass:[MDSegmentCell class] forCellReuseIdentifier:@"segment"];
     MDUIApplyNavigationBarStyle(self.navigationController.navigationBar);
 }
@@ -362,16 +273,7 @@ typedef NS_ENUM(NSInteger, ESPSection) {
 #pragma mark - Rows
 
 - (NSArray<NSArray *> *)rowsInSection:(NSInteger)section {
-    float defaultHz = 60.0f;
-    if (@available(iOS 10.3, *)) {
-        if ([UIScreen mainScreen].maximumFramesPerSecond >= 90) {
-            defaultHz = 120.0f;
-        }
-    }
     switch (section) {
-        case ESPSectionRate:
-            return @[ @[ @"n", MD_OBF_STR("Refresh Rate"), MD_OBF_STR("EspTickHz"), @(30.0f), @(120.0f), @(defaultHz) ] ];
-
         case ESPSectionScreen:
             return @[ @[ @"s", MD_OBF_STR("Hide Screenshot/Recording"), MD_OBF_STR("StreamerMode"), @NO ] ];
 
@@ -419,7 +321,6 @@ typedef NS_ENUM(NSInteger, ESPSection) {
 
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
     switch (section) {
-        case ESPSectionRate:   return @"ENGINE";
         case ESPSectionScreen: return @"PRIVACY";
         case ESPSectionDraw:   return @"OVERLAY";
         case ESPSectionAim:    return @"AIM";
@@ -429,9 +330,7 @@ typedef NS_ENUM(NSInteger, ESPSection) {
 
 - (UIView *)tableView:(UITableView *)tableView viewForFooterInSection:(NSInteger)section {
     NSString *text = nil;
-    if (section == ESPSectionRate) {
-        text = @"Overlay redraw cadence (30–120 Hz). Defaults to ProMotion 120 Hz when supported; lower to conserve battery.";
-    } else if (section == ESPSectionScreen) {
+    if (section == ESPSectionScreen) {
         text = @"Hides overlay layers from screenshots and screen recordings.";
     }
     if (!text) return nil;
@@ -454,7 +353,7 @@ typedef NS_ENUM(NSInteger, ESPSection) {
 }
 
 - (CGFloat)tableView:(UITableView *)tableView heightForFooterInSection:(NSInteger)section {
-    if (section != ESPSectionScreen && section != ESPSectionRate) return 0.0f;
+    if (section != ESPSectionScreen) return 0.0f;
     return UITableViewAutomaticDimension;
 }
 
@@ -471,21 +370,6 @@ static float ESPRowClamp(float v, float lo, float hi) {
     NSString *title = row[1];
     NSString *key = row[2];
     __weak __typeof(self) weakSelf = self;
-
-    if ([kind isEqualToString:@"n"]) {
-        float lo = [row[3] floatValue];
-        float hi = [row[4] floatValue];
-        float cur = ESPRowClamp(ESPPrefsFloat(key, [row[5] floatValue]), lo, hi);
-
-        MDStepperCell *cell = [tableView dequeueReusableCellWithIdentifier:@"stepper"
-                                                             forIndexPath:indexPath];
-        [cell applyTitle:title
-                   value:(NSInteger)lroundf(cur)
-                    min:(NSInteger)lroundf(lo)
-                    max:(NSInteger)lroundf(hi)];
-        cell.stepper.accessibilityIdentifier = key;
-        return cell;
-    }
 
     if ([kind isEqualToString:@"l"]) {
         MDSliderCell *cell = [tableView dequeueReusableCellWithIdentifier:@"slider"

@@ -85,53 +85,18 @@ void ClearProBoxScreenForPawn(uint64_t pawn);
 // The interval used to be a literal 16 ms. It is now read from EspTickHz so the
 // app can offer it, and dispatch_source_set_timer can be called again on a
 // running source, so changing it does not mean rebuilding the view.
-#define ESP_TICK_MIN_HZ 30.0f
-#define ESP_TICK_MAX_HZ 120.0f
-static inline float ESPDefaultTickHz(void) {
-    if (@available(iOS 10.3, *)) {
-        if ([UIScreen mainScreen].maximumFramesPerSecond >= 90) return 120.0f;
-    }
-    return 60.0f;
+// Always lock to maximum smooth cadence (120 Hz):
+// - On 120 Hz ProMotion panels: 1:1 with every VBlank (8.333 ms).
+// - On 60 Hz panels: exact 2x oversampling so WindowServer always receives a
+//   fresh <8.3 ms frame before every 60 Hz VBlank with zero missed-frame hitches.
+#define ESP_LOCKED_TICK_HZ 120.0f
+
+static inline uint64_t ESPTickIntervalNS(void) {
+    return (uint64_t)(1000000000.0 / (double)ESP_LOCKED_TICK_HZ);
 }
 
-// frameTimer is private to the class extension further down, and this code
-// sits above it. Redeclaring the one property here is what lets the file-scope
-// helpers reach it without moving the extension.
-@interface ESP_View (TickAccess)
-@property (nonatomic, strong) dispatch_source_t frameTimer;
-@end
-
-static float ESPTickHzFromPrefs(void) {
-    float hz = ESPPrefsFloat(MD_OBF_STR("EspTickHz"), ESPDefaultTickHz());
-    if (hz < ESP_TICK_MIN_HZ) hz = ESP_TICK_MIN_HZ;
-    if (hz > ESP_TICK_MAX_HZ) hz = ESP_TICK_MAX_HZ;
-    return hz;
-}
-
-static uint64_t ESPTickIntervalNS(void) {
-    return (uint64_t)(1e9f / ESPTickHzFromPrefs());
-}
-
-// Weak, so recording the view here cannot keep it alive past its window. Only
-// one host exists at a time; StartESPHost refuses a second.
-static __weak ESP_View *s_espViewInstance = nil;
-static float s_espTickAppliedHz = 0.0f;
-
-// Called from ESPSyncFromPrefs, which runs on a poll rather than every frame,
-// and touches the timer only when the pref actually moved.
-static void ESPSyncTickRate(void) {
-    float hz = ESPTickHzFromPrefs();
-    if (hz == s_espTickAppliedHz) return;
-    ESP_View *view = s_espViewInstance;
-    if (!view) return;
-    s_espTickAppliedHz = hz;
-    dispatch_source_t timer = view.frameTimer;
-    if (!timer) return;
-    uint64_t intervalNS = (uint64_t)(1e9f / hz);
-    dispatch_source_set_timer(timer,
-                              dispatch_time(DISPATCH_TIME_NOW, (int64_t)intervalNS),
-                              intervalNS,
-                              0);
+static inline void ESPSyncTickRate(void) {
+    // Locked to maximum smoothness; user refresh-rate throttle removed.
 }
 
 // Forward decls used by aim helpers (defined later in this file).
@@ -2548,6 +2513,7 @@ struct EspPawnSnap {
     uint64_t uid = 0;
     Vector3 head{};
     Vector3 hip{};
+    Vector3 dispDelta{};
     Vector3 aimPos{};
     float dis = 0.f;
     int curHP = 0;
@@ -3026,20 +2992,22 @@ struct EspOneEuroState {
     uint32_t gen = 0;
     int lastFrame = 0;
     bool hasHead = false;
-    bool hasHip = false;
+    bool hasHipOffset = false;
     bool wasVehicle = false;
-    CFTimeInterval lastT = 0.0;
-    Vector3 headFilt{};
-    Vector3 headPrevRaw{};
-    Vector3 headDerivFilt{};
-    Vector3 hipFilt{};
-    Vector3 hipPrevRaw{};
+    CFTimeInterval lastFrameT = 0.0;
+    CFTimeInterval sampleT = 0.0;
+    float samplePeriod = 0.01667f;
+    Vector3 sampleHead{};
+    Vector3 vel{};
+    Vector3 dispHead{};
+    Vector3 hipOffset{};
 };
 
 static EspOneEuroState g_espStabTable[kEspStabSlots];
 static uint32_t g_espStabGen = 1;
 
 extern "C" void ESPAnkleStabilizerReset(void);
+extern "C" void ESPSetCurrentDispDelta(float dx, float dy, float dz);
 
 static void EspStabilizerReset(void) {
     memset(g_espStabTable, 0, sizeof(g_espStabTable));
@@ -3060,7 +3028,7 @@ static EspOneEuroState *EspStabilizerSlot(uint64_t pawn) {
         if (e.pawn == pawn && e.gen == g_espStabGen) {
             return &e;
         }
-        if (e.pawn == 0 || e.gen != g_espStabGen || (g_cacheFrameCounter - e.lastFrame) > 120) {
+        if (e.pawn == 0 || e.gen != g_espStabGen) {
             e = EspOneEuroState{};
             e.pawn = pawn;
             e.gen = g_espStabGen;
@@ -3078,12 +3046,9 @@ static EspOneEuroState *EspStabilizerSlot(uint64_t pawn) {
     return &vict;
 }
 
-static inline float EspOneEuroAlpha(float dt, float cutoffHz) {
-    if (dt <= 0.0f) return 1.0f;
-    const float tau = 1.0f / (2.0f * 3.14159265f * cutoffHz);
-    return 1.0f / (1.0f + tau / dt);
-}
-
+// Continuous 120 Hz world-space interpolator with distinct-sample velocity tracking.
+// Eliminates stop-jump-stop aliasing when the overlay renders at 120 Hz while target
+// transforms update at 60 Hz / 30 Hz, without derivative spike snapback or lag.
 static inline void EspStabilizeDisplayPair(uint64_t pawn, const Vector3 &rawHead, const Vector3 &rawHip,
                                            bool isVehicle, Vector3 *outHead, Vector3 *outHip) {
     *outHead = rawHead;
@@ -3094,86 +3059,122 @@ static inline void EspStabilizeDisplayPair(uint64_t pawn, const Vector3 &rawHead
     if (!st) return;
 
     const CFTimeInterval now = CACurrentMediaTime();
-    float dt = (st->lastT > 0.0) ? (float)(now - st->lastT) : 0.0f;
-    const bool bigJump = st->hasHead && Vector3::Distance(rawHead, st->headFilt) > 0.85f;
-    if (!st->hasHead || dt <= 0.0f || dt > 0.12f || bigJump || st->wasVehicle != isVehicle) {
-        st->headFilt = rawHead;
-        st->headPrevRaw = rawHead;
-        st->headDerivFilt = Vector3{0, 0, 0};
+    float frameDt = (st->lastFrameT > 0.0) ? (float)(now - st->lastFrameT) : 0.0f;
+    const float jumpDist = st->hasHead ? Vector3::Distance(rawHead, st->sampleHead) : 0.0f;
+    const float maxJump = isVehicle ? 3.5f : 1.35f;
+    if (!st->hasHead || frameDt <= 0.0f || frameDt > 0.15f || jumpDist > maxJump || st->wasVehicle != isVehicle) {
+        st->sampleHead = rawHead;
+        st->dispHead = rawHead;
+        st->vel = Vector3{0, 0, 0};
+        st->sampleT = now;
+        st->lastFrameT = now;
+        st->samplePeriod = 0.01667f;
         st->hasHead = true;
         st->wasVehicle = isVehicle;
-        st->lastT = now;
         st->lastFrame = g_cacheFrameCounter;
         if (looksLikeWorldPos(rawHip)) {
-            st->hipFilt = rawHip;
-            st->hipPrevRaw = rawHip;
-            st->hasHip = true;
+            st->hipOffset = {rawHip.x - rawHead.x, rawHip.y - rawHead.y, rawHip.z - rawHead.z};
+            st->hasHipOffset = true;
         } else {
-            st->hasHip = false;
+            st->hasHipOffset = false;
         }
         return;
     }
 
-    if (dt < 0.0005f) dt = 0.0005f;
-    const Vector3 dRaw = {
-        (rawHead.x - st->headPrevRaw.x) / dt,
-        (rawHead.y - st->headPrevRaw.y) / dt,
-        (rawHead.z - st->headPrevRaw.z) / dt
-    };
-    const float aD = EspOneEuroAlpha(dt, 10.0f);
-    st->headDerivFilt.x += aD * (dRaw.x - st->headDerivFilt.x);
-    st->headDerivFilt.y += aD * (dRaw.y - st->headDerivFilt.y);
-    st->headDerivFilt.z += aD * (dRaw.z - st->headDerivFilt.z);
+    if (frameDt < 0.0005f) frameDt = 0.0005f;
 
-    const float speed = sqrtf(st->headDerivFilt.x * st->headDerivFilt.x +
-                              st->headDerivFilt.y * st->headDerivFilt.y +
-                              st->headDerivFilt.z * st->headDerivFilt.z);
-    // High baseline cutoff keeps close strafes zero-lag while damping sub-pixel bone/read noise.
-    const float minCutoff = isVehicle ? 24.0f : 18.0f;
-    const float beta = isVehicle ? 5.0f : 4.2f;
-    const float cutoff = minCutoff + beta * fminf(speed, 16.0f);
-    const float aX = EspOneEuroAlpha(dt, cutoff);
+    const float dx = rawHead.x - st->sampleHead.x;
+    const float dy = rawHead.y - st->sampleHead.y;
+    const float dz = rawHead.z - st->sampleHead.z;
+    const float distSq = dx * dx + dy * dy + dz * dz;
 
-    st->headFilt.x += aX * (rawHead.x - st->headFilt.x);
-    st->headFilt.y += aX * (rawHead.y - st->headFilt.y);
-    st->headFilt.z += aX * (rawHead.z - st->headFilt.z);
-    st->headPrevRaw = rawHead;
+    if (distSq > (0.0004f * 0.0004f)) {
+        float sampleDt = (float)(now - st->sampleT);
+        if (sampleDt < 0.004f) sampleDt = 0.004f;
+        if (sampleDt > 0.12f) sampleDt = 0.12f;
 
-    // Tiny velocity phase lead cancels 1€ group delay on steady sprints without overshoot.
-    Vector3 finalHead = st->headFilt;
-    if (speed > 1.2f) {
-        const float leadT = fminf(dt * 0.45f, 0.0055f);
-        float lx = st->headDerivFilt.x * leadT;
-        float ly = st->headDerivFilt.y * leadT;
-        float lz = st->headDerivFilt.z * leadT;
-        const float leadMag = sqrtf(lx * lx + ly * ly + lz * lz);
-        if (leadMag > 0.045f) {
-            const float inv = 0.045f / leadMag;
-            lx *= inv; ly *= inv; lz *= inv;
+        if (sampleDt <= 0.075f) {
+            float clampedP = fmaxf(0.007f, fminf(0.055f, sampleDt));
+            st->samplePeriod += 0.25f * (clampedP - st->samplePeriod);
         }
-        finalHead.x += lx;
-        finalHead.y += ly;
-        finalHead.z += lz;
+
+        Vector3 instV = {dx / sampleDt, dy / sampleDt, dz / sampleDt};
+        const float maxSpd = isVehicle ? 45.0f : 22.0f;
+        const float spd = sqrtf(instV.x * instV.x + instV.y * instV.y + instV.z * instV.z);
+        if (spd > maxSpd && spd > 1e-4f) {
+            const float inv = maxSpd / spd;
+            instV.x *= inv; instV.y *= inv; instV.z *= inv;
+        }
+
+        const float dotV = instV.x * st->vel.x + instV.y * st->vel.y + instV.z * st->vel.z;
+        const float velAlpha = (dotV < 0.0f) ? 0.80f : 0.55f;
+        st->vel.x += velAlpha * (instV.x - st->vel.x);
+        st->vel.y += velAlpha * (instV.y - st->vel.y);
+        st->vel.z += velAlpha * (instV.z - st->vel.z);
+
+        st->sampleHead = rawHead;
+        st->sampleT = now;
+    } else {
+        const float staleT = (float)(now - st->sampleT);
+        if (staleT > st->samplePeriod * 1.35f) {
+            const float decay = expf(-28.0f * frameDt);
+            st->vel.x *= decay;
+            st->vel.y *= decay;
+            st->vel.z *= decay;
+        }
     }
-    *outHead = finalHead;
+
+    const float elapsed = fmaxf(0.0f, (float)(now - st->sampleT));
+    const float maxPredT = fminf(st->samplePeriod * 1.10f, 0.036f);
+    float predT = fminf(elapsed, maxPredT);
+    if (elapsed > st->samplePeriod * 1.35f) {
+        const float over = elapsed - st->samplePeriod * 1.35f;
+        predT *= expf(-30.0f * over);
+    }
+
+    float px = st->vel.x * predT;
+    float py = st->vel.y * predT;
+    float pz = st->vel.z * predT;
+    const float maxExcursion = isVehicle ? 0.65f : 0.22f;
+    const float pMag = sqrtf(px * px + py * py + pz * pz);
+    if (pMag > maxExcursion && pMag > 1e-5f) {
+        const float inv = maxExcursion / pMag;
+        px *= inv; py *= inv; pz *= inv;
+    }
+
+    const Vector3 targetHead = {
+        st->sampleHead.x + px,
+        st->sampleHead.y + py,
+        st->sampleHead.z + pz
+    };
+
+    const float cutoff = isVehicle ? 52.0f : 42.0f;
+    const float aFollow = 1.0f - expf(-2.0f * 3.14159265f * cutoff * frameDt);
+    st->dispHead.x += aFollow * (targetHead.x - st->dispHead.x);
+    st->dispHead.y += aFollow * (targetHead.y - st->dispHead.y);
+    st->dispHead.z += aFollow * (targetHead.z - st->dispHead.z);
+
+    *outHead = st->dispHead;
 
     if (looksLikeWorldPos(rawHip)) {
-        const bool hipJump = !st->hasHip || Vector3::Distance(rawHip, st->hipFilt) > 0.85f;
-        if (hipJump) {
-            st->hipFilt = rawHip;
-            st->hasHip = true;
+        const Vector3 rawOff = {rawHip.x - rawHead.x, rawHip.y - rawHead.y, rawHip.z - rawHead.z};
+        if (!st->hasHipOffset) {
+            st->hipOffset = rawOff;
+            st->hasHipOffset = true;
         } else {
-            st->hipFilt.x += aX * (rawHip.x - st->hipFilt.x);
-            st->hipFilt.y += aX * (rawHip.y - st->hipFilt.y);
-            st->hipFilt.z += aX * (rawHip.z - st->hipFilt.z);
+            const float aOff = 1.0f - expf(-2.0f * 3.14159265f * 26.0f * frameDt);
+            st->hipOffset.x += aOff * (rawOff.x - st->hipOffset.x);
+            st->hipOffset.y += aOff * (rawOff.y - st->hipOffset.y);
+            st->hipOffset.z += aOff * (rawOff.z - st->hipOffset.z);
         }
-        st->hipPrevRaw = rawHip;
-        *outHip = st->hipFilt;
-    } else {
-        st->hasHip = false;
+        *outHip = {
+            st->dispHead.x + st->hipOffset.x,
+            st->dispHead.y + st->hipOffset.y,
+            st->dispHead.z + st->hipOffset.z
+        };
     }
 
-    st->lastT = now;
+    st->lastFrameT = now;
     st->lastFrame = g_cacheFrameCounter;
 }
 // ==============================================================
@@ -4320,7 +4321,12 @@ static void ESPDiagHeartbeat(void) {
         // The interval comes from the EspTickHz pref, clamped to 30-60 Hz.
         // dispatch_source_set_timer can be called again on a running source,
         // so changing it does not need the view rebuilt.
-        self.frameTimer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
+        // DISPATCH_TIMER_STRICT prevents XNU background timer coalescing from
+        // batching or stretching our 8.33 ms cadence while another app is foreground.
+        self.frameTimer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER,
+                                                 0,
+                                                 DISPATCH_TIMER_STRICT,
+                                                 dispatch_get_main_queue());
         if (self.frameTimer) {
             uint64_t intervalNS = ESPTickIntervalNS();
             dispatch_source_set_timer(self.frameTimer,
@@ -4332,8 +4338,6 @@ static void ESPDiagHeartbeat(void) {
                 [wself updateFrame];
             });
             dispatch_resume(self.frameTimer);
-            s_espViewInstance = self;
-            s_espTickAppliedHz = 0; // force the first sync to apply
         }
     }
     return self;
@@ -6399,6 +6403,11 @@ static void EspEmitStatusLine(void) {
             s.uid = ReadAddr<uint64_t>(PawnObject + kUserID);
             s.head = drawHead;
             s.hip = drawHip;
+            s.dispDelta = {
+                drawHead.x - headBonePos.x,
+                drawHead.y - headBonePos.y,
+                drawHead.z - headBonePos.z
+            };
             s.aimPos = aimPos;
             s.dis = dis;
             s.curHP = CurHP;
@@ -6852,6 +6861,7 @@ static void EspEmitStatusLine(void) {
                 hipP.y -= s.treatAsVehicle ? 1.05f : 0.85f;
             }
             const BOOL hostVisible = (self.window != nil && self.window.alpha >= 0.01f);
+            ESPSetCurrentDispDelta(s.dispDelta.x, s.dispDelta.y, s.dispDelta.z);
             RenderESPForPawnEx(buffers,
                                hostVisible ? ESPViewAddTextCallback : NULL,
                                hostVisible ? ESPViewAddImageCallback : NULL,
@@ -6860,6 +6870,7 @@ static void EspEmitStatusLine(void) {
                                s.head.x, s.head.y, s.head.z,
                                hipP.x, hipP.y, hipP.z,
                                s.isBot ? 1 : 0, s.isKnocked ? 1 : 0);
+            ESPSetCurrentDispDelta(0.0f, 0.0f, 0.0f);
         }
     }
 
