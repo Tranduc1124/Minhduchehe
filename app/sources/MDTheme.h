@@ -9,8 +9,28 @@ extern "C" {
 
 extern NSString * const MDThemeDidChangeNotification;
 
+typedef NS_ENUM(NSInteger, MDAppearanceMode) {
+    MDAppearanceModeSystem = 0,
+    MDAppearanceModeLight  = 1,
+    MDAppearanceModeDark   = 2,
+};
+
+typedef NS_ENUM(NSInteger, MDLanguageMode) {
+    MDLanguageModeEnglish    = 0,
+    MDLanguageModeVietnamese = 1,
+};
+
 void MDThemeLoadFromPrefs(void);
 void MDThemeNotifyChanged(void);
+
+MDAppearanceMode MDThemeAppearanceMode(void);
+void MDThemeSetAppearanceMode(MDAppearanceMode mode);
+UIUserInterfaceStyle MDThemeUserInterfaceStyle(void) API_AVAILABLE(ios(13.0));
+
+MDLanguageMode MDThemeLanguageMode(void);
+void MDThemeSetLanguageMode(MDLanguageMode mode);
+BOOL MDThemeIsVietnamese(void);
+NSString *MDText(NSString *en, NSString *vi);
 
 BOOL MDThemeIsLight(void);
 int MDThemeAccentMode(void);

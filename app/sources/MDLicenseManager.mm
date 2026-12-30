@@ -2,6 +2,7 @@
 #import "MDLicenseManager.h"
 #import "MDShield.h"
 #import "MDLog.h"
+#import "MDTheme.h"
 #import "APIClient.h"
 
 #import <UIKit/UIKit.h>
@@ -135,7 +136,7 @@ NSString * const MDLicenseDidChangeNotification = @"md.ev.lc";
     NSString *maxDev = APIClientRenderTemplate(MD_OBF_STR("%tserver_max_devices%"));
 
     _currentKey = k.length > 0 ? k : MD_OBF_STR("VALID");
-    _remainingCached = rem.length > 0 ? rem : MD_OBF_STR("Đã kích hoạt");
+    _remainingCached = rem.length > 0 ? rem : MDText(MD_OBF_STR("Activated"), MD_OBF_STR("Đã kích hoạt"));
     _isLifetime = [[life lowercaseString] isEqualToString:MD_OBF_STR("true")];
     _maxDevices = maxDev.integerValue;
 
@@ -143,15 +144,16 @@ NSString * const MDLicenseDidChangeNotification = @"md.ev.lc";
 }
 
 - (NSString *)remainingDisplayString {
-    if (!self.isAuthorized) return MD_OBF_STR("Chưa kích hoạt");
+    if (!self.isAuthorized) return MDText(MD_OBF_STR("Not Activated"), MD_OBF_STR("Chưa kích hoạt"));
     if (_remainingCached.length > 0) return _remainingCached;
     NSString *live = APIClientRenderTemplate(MD_OBF_STR("%tserver_timekeyt%"));
     if (live.length > 0) return live;
-    return _isLifetime ? MD_OBF_STR("Vĩnh viễn") : MD_OBF_STR("Đang hoạt động");
+    return _isLifetime ? MDText(MD_OBF_STR("Lifetime"), MD_OBF_STR("Vĩnh viễn"))
+                       : MDText(MD_OBF_STR("Active"), MD_OBF_STR("Đang hoạt động"));
 }
 
 - (NSString *)maskedCurrentKey {
-    if (_currentKey.length == 0) return MD_OBF_STR("Chưa có Key");
+    if (_currentKey.length == 0) return MDText(MD_OBF_STR("No Key"), MD_OBF_STR("Chưa có Key"));
     if (_currentKey.length <= 10 || [_currentKey containsString:@"*"]) return _currentKey;
     NSString *head = [_currentKey substringToIndex:6];
     NSString *tail = [_currentKey substringFromIndex:_currentKey.length - 4];
@@ -190,7 +192,7 @@ NSString * const MDLicenseDidChangeNotification = @"md.ev.lc";
         __strong __typeof(weakSelf) self = weakSelf;
         if (!self) return;
         [self clearAuthorizationState];
-        if (self.pendingRevokeBlock) self.pendingRevokeBlock(MD_OBF_STR("Key đã hết hạn hoặc bị thu hồi."));
+        if (self.pendingRevokeBlock) self.pendingRevokeBlock(MDText(MD_OBF_STR("Key expired or revoked."), MD_OBF_STR("Key đã hết hạn hoặc bị thu hồi.")));
     }, ^(NSDictionary *result) {
         NSString *status = [result[MD_OBF_STR("status")] isKindOfClass:[NSString class]] ? result[MD_OBF_STR("status")] : @"";
         NSString *errCode = [result[MD_OBF_STR("errorCode")] isKindOfClass:[NSString class]] ? result[MD_OBF_STR("errorCode")] : @"";

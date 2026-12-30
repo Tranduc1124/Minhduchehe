@@ -7,13 +7,27 @@
 @property (nonatomic, strong) MDLogView *logView;
 @end
 
-@implementation LogViewController
+@implementation LogViewController {
+    id _themeObserver;
+}
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = @"Log";
+    self.title = MDText(@"Log", @"Nhật ký");
     self.view.backgroundColor = MDThemeBg();
     MDUIApplyNavigationBarStyle(self.navigationController.navigationBar);
+
+    __weak __typeof(self) weakSelf = self;
+    _themeObserver = [[NSNotificationCenter defaultCenter]
+        addObserverForName:MDThemeDidChangeNotification
+                    object:nil
+                     queue:[NSOperationQueue mainQueue]
+                usingBlock:^(__unused NSNotification *note) {
+        __strong __typeof(weakSelf) s = weakSelf;
+        if (!s) return;
+        s.title = MDText(@"Log", @"Nhật ký");
+        MDUIApplyNavigationBarStyle(s.navigationController.navigationBar);
+    }];
 
     _logView = [[MDLogView alloc] initWithFrame:CGRectZero];
     // Pinned to the safe area, not to a frame worked out from safeAreaInsets.
@@ -32,8 +46,15 @@
     ]];
 }
 
+- (void)dealloc {
+    if (_themeObserver) {
+        [[NSNotificationCenter defaultCenter] removeObserver:_themeObserver];
+    }
+}
+
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
+    self.title = MDText(@"Log", @"Nhật ký");
     MDUIApplyNavigationBarStyle(self.navigationController.navigationBar);
     [_logView refresh];
 }

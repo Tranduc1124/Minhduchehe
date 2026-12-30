@@ -196,11 +196,17 @@ static void boot_start_sb_overlay(BOOL withESPHost) {
             }
             RemoteCallInitFailure fail = remote_call_last_init_failure();
             const char *why = remote_call_init_failure_description(fail);
+            const char *diag = remote_call_last_diag();
             NSString *whyStr = why ? [NSString stringWithUTF8String:why] : @"?";
-            NSLog(@"[BOOT] Host overlay attempt %d failed rc=%d fail=%@ code=%d",
-                  attempt + 1, sbret, whyStr, (int)fail);
-            L(@"WARN Host overlay attempt %d rc=%d (%@)",
-              attempt + 1, sbret, whyStr);
+            NSLog(@"[BOOT] Host overlay attempt %d failed rc=%d fail=%@ code=%d diag=%s",
+                  attempt + 1, sbret, whyStr, (int)fail, diag ?: "");
+            if (attempt == 0 && diag && diag[0]) {
+                L(@"WARN Host overlay attempt %d rc=%d (%@ | %s)",
+                  attempt + 1, sbret, whyStr, diag);
+            } else {
+                L(@"WARN Host overlay attempt %d rc=%d (%@)",
+                  attempt + 1, sbret, whyStr);
+            }
         }
         L(@"ERR Host overlay failed after 4 attempts.");
     });

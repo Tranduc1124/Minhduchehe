@@ -24,14 +24,14 @@
     [self.view addSubview:_barTop];
 
     _titleLabel = [[UILabel alloc] initWithFrame:CGRectZero];
-    _titleLabel.text = @"Activity";
+    _titleLabel.text = MDText(@"Activity", @"Hoạt động");
     _titleLabel.font = MDThemeFont(17.0f, UIFontWeightSemibold);
     _titleLabel.textColor = MDThemeText();
     _titleLabel.textAlignment = NSTextAlignmentCenter;
     [_barTop addSubview:_titleLabel];
 
     _hideButton = [UIButton buttonWithType:UIButtonTypeSystem];
-    [_hideButton setTitle:@"Hide" forState:UIControlStateNormal];
+    [_hideButton setTitle:MDText(@"Hide", @"Đóng") forState:UIControlStateNormal];
     _hideButton.titleLabel.font = MDThemeFont(16.5f, UIFontWeightSemibold);
     [_hideButton setTitleColor:MDThemeAccent() forState:UIControlStateNormal];
     [_hideButton addTarget:self

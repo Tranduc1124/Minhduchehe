@@ -18,7 +18,7 @@
 - (instancetype)init {
     self = [super initWithStyle:UITableViewStyleInsetGrouped];
     if (self) {
-        self.title = @"Target Game";
+        self.title = MDText(@"Target Game", @"Trò chơi mục tiêu");
         _ids = @[ @"ff" ];
         _titles = @[ @"Free Fire Vn" ];
         _subtitles = @[ @"vn.vng.freefireth" ];
@@ -42,6 +42,7 @@
 
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
+    self.title = MDText(@"Target Game", @"Trò chơi mục tiêu");
     MDUIApplyNavigationBarStyle(self.navigationController.navigationBar);
     [self.tableView reloadData];
 }
@@ -53,11 +54,12 @@
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
-    return @"SELECT TARGET";
+    return MDText(@"SELECT TARGET", @"CHỌN MỤC TIÊU");
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
-    return @"Switching targets requires starting a new session.";
+    return MDText(@"Switching targets requires starting a new session.",
+                  @"Đổi trò chơi cần khởi động lại phiên.");
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tableView
@@ -86,13 +88,14 @@
 
     if (IsESPSessionRunning()) {
         UIAlertController *alert =
-            [UIAlertController alertControllerWithTitle:MD_OBF_STR("Restart session?")
-                                                message:MD_OBF_STR("ESP is active on the previous target. Stop it now to switch?")
+            [UIAlertController alertControllerWithTitle:MDText(MD_OBF_STR("Restart session?"), MD_OBF_STR("Khởi động lại phiên?"))
+                                                message:MDText(MD_OBF_STR("ESP is active on the previous target. Stop it now to switch?"),
+                                                               MD_OBF_STR("ESP đang chạy trên mục tiêu trước. Dừng ngay để chuyển?"))
                                          preferredStyle:UIAlertControllerStyleAlert];
-        [alert addAction:[UIAlertAction actionWithTitle:@"Cancel"
+        [alert addAction:[UIAlertAction actionWithTitle:MDText(@"Cancel", @"Hủy")
                                                   style:UIAlertActionStyleCancel
                                                 handler:nil]];
-        [alert addAction:[UIAlertAction actionWithTitle:MD_OBF_STR("Stop Session")
+        [alert addAction:[UIAlertAction actionWithTitle:MDText(MD_OBF_STR("Stop Session"), MD_OBF_STR("Dừng phiên"))
                                                   style:UIAlertActionStyleDestructive
                                                 handler:^(__unused UIAlertAction *action) {
             StopESPSession();

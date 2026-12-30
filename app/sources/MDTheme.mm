@@ -9,6 +9,8 @@ const float kMDThemeDefaultAccentG = 0.486f;
 const float kMDThemeDefaultAccentB = 0.651f;
 
 static int g_accentMode = 0;
+static MDAppearanceMode g_appearanceMode = MDAppearanceModeSystem;
+static MDLanguageMode g_languageMode = MDLanguageModeEnglish;
 
 static UIColor *MDHex(uint32_t rgb, CGFloat alpha) {
     return [UIColor colorWithRed:((rgb >> 16) & 0xFF) / 255.0
@@ -32,6 +34,17 @@ static UIColor *MDDynamic(uint32_t lightHex, CGFloat lightAlpha,
 
 void MDThemeLoadFromPrefs(void) {
     g_accentMode = 0;
+    NSInteger appRaw = (NSInteger)llroundf(ESPPrefsFloat(@"AppAppearanceMode", 0.0f));
+    if (appRaw < MDAppearanceModeSystem || appRaw > MDAppearanceModeDark) {
+        appRaw = MDAppearanceModeSystem;
+    }
+    g_appearanceMode = (MDAppearanceMode)appRaw;
+
+    NSInteger langRaw = (NSInteger)llroundf(ESPPrefsFloat(@"AppLanguageMode", 0.0f));
+    if (langRaw < MDLanguageModeEnglish || langRaw > MDLanguageModeVietnamese) {
+        langRaw = MDLanguageModeEnglish;
+    }
+    g_languageMode = (MDLanguageMode)langRaw;
 }
 
 void MDThemeNotifyChanged(void) {
@@ -39,7 +52,55 @@ void MDThemeNotifyChanged(void) {
     [[NSNotificationCenter defaultCenter] postNotificationName:MDThemeDidChangeNotification object:nil];
 }
 
+MDAppearanceMode MDThemeAppearanceMode(void) {
+    MDThemeLoadFromPrefs();
+    return g_appearanceMode;
+}
+
+void MDThemeSetAppearanceMode(MDAppearanceMode mode) {
+    if (mode < MDAppearanceModeSystem || mode > MDAppearanceModeDark) {
+        mode = MDAppearanceModeSystem;
+    }
+    g_appearanceMode = mode;
+    ESPPrefsSetFloat(@"AppAppearanceMode", (float)mode);
+    ESPPrefsSync();
+    MDThemeNotifyChanged();
+}
+
+UIUserInterfaceStyle MDThemeUserInterfaceStyle(void) {
+    MDAppearanceMode mode = MDThemeAppearanceMode();
+    if (mode == MDAppearanceModeLight) return UIUserInterfaceStyleLight;
+    if (mode == MDAppearanceModeDark)  return UIUserInterfaceStyleDark;
+    return UIUserInterfaceStyleUnspecified;
+}
+
+MDLanguageMode MDThemeLanguageMode(void) {
+    MDThemeLoadFromPrefs();
+    return g_languageMode;
+}
+
+void MDThemeSetLanguageMode(MDLanguageMode mode) {
+    if (mode < MDLanguageModeEnglish || mode > MDLanguageModeVietnamese) {
+        mode = MDLanguageModeEnglish;
+    }
+    g_languageMode = mode;
+    ESPPrefsSetFloat(@"AppLanguageMode", (float)mode);
+    ESPPrefsSync();
+    MDThemeNotifyChanged();
+}
+
+BOOL MDThemeIsVietnamese(void) {
+    return MDThemeLanguageMode() == MDLanguageModeVietnamese;
+}
+
+NSString *MDText(NSString *en, NSString *vi) {
+    return MDThemeIsVietnamese() ? (vi ?: en) : (en ?: vi);
+}
+
 BOOL MDThemeIsLight(void) {
+    MDAppearanceMode mode = MDThemeAppearanceMode();
+    if (mode == MDAppearanceModeLight) return YES;
+    if (mode == MDAppearanceModeDark)  return NO;
     if (@available(iOS 13.0, *)) {
         return [UITraitCollection currentTraitCollection].userInterfaceStyle != UIUserInterfaceStyleDark;
     }

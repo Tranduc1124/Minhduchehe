@@ -165,7 +165,12 @@
 @property (nonatomic, assign) CFTimeInterval pendingHUDEnableUntil;
 @end
 
-@implementation GameViewController
+@implementation GameViewController {
+    UILabel *_targetHdrLabel;
+    UILabel *_licHdrLabel;
+    UILabel *_cfgHdrLabel;
+    id _themeObserver;
+}
 
 - (void)viewDidLoad {
     [super viewDidLoad];
@@ -190,10 +195,25 @@
                                              selector:@selector(appBecameActive)
                                                  name:UIApplicationDidBecomeActiveNotification
                                                object:nil];
+
+    __weak __typeof(self) weakSelf = self;
+    _themeObserver = [[NSNotificationCenter defaultCenter]
+        addObserverForName:MDThemeDidChangeNotification
+                    object:nil
+                     queue:[NSOperationQueue mainQueue]
+                usingBlock:^(__unused NSNotification *note) {
+        __strong __typeof(weakSelf) s = weakSelf;
+        if (!s) return;
+        MDUIApplyNavigationBarStyle(s.navigationController.navigationBar);
+        [s refreshStatus];
+    }];
 }
 
 - (void)dealloc {
     [[NSNotificationCenter defaultCenter] removeObserver:self];
+    if (_themeObserver) {
+        [[NSNotificationCenter defaultCenter] removeObserver:_themeObserver];
+    }
     [_pollTimer invalidate];
 }
 
@@ -344,11 +364,12 @@
     [_heroCard addSubview:_targetTile];
 
     UILabel *targetHdr = [[UILabel alloc] init];
-    targetHdr.text = @"TARGET";
+    targetHdr.text = MDText(@"TARGET", @"MỤC TIÊU");
     targetHdr.font = MDThemeFont(10.0f, UIFontWeightBold);
     targetHdr.textColor = MDThemeMuted();
     targetHdr.translatesAutoresizingMaskIntoConstraints = NO;
     [_targetTile addSubview:targetHdr];
+    _targetHdrLabel = targetHdr;
 
     _targetValueLabel = [[UILabel alloc] init];
     _targetValueLabel.font = MDThemeFont(13.5f, UIFontWeightSemibold);
@@ -366,11 +387,12 @@
     [_heroCard addSubview:_licenseTile];
 
     UILabel *licHdr = [[UILabel alloc] init];
-    licHdr.text = @"LICENSE";
+    licHdr.text = MDText(@"LICENSE", @"BẢN QUYỀN");
     licHdr.font = MDThemeFont(10.0f, UIFontWeightBold);
     licHdr.textColor = MDThemeMuted();
     licHdr.translatesAutoresizingMaskIntoConstraints = NO;
     [_licenseTile addSubview:licHdr];
+    _licHdrLabel = licHdr;
 
     _licenseValueLabel = [[UILabel alloc] init];
     _licenseValueLabel.font = MDThemeFont(13.5f, UIFontWeightSemibold);
@@ -393,11 +415,12 @@
 
     // 2. Quick Setup Card
     UILabel *cfgHeader = [[UILabel alloc] init];
-    cfgHeader.text = @"QUICK SETUP";
+    cfgHeader.text = MDText(@"QUICK SETUP", @"CẤU HÌNH NHANH");
     cfgHeader.font = MDThemeFont(11.5f, UIFontWeightBold);
     cfgHeader.textColor = MDThemeMuted();
     cfgHeader.translatesAutoresizingMaskIntoConstraints = NO;
     [content addSubview:cfgHeader];
+    _cfgHdrLabel = cfgHeader;
 
     _cfgCard = [[UIView alloc] init];
     _cfgCard.backgroundColor = MDThemePanel();
@@ -407,7 +430,7 @@
     _cfgCard.translatesAutoresizingMaskIntoConstraints = NO;
     [content addSubview:_cfgCard];
 
-    _targetRow = [[MDQuickRowButton alloc] initWithIcon:@"flame.fill" color:MDThemeOrange() title:@"Target Game"];
+    _targetRow = [[MDQuickRowButton alloc] initWithIcon:@"flame.fill" color:MDThemeOrange() title:MDText(@"Target Game", @"Trò chơi mục tiêu")];
     [_targetRow addTarget:self action:@selector(openTargetPicker) forControlEvents:UIControlEventTouchUpInside];
     _targetRow.translatesAutoresizingMaskIntoConstraints = NO;
     [_cfgCard addSubview:_targetRow];
@@ -417,7 +440,7 @@
     sep1.translatesAutoresizingMaskIntoConstraints = NO;
     [_cfgCard addSubview:sep1];
 
-    _espAimRow = [[MDQuickRowButton alloc] initWithIcon:@"slider.horizontal.3" color:MDThemeAccent() title:@"ESP & Aim"];
+    _espAimRow = [[MDQuickRowButton alloc] initWithIcon:@"slider.horizontal.3" color:MDThemeAccent() title:MDText(@"ESP & Aim", @"ESP & Ngắm")];
     [_espAimRow addTarget:self action:@selector(openESPAim) forControlEvents:UIControlEventTouchUpInside];
     _espAimRow.translatesAutoresizingMaskIntoConstraints = NO;
     [_cfgCard addSubview:_espAimRow];
@@ -427,7 +450,7 @@
     sep2.translatesAutoresizingMaskIntoConstraints = NO;
     [_cfgCard addSubview:sep2];
 
-    _launchRow = [[MDQuickRowButton alloc] initWithIcon:@"bolt.fill" color:MDThemePurple() title:@"Launch Options"];
+    _launchRow = [[MDQuickRowButton alloc] initWithIcon:@"bolt.fill" color:MDThemePurple() title:MDText(@"Launch Options", @"Tùy chọn khởi chạy")];
     [_launchRow addTarget:self action:@selector(openLaunchOptions) forControlEvents:UIControlEventTouchUpInside];
     _launchRow.translatesAutoresizingMaskIntoConstraints = NO;
     [_cfgCard addSubview:_launchRow];
@@ -617,58 +640,65 @@
                     CACurrentMediaTime() < _pendingHUDEnableUntil);
 
     if (starting) {
-        [self applyPill:@"STARTING" color:MDThemeOrange()];
+        [self applyPill:MDText(@"STARTING", @"ĐANG BẬT") color:MDThemeOrange()];
         [self applyStateBadge:@"hourglass" color:MDThemeOrange()];
-        _heroTitleLabel.text = @"Starting…";
-        _heroSubtitleLabel.text = MD_OBF_STR("Waiting for first SpringBoard overlay frame.");
+        _heroTitleLabel.text = MDText(@"Starting…", @"Đang khởi động…");
+        _heroSubtitleLabel.text = MDText(MD_OBF_STR("Waiting for first SpringBoard overlay frame."), MD_OBF_STR("Đang chờ khung hình overlay đầu tiên."));
 
         _primaryBtn.enabled = YES;
         [_primaryBtn applyTone:MDChromeButtonToneNeutral];
-        [_primaryBtn setTitle:MD_OBF_STR("Cancel Start") forState:UIControlStateNormal];
+        [_primaryBtn setTitle:MDText(MD_OBF_STR("Cancel Start"), MD_OBF_STR("Hủy khởi động")) forState:UIControlStateNormal];
         [_primarySpinner startAnimating];
         _primarySpinner.color = MDThemeMuted();
     } else if (hudOn) {
-        [self applyPill:@"LIVE" color:MDThemeGreen()];
+        [self applyPill:MDText(@"LIVE", @"HOẠT ĐỘNG") color:MDThemeGreen()];
         [self applyStateBadge:@"waveform.path.ecg" color:MDThemeGreen()];
-        _heroTitleLabel.text = MD_OBF_STR("Session Active");
-        _heroSubtitleLabel.text = MD_OBF_STR("Overlay attached and running in background.");
+        _heroTitleLabel.text = MDText(MD_OBF_STR("Session Active"), MD_OBF_STR("Phiên đang chạy"));
+        _heroSubtitleLabel.text = MDText(MD_OBF_STR("Overlay attached and running in background."), MD_OBF_STR("Overlay đã gắn và đang chạy nền."));
 
         _primaryBtn.enabled = YES;
         [_primaryBtn applyTone:MDChromeButtonToneDanger];
-        [_primaryBtn setTitle:MD_OBF_STR("Stop ESP") forState:UIControlStateNormal];
+        [_primaryBtn setTitle:MDText(MD_OBF_STR("Stop ESP"), MD_OBF_STR("Dừng ESP")) forState:UIControlStateNormal];
         [_primarySpinner stopAnimating];
     } else if (pending) {
-        [self applyPill:MD_OBF_STR("BOOTING") color:MDThemeOrange()];
+        [self applyPill:MDText(MD_OBF_STR("BOOTING"), MD_OBF_STR("ĐANG NẠP")) color:MDThemeOrange()];
         [self applyStateBadge:@"hourglass" color:MDThemeOrange()];
-        _heroTitleLabel.text = MD_OBF_STR("Initializing…");
-        _heroSubtitleLabel.text = MD_OBF_STR("Preparing kernel session. This takes a moment.");
+        _heroTitleLabel.text = MDText(MD_OBF_STR("Initializing…"), MD_OBF_STR("Đang khởi tạo…"));
+        _heroSubtitleLabel.text = MDText(MD_OBF_STR("Preparing kernel session. This takes a moment."), MD_OBF_STR("Đang chuẩn bị phiên kernel. Vui lòng chờ giây lát."));
 
         _primaryBtn.enabled = NO;
         [_primaryBtn applyTone:MDChromeButtonToneNeutral];
-        [_primaryBtn setTitle:MD_OBF_STR("Starting…") forState:UIControlStateNormal];
+        [_primaryBtn setTitle:MDText(MD_OBF_STR("Starting…"), MD_OBF_STR("Đang chạy…")) forState:UIControlStateNormal];
         [_primarySpinner startAnimating];
         _primarySpinner.color = MDThemeMuted();
     } else if (kernelOnly) {
-        [self applyPill:@"READY" color:MDThemeTeal()];
+        [self applyPill:MDText(@"READY", @"SẴN SÀNG") color:MDThemeTeal()];
         [self applyStateBadge:@"checkmark" color:MDThemeTeal()];
-        _heroTitleLabel.text = MD_OBF_STR("Kernel Ready");
-        _heroSubtitleLabel.text = MD_OBF_STR("Kernel r/w active. Tap below to start overlay.");
+        _heroTitleLabel.text = MDText(MD_OBF_STR("Kernel Ready"), MD_OBF_STR("Kernel sẵn sàng"));
+        _heroSubtitleLabel.text = MDText(MD_OBF_STR("Kernel r/w active. Tap below to start overlay."), MD_OBF_STR("Đã có quyền đọc/ghi kernel. Chạm để bật overlay."));
 
         _primaryBtn.enabled = YES;
         [_primaryBtn applyTone:MDChromeButtonToneAccent];
-        [_primaryBtn setTitle:MD_OBF_STR("Start ESP") forState:UIControlStateNormal];
+        [_primaryBtn setTitle:MDText(MD_OBF_STR("Start ESP"), MD_OBF_STR("Bắt đầu ESP")) forState:UIControlStateNormal];
         [_primarySpinner stopAnimating];
     } else {
-        [self applyPill:@"STANDBY" color:MDThemeAccent()];
+        [self applyPill:MDText(@"STANDBY", @"CHỜ") color:MDThemeAccent()];
         [self applyStateBadge:@"power" color:MDThemeAccent()];
-        _heroTitleLabel.text = MD_OBF_STR("Ready to Launch");
-        _heroSubtitleLabel.text = @"Tap Activate to initialize session & overlay.";
+        _heroTitleLabel.text = MDText(MD_OBF_STR("Ready to Launch"), MD_OBF_STR("Sẵn sàng khởi chạy"));
+        _heroSubtitleLabel.text = MDText(@"Tap Activate to initialize session & overlay.", @"Chạm Kích hoạt để khởi tạo phiên & overlay.");
 
         _primaryBtn.enabled = YES;
         [_primaryBtn applyTone:MDChromeButtonToneAccent];
-        [_primaryBtn setTitle:@"Activate" forState:UIControlStateNormal];
+        [_primaryBtn setTitle:MDText(@"Activate", @"Kích hoạt") forState:UIControlStateNormal];
         [_primarySpinner stopAnimating];
     }
+
+    _targetHdrLabel.text = MDText(@"TARGET", @"MỤC TIÊU");
+    _licHdrLabel.text = MDText(@"LICENSE", @"BẢN QUYỀN");
+    _cfgHdrLabel.text = MDText(@"QUICK SETUP", @"CẤU HÌNH NHANH");
+    _targetRow.titleLabel.text = MDText(@"Target Game", @"Trò chơi mục tiêu");
+    _espAimRow.titleLabel.text = MDText(@"ESP & Aim", @"ESP & Ngắm");
+    _launchRow.titleLabel.text = MDText(@"Launch Options", @"Tùy chọn khởi chạy");
 
     NSString *ver = [[NSBundle mainBundle].infoDictionary objectForKey:@"CFBundleShortVersionString"] ?: @"";
     _metaBadgeLabel.text = ver.length ? [NSString stringWithFormat:@"v%@ · iOS %@", ver, [[UIDevice currentDevice] systemVersion]] : @"";
@@ -683,15 +713,15 @@
     NSInteger hz = (NSInteger)lroundf(ESPPrefsFloat(MD_OBF_STR("EspTickHz"), 60.0f));
     if (hz < 30) hz = 30;
     if (hz > 60) hz = 60;
-    [_espAimRow setValueText:[NSString stringWithFormat:@"%@ · %ld Hz", espEnabled ? @"ON" : @"OFF", (long)hz]
+    [_espAimRow setValueText:[NSString stringWithFormat:@"%@ · %ld Hz", espEnabled ? MDText(@"ON", @"BẬT") : MDText(@"OFF", @"TẮT"), (long)hz]
                        color:(espEnabled ? MDThemeAccent() : MDThemeMuted())];
 
     BOOL autoBoot = ESPPrefsBool(MD_OBF_STR("AutoBootOnLaunch"), NO);
     BOOL keepAlive = ESPPrefsBool(MD_OBF_STR("KeepAliveOn"), YES);
-    NSString *launchSummary = @"Standard";
-    if (autoBoot && keepAlive) launchSummary = MD_OBF_STR("AutoBoot · KeepAlive");
-    else if (keepAlive) launchSummary = MD_OBF_STR("KeepAlive");
-    else if (autoBoot) launchSummary = MD_OBF_STR("AutoBoot");
+    NSString *launchSummary = MDText(@"Standard", @"Mặc định");
+    if (autoBoot && keepAlive) launchSummary = MDText(MD_OBF_STR("AutoBoot · KeepAlive"), MD_OBF_STR("Tự chạy · Chạy nền"));
+    else if (keepAlive) launchSummary = MDText(MD_OBF_STR("KeepAlive"), MD_OBF_STR("Chạy nền"));
+    else if (autoBoot) launchSummary = MDText(MD_OBF_STR("AutoBoot"), MD_OBF_STR("Tự chạy"));
     [_launchRow setValueText:launchSummary color:MDThemeMuted()];
 
     [self syncDynamicLayers];

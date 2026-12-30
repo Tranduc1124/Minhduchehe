@@ -145,9 +145,20 @@ static void MDResetAccentPrefs(void) {
 
 - (void)themeDidChange {
     MDThemeLoadFromPrefs();
+    if (@available(iOS 13.0, *)) {
+        self.window.overrideUserInterfaceStyle = MDThemeUserInterfaceStyle();
+    }
     self.window.backgroundColor = MDThemeBg();
     self.window.tintColor = MDThemeAccent();
-    if (_tabController) MDThemeApplyToTabBar(_tabController.tabBar);
+    if (_tabController) {
+        NSArray<UIViewController *> *vcs = _tabController.viewControllers;
+        if (vcs.count >= 3) {
+            vcs[0].tabBarItem.title = MDText(@"Home", @"Trang chủ");
+            vcs[1].tabBarItem.title = MDText(@"Log", @"Nhật ký");
+            vcs[2].tabBarItem.title = MDText(@"Settings", @"Cài đặt");
+        }
+        MDThemeApplyToTabBar(_tabController.tabBar);
+    }
     for (UINavigationController *nav in _tabController.viewControllers) {
         MDUIApplyNavigationBarStyle(nav.navigationBar);
     }
@@ -169,19 +180,19 @@ static void MDResetAccentPrefs(void) {
     }
 
     if (@available(iOS 13.0, *)) {
-        gameNav.tabBarItem = [[UITabBarItem alloc] initWithTitle:@"Home"
+        gameNav.tabBarItem = [[UITabBarItem alloc] initWithTitle:MDText(@"Home", @"Trang chủ")
                                                             image:MDUISymbol(@"sparkles", 21.0f, UIFontWeightMedium)
                                                     selectedImage:MDUISymbol(@"sparkles", 21.0f, UIFontWeightBold)];
-        logNav.tabBarItem = [[UITabBarItem alloc] initWithTitle:@"Log"
+        logNav.tabBarItem = [[UITabBarItem alloc] initWithTitle:MDText(@"Log", @"Nhật ký")
                                                            image:MDUISymbol(@"terminal", 20.0f, UIFontWeightMedium)
                                                    selectedImage:MDUISymbol(@"terminal.fill", 20.0f, UIFontWeightSemibold)];
-        settingsNav.tabBarItem = [[UITabBarItem alloc] initWithTitle:@"Settings"
+        settingsNav.tabBarItem = [[UITabBarItem alloc] initWithTitle:MDText(@"Settings", @"Cài đặt")
                                                                 image:MDUISymbol(@"gearshape", 21.0f, UIFontWeightMedium)
                                                         selectedImage:MDUISymbol(@"gearshape.fill", 21.0f, UIFontWeightSemibold)];
     } else {
-        gameNav.tabBarItem = [[UITabBarItem alloc] initWithTitle:@"Home" image:nil tag:0];
-        logNav.tabBarItem = [[UITabBarItem alloc] initWithTitle:@"Log" image:nil tag:1];
-        settingsNav.tabBarItem = [[UITabBarItem alloc] initWithTitle:@"Settings" image:nil tag:2];
+        gameNav.tabBarItem = [[UITabBarItem alloc] initWithTitle:MDText(@"Home", @"Trang chủ") image:nil tag:0];
+        logNav.tabBarItem = [[UITabBarItem alloc] initWithTitle:MDText(@"Log", @"Nhật ký") image:nil tag:1];
+        settingsNav.tabBarItem = [[UITabBarItem alloc] initWithTitle:MDText(@"Settings", @"Cài đặt") image:nil tag:2];
     }
 
     UITabBarController *tab = [[UITabBarController alloc] init];
@@ -205,8 +216,7 @@ static void MDResetAccentPrefs(void) {
 
     self.window = [[UIWindow alloc] initWithFrame:[UIScreen mainScreen].bounds];
     if (@available(iOS 13.0, *)) {
-        // Follow iOS system Dark / Light mode setting automatically.
-        self.window.overrideUserInterfaceStyle = UIUserInterfaceStyleUnspecified;
+        self.window.overrideUserInterfaceStyle = MDThemeUserInterfaceStyle();
     }
     self.window.backgroundColor = MDThemeBg();
     self.window.tintColor = MDThemeAccent();
@@ -296,6 +306,9 @@ static void MDResetAccentPrefs(void) {
     dispatch_async(dispatch_get_main_queue(), ^{
         ESPPrefsSync();
         MDThemeLoadFromPrefs();
+        if (@available(iOS 13.0, *)) {
+            self.window.overrideUserInterfaceStyle = MDThemeUserInterfaceStyle();
+        }
         if (self->_tabController) MDThemeApplyToTabBar(self->_tabController.tabBar);
         [[MDLicenseManager shared] refreshMetadataFromSDK];
     });

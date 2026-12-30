@@ -245,12 +245,13 @@ typedef NS_ENUM(NSInteger, ESPSection) {
 
 - (instancetype)init {
     self = [super initWithStyle:UITableViewStyleInsetGrouped];
-    if (self) self.title = @"ESP & Aim";
+    if (self) self.title = MDText(@"ESP & Aim", @"ESP & Ngắm");
     return self;
 }
 
 - (void)viewDidLoad {
     [super viewDidLoad];
+    self.title = MDText(@"ESP & Aim", @"ESP & Ngắm");
     self.view.backgroundColor = MDThemeBg();
     self.tableView.backgroundColor = MDThemeBg();
     self.tableView.separatorStyle = UITableViewCellSeparatorStyleSingleLine;
@@ -266,6 +267,7 @@ typedef NS_ENUM(NSInteger, ESPSection) {
 
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
+    self.title = MDText(@"ESP & Aim", @"ESP & Ngắm");
     MDUIApplyNavigationBarStyle(self.navigationController.navigationBar);
     [self.tableView reloadData];
 }
@@ -275,35 +277,35 @@ typedef NS_ENUM(NSInteger, ESPSection) {
 - (NSArray<NSArray *> *)rowsInSection:(NSInteger)section {
     switch (section) {
         case ESPSectionScreen:
-            return @[ @[ @"s", MD_OBF_STR("Hide Screenshot/Recording"), MD_OBF_STR("StreamerMode"), @NO ] ];
+            return @[ @[ @"s", MDText(MD_OBF_STR("Hide Screenshot/Recording"), MD_OBF_STR("Ẩn khi chụp & quay màn hình")), MD_OBF_STR("StreamerMode"), @NO ] ];
 
         case ESPSectionDraw:
             return @[
-                @[ @"s", MD_OBF_STR("Enable ESP"),   MD_OBF_STR("EnableESP"), @NO ],
-                @[ @"s", MD_OBF_STR("Line"),         MD_OBF_STR("Line"),      @NO ],
-                @[ @"s", MD_OBF_STR("Box"),          MD_OBF_STR("Box"),       @YES ],
-                @[ @"s", MD_OBF_STR("Health"),       MD_OBF_STR("Health"),    @YES ],
-                @[ @"s", MD_OBF_STR("Name"),         MD_OBF_STR("Name"),      @YES ],
-                @[ @"s", MD_OBF_STR("Distance"),     MD_OBF_STR("Distance"),  @YES ],
-                @[ @"s", MD_OBF_STR("Player Count"), MD_OBF_STR("Count"),            @YES ],
-                @[ @"l", MD_OBF_STR("ESP Distance"), MD_OBF_STR("EspDistanceLimit"), @(10.0f), @(500.0f), @(150.0f) ],
+                @[ @"s", MDText(MD_OBF_STR("Enable ESP"),   MD_OBF_STR("Bật ESP")),      MD_OBF_STR("EnableESP"), @NO ],
+                @[ @"s", MDText(MD_OBF_STR("Line"),         MD_OBF_STR("Đường kẻ")),     MD_OBF_STR("Line"),      @NO ],
+                @[ @"s", MDText(MD_OBF_STR("Box"),          MD_OBF_STR("Khung hộp")),    MD_OBF_STR("Box"),       @YES ],
+                @[ @"s", MDText(MD_OBF_STR("Health"),       MD_OBF_STR("Thanh máu")),    MD_OBF_STR("Health"),    @YES ],
+                @[ @"s", MDText(MD_OBF_STR("Name"),         MD_OBF_STR("Tên")),          MD_OBF_STR("Name"),      @YES ],
+                @[ @"s", MDText(MD_OBF_STR("Distance"),     MD_OBF_STR("Khoảng cách")),  MD_OBF_STR("Distance"),  @YES ],
+                @[ @"s", MDText(MD_OBF_STR("Player Count"), MD_OBF_STR("Đếm người")),    MD_OBF_STR("Count"),     @YES ],
+                @[ @"l", MDText(MD_OBF_STR("ESP Distance"), MD_OBF_STR("Tầm xa ESP")),   MD_OBF_STR("EspDistanceLimit"), @(10.0f), @(500.0f), @(150.0f) ],
             ];
 
         case ESPSectionAim:
             return @[
-                @[ @"s", MD_OBF_STR("FOV Circle"),        MD_OBF_STR("ShowFovCircle"), @YES ],
-                @[ @"l", MD_OBF_STR("FOV Size"),          MD_OBF_STR("FovSize"),       @(10.0f), @(190.0f), @(120.0f) ],
-                @[ @"s", MD_OBF_STR("Aim Silent"),        MD_OBF_STR("AimSilent"),     @NO ],
-                @[ @"s", MD_OBF_STR("Kill Game AA"),      MD_OBF_STR("KillGameAA"),    @YES ],
-                @[ @"s", MD_OBF_STR("Aim Behind Wall"),   MD_OBF_STR("AimBehindWall"), @NO ],
-                @[ @"s", MD_OBF_STR("Ignore Knocked"),    MD_OBF_STR("AimIgnoreKnock"), @NO ],
-                @[ @"s", MD_OBF_STR("Line to Target"),    MD_OBF_STR("AimTargetLine"), @YES ],
-                @[ @"g", MD_OBF_STR("Aim Position"),      MD_OBF_STR("AimPos"),        @(0.0f),
-                   @[ @"Head", @"Neck", @"Chest" ] ],
-                @[ @"l", MD_OBF_STR("Tỉ lệ Headshot"),    MD_OBF_STR("HeadshotRate"),  @(0.0f),  @(100.0f), @(100.0f) ],
-                @[ @"g", MD_OBF_STR("Target"),            MD_OBF_STR("AimTargetMode"), @(0.0f),
-                   @[ @"Crosshair", @"Low HP", @"Closest" ] ],
-                @[ @"l", MD_OBF_STR("Aim Distance"),      MD_OBF_STR("AimDistance"),   @(1.0f),  @(400.0f), @(200.0f) ],
+                @[ @"s", MDText(MD_OBF_STR("FOV Circle"),        MD_OBF_STR("Vòng FOV")),               MD_OBF_STR("ShowFovCircle"), @YES ],
+                @[ @"l", MDText(MD_OBF_STR("FOV Size"),          MD_OBF_STR("Kích thước FOV")),         MD_OBF_STR("FovSize"),       @(10.0f), @(190.0f), @(120.0f) ],
+                @[ @"s", MDText(MD_OBF_STR("Aim Silent"),        MD_OBF_STR("Aim Silent")),             MD_OBF_STR("AimSilent"),     @NO ],
+                @[ @"s", MDText(MD_OBF_STR("Kill Game AA"),      MD_OBF_STR("Tắt hỗ trợ ngắm game")),   MD_OBF_STR("KillGameAA"),    @YES ],
+                @[ @"s", MDText(MD_OBF_STR("Aim Behind Wall"),   MD_OBF_STR("Ngắm xuyên tường")),       MD_OBF_STR("AimBehindWall"), @NO ],
+                @[ @"s", MDText(MD_OBF_STR("Ignore Knocked"),    MD_OBF_STR("Bỏ qua đã gục")),          MD_OBF_STR("AimIgnoreKnock"), @NO ],
+                @[ @"s", MDText(MD_OBF_STR("Line to Target"),    MD_OBF_STR("Đường tới mục tiêu")),     MD_OBF_STR("AimTargetLine"), @YES ],
+                @[ @"g", MDText(MD_OBF_STR("Aim Position"),      MD_OBF_STR("Vị trí ngắm")),            MD_OBF_STR("AimPos"),        @(0.0f),
+                   @[ MDText(@"Head", @"Đầu"), MDText(@"Neck", @"Cổ"), MDText(@"Chest", @"Ngực") ] ],
+                @[ @"l", MDText(MD_OBF_STR("Headshot Rate"),     MD_OBF_STR("Tỉ lệ Headshot")),         MD_OBF_STR("HeadshotRate"),  @(0.0f),  @(100.0f), @(100.0f) ],
+                @[ @"g", MDText(MD_OBF_STR("Target"),            MD_OBF_STR("Ưu tiên mục tiêu")),       MD_OBF_STR("AimTargetMode"), @(0.0f),
+                   @[ MDText(@"Crosshair", @"Tâm"), MDText(@"Low HP", @"Máu thấp"), MDText(@"Closest", @"Gần nhất") ] ],
+                @[ @"l", MDText(MD_OBF_STR("Aim Distance"),      MD_OBF_STR("Tầm xa ngắm")),            MD_OBF_STR("AimDistance"),   @(1.0f),  @(400.0f), @(200.0f) ],
             ];
     }
     return @[];
@@ -321,9 +323,9 @@ typedef NS_ENUM(NSInteger, ESPSection) {
 
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
     switch (section) {
-        case ESPSectionScreen: return @"PRIVACY";
-        case ESPSectionDraw:   return @"OVERLAY";
-        case ESPSectionAim:    return @"AIM";
+        case ESPSectionScreen: return MDText(@"PRIVACY", @"RIÊNG TƯ");
+        case ESPSectionDraw:   return MDText(@"OVERLAY", @"HIỂN THỊ");
+        case ESPSectionAim:    return MDText(@"AIM", @"NGẮM");
     }
     return nil;
 }
@@ -331,7 +333,8 @@ typedef NS_ENUM(NSInteger, ESPSection) {
 - (UIView *)tableView:(UITableView *)tableView viewForFooterInSection:(NSInteger)section {
     NSString *text = nil;
     if (section == ESPSectionScreen) {
-        text = @"Hides overlay layers from screenshots and screen recordings.";
+        text = MDText(@"Hides overlay layers from screenshots and screen recordings.",
+                      @"Ẩn lớp phủ khỏi ảnh chụp và quay màn hình.");
     }
     if (!text) return nil;
 

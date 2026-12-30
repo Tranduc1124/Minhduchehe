@@ -6,8 +6,8 @@
 
 static NSArray<NSArray *> *LORows(void) {
     return @[
-        @[ MD_OBF_STR("Auto boot on launch"),         MD_OBF_STR("AutoBootOnLaunch"), @NO ],
-        @[ MD_OBF_STR("Keep alive in background"),    MD_OBF_STR("KeepAliveOn"),      @YES ],
+        @[ MDText(MD_OBF_STR("Auto boot on launch"),      MD_OBF_STR("Tự chạy khi mở app")),  MD_OBF_STR("AutoBootOnLaunch"), @NO ],
+        @[ MDText(MD_OBF_STR("Keep alive in background"), MD_OBF_STR("Giữ chạy nền")),       MD_OBF_STR("KeepAliveOn"),      @YES ],
     ];
 }
 
@@ -15,12 +15,13 @@ static NSArray<NSArray *> *LORows(void) {
 
 - (instancetype)init {
     self = [super initWithStyle:UITableViewStyleInsetGrouped];
-    if (self) self.title = @"Launch Options";
+    if (self) self.title = MDText(@"Launch Options", @"Tùy chọn khởi chạy");
     return self;
 }
 
 - (void)viewDidLoad {
     [super viewDidLoad];
+    self.title = MDText(@"Launch Options", @"Tùy chọn khởi chạy");
     self.view.backgroundColor = MDThemeBg();
     self.tableView.backgroundColor = MDThemeBg();
     self.tableView.separatorStyle = UITableViewCellSeparatorStyleSingleLine;
@@ -32,6 +33,7 @@ static NSArray<NSArray *> *LORows(void) {
 
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
+    self.title = MDText(@"Launch Options", @"Tùy chọn khởi chạy");
     MDUIApplyNavigationBarStyle(self.navigationController.navigationBar);
     [self.tableView reloadData];
 }
@@ -43,11 +45,12 @@ static NSArray<NSArray *> *LORows(void) {
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
-    return @"STARTUP & BACKGROUND";
+    return MDText(@"STARTUP & BACKGROUND", @"KHỞI ĐỘNG & CHẠY NỀN");
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
-    return MD_OBF_STR("Auto boot prepares runtime access on startup (tap Start ESP to draw). Keep alive prevents iOS from suspending the overlay.");
+    return MDText(MD_OBF_STR("Auto boot prepares runtime access on startup (tap Start ESP to draw). Keep alive prevents iOS from suspending the overlay."),
+                  MD_OBF_STR("Tự chạy chuẩn bị quyền hệ thống khi mở app (chạm Bắt đầu ESP để vẽ). Giữ chạy nền ngăn iOS tạm dừng lớp phủ."));
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tableView
