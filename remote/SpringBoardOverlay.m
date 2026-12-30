@@ -2212,17 +2212,33 @@ int SBoardStartOverlay(void) {
         }
     }
 
-    uint64_t winAlloc = r_msg2_main(r_class("UIWindow"), "alloc", 0,0,0,0);
-    if (!r_is_objc_ptr(winAlloc)) {
-        sb_stage_log("UIWindow alloc failed");
-        return sb_fail_start_overlay(true);
+    uint64_t win = 0;
+    uint64_t passWinCls = r_class("SBFTouchPassThroughWindow");
+    if (r_is_objc_ptr(passWinCls)) {
+        uint64_t passAlloc = r_msg2_main(passWinCls, "alloc", 0,0,0,0);
+        if (r_is_objc_ptr(passAlloc)) {
+            win = r_msg2_main(passAlloc, "initWithWindowScene:", scene, 0,0,0);
+            if (!r_is_objc_ptr(win)) {
+                passAlloc = r_msg2_main(passWinCls, "alloc", 0,0,0,0);
+                if (r_is_objc_ptr(passAlloc)) {
+                    win = r_msg2_main_raw(passAlloc, "initWithFrame:", bounds, 32, NULL,0,NULL,0,NULL,0);
+                }
+            }
+        }
     }
-
-    uint64_t win = r_msg2_main(winAlloc, "initWithWindowScene:", scene, 0,0,0);
     if (!r_is_objc_ptr(win)) {
-        winAlloc = r_msg2_main(r_class("UIWindow"), "alloc", 0,0,0,0);
-        if (r_is_objc_ptr(winAlloc)) {
-            win = r_msg2_main_raw(winAlloc, "initWithFrame:", bounds, 32, NULL,0,NULL,0,NULL,0);
+        uint64_t winAlloc = r_msg2_main(r_class("UIWindow"), "alloc", 0,0,0,0);
+        if (!r_is_objc_ptr(winAlloc)) {
+            sb_stage_log("UIWindow alloc failed");
+            return sb_fail_start_overlay(true);
+        }
+
+        win = r_msg2_main(winAlloc, "initWithWindowScene:", scene, 0,0,0);
+        if (!r_is_objc_ptr(win)) {
+            winAlloc = r_msg2_main(r_class("UIWindow"), "alloc", 0,0,0,0);
+            if (r_is_objc_ptr(winAlloc)) {
+                win = r_msg2_main_raw(winAlloc, "initWithFrame:", bounds, 32, NULL,0,NULL,0,NULL,0);
+            }
         }
     }
     if (!r_is_objc_ptr(win)) {
@@ -2243,7 +2259,9 @@ int SBoardStartOverlay(void) {
     }
     if (r_is_objc_ptr(clear)) r_msg2_main(win, "setBackgroundColor:", clear, 0,0,0);
 
-    uint64_t container = r_msg2_main_raw(r_msg2_main(r_class("UIView"), "alloc", 0,0,0,0),
+    uint64_t containerCls = r_class("SBFTouchPassThroughView");
+    if (!r_is_objc_ptr(containerCls)) containerCls = r_class("UIView");
+    uint64_t container = r_msg2_main_raw(r_msg2_main(containerCls, "alloc", 0,0,0,0),
                                          "initWithFrame:", bounds, 32, NULL,0,NULL,0,NULL,0);
     if (!r_is_objc_ptr(container)) return sb_fail_start_overlay(true);
     if (r_is_objc_ptr(clear)) r_msg2_main(container, "setBackgroundColor:", clear, 0,0,0);
