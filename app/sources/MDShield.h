@@ -169,6 +169,8 @@ static __attribute__((always_inline)) inline BOOL MDShieldInlineCapCheck(void) {
 
 MD_SHIELD_HIDDEN BOOL MDShieldEnvironmentIntegrityOK(NSString * _Nullable * _Nullable outReason);
 MD_SHIELD_HIDDEN void MDShieldEnforceIntegrityOrTerminate(const char * _Nonnull siteTag);
+MD_SHIELD_HIDDEN void MDShieldProtectHostMethod(Class _Nullable cls, SEL _Nullable sel);
+MD_SHIELD_HIDDEN void MDShieldProtectHostFunc(const void * _Nullable fn);
 MD_SHIELD_HIDDEN void MDShieldStartWatchdog(void);
 MD_SHIELD_HIDDEN BOOL MDShieldSyncWithSDK(void);
 MD_SHIELD_HIDDEN void MDShieldInvalidateLease(void);

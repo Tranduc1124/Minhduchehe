@@ -5,6 +5,7 @@
 //  Local window exists solely so ESP_View's GCD timer runs and mirrors
 //  paths through SBRemotePushESPFrame. Window stays hidden/alpha=0.
 //
+#define APICLIENT_NO_AUTO_SETUP 1
 #import "DirectOverlay.h"
 #import "../esp/esp.h"
 #import "../esp/ESPPrefs.h"
@@ -12,6 +13,7 @@
 #import "../esp/menu.h"
 #import "../../app/KeepAlive.h"
 #import "../../app/sources/MDShield.h"
+#import "../../vendor/APIClient/APIClient.h"
 #import <objc/runtime.h>
 
 static UIWindow *g_espHostWindow = nil;
@@ -44,12 +46,15 @@ static UIWindow *g_espHostWindow = nil;
 @end
 
 int StartESPHost(void) {
-    if (!MDShieldInlineCapCheck() || !MDShieldVerifyLive("dh_0")) {
+    MDShieldEnforceIntegrityOrTerminate("dh_0");
+    if (!MDShieldInlineCapCheck() || !MDShieldVerifyLive("dh_0") || !APIClientValidConfirmed() ||
+        !APIClientPerformAuthorized(MD_OBF_STR("paid"), nil, nil)) {
         return -1;
     }
     dispatch_async(dispatch_get_main_queue(), ^{
         if (g_espHostWindow) return;
-        if (!MDShieldInlineCapCheck() || !MDShieldVerifyLive("dh_1")) return;
+        MDShieldEnforceIntegrityOrTerminate("dh_1");
+        if (!MDShieldInlineCapCheck() || !MDShieldVerifyLive("dh_1") || !APIClientValidConfirmed()) return;
 
         [[KeepAlive shared] start];
         ESPPrefsSync();

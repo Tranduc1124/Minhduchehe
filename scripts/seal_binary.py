@@ -4,8 +4,8 @@ import argparse
 import glob
 import hashlib
 import hmac
+import json
 import os
-import secrets
 import struct
 import sys
 
@@ -36,7 +36,7 @@ def generate_matrix_blob(out_path: str, byte_len: int, key32: bytes, salt32: byt
     with open(out_path, "wb") as f:
         remaining = byte_len
         counter = 0
-        chunk_seed = hashlib.sha256(key32 + b":MD-MATRIX-V4:" + salt32).digest()
+        chunk_seed = hashlib.sha256(key32 + b":MD-MATRIX-V5:" + salt32).digest()
         while remaining > 0:
             batch = min(remaining, 65536)
             data = hashlib.shake_256(chunk_seed + counter.to_bytes(8, "little")).digest(batch)
@@ -45,7 +45,6 @@ def generate_matrix_blob(out_path: str, byte_len: int, key32: bytes, salt32: byt
             remaining -= batch
             counter += 1
 
-    # Also fold bundled .hwx templates inside the .app directory into the sealed digest
     app_dir = os.path.dirname(out_path)
     for hwx_path in sorted(glob.glob(os.path.join(app_dir, "*.hwx"))):
         name = os.path.basename(hwx_path).encode("utf-8")
@@ -92,6 +91,7 @@ def seal_slice(
     label: str,
     seal_key: bytes,
     build_salt: bytes,
+    dyn_mask: bytes,
     mat_digest: bytes,
     mat_size: int,
 ):
@@ -124,30 +124,24 @@ def seal_slice(
     effective_mat = mat_digest if has_matrix else (b"\x00" * 32)
     auth_hmac = hmac.new(seal_key, build_salt + text_digest + effective_mat, hashlib.sha256).digest()
 
-    # Derive dynamic per-build byte masks from build_salt so no fixed mask repeats across builds.
-    dyn_mask = hashlib.sha256(b"MD-SEAL-MASK-V4:" + build_salt).digest()
-
-    # struct MDBinarySealSlot layout (192 bytes total):
+    # Key/salt/dyn_mask stay in split shards inside __TEXT; __DATA,__mdseal stores only digests & HMAC.
+    # struct MDBinarySealSlot layout (128 bytes total):
     #   magic[16]       @ 0
     #   sealedFlag[1]   @ 16
     #   flags[1]        @ 17
     #   reserved[6]     @ 18
-    #   buildSaltXor[32]@ 24
-    #   sealKeyXor[32]  @ 56
-    #   textHashXor[32] @ 88
-    #   matHashXor[32]  @ 120
-    #   hmacTag[32]     @ 152
-    #   matrixBytes[8]  @ 184
+    #   textHashXor[32] @ 24
+    #   matHashXor[32]  @ 56
+    #   hmacTag[32]     @ 88
+    #   matrixBytes[8]  @ 120
     buf[pos + 16] = 0xA5
     buf[pos + 17] = 0x01 if has_matrix else 0x00
     buf[pos + 18 : pos + 24] = b"\x00" * 6
     for i in range(32):
-        buf[pos + 24 + i] = build_salt[i] ^ ((0x5A + i * 0x17) & 0xFF)
-        buf[pos + 56 + i] = seal_key[i] ^ dyn_mask[i] ^ ((0x39 + i * 0x25) & 0xFF)
-        buf[pos + 88 + i] = text_digest[i] ^ dyn_mask[(i + 7) & 31] ^ ((0x6B + i * 0x1D) & 0xFF)
-        buf[pos + 120 + i] = effective_mat[i] ^ dyn_mask[(i + 13) & 31] ^ ((0x91 + i * 0x33) & 0xFF)
-        buf[pos + 152 + i] = auth_hmac[i]
-    struct.pack_into("<Q", buf, pos + 184, mat_size)
+        buf[pos + 24 + i] = text_digest[i] ^ dyn_mask[(i + 7) & 31] ^ ((0x6B + i * 0x1D) & 0xFF)
+        buf[pos + 56 + i] = effective_mat[i] ^ dyn_mask[(i + 13) & 31] ^ ((0x91 + i * 0x33) & 0xFF)
+        buf[pos + 88 + i] = auth_hmac[i]
+    struct.pack_into("<Q", buf, pos + 120, mat_size)
 
     print(
         f"[seal_binary] {label}: {' '.join(sizes_log[:3])} (+{max(0, len(sizes_log) - 3)} sects) "
@@ -158,12 +152,17 @@ def seal_slice(
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("binary", help="Path to Mach-O executable")
+    parser.add_argument("--seal-json", required=True, help="Path to build-time md_build_seal.json")
     parser.add_argument("--matrix-out", default="", help="Optional output path for sealed integrity matrix")
     parser.add_argument("--matrix-bytes", type=int, default=0, help="Size of matrix blob in bytes")
     args = parser.parse_args()
 
-    build_salt = secrets.token_bytes(32)
-    seal_key = secrets.token_bytes(32)
+    with open(args.seal_json, "r", encoding="utf-8") as f:
+        meta = json.load(f)
+    seal_key = bytes.fromhex(meta["seal_key"])
+    build_salt = bytes.fromhex(meta["build_salt"])
+    dyn_mask = bytes.fromhex(meta["dyn_mask"])
+
     mat_digest = b"\x00" * 32
     mat_size = 0
     if args.matrix_out and args.matrix_bytes > 0:
@@ -179,9 +178,9 @@ def main():
         for i in range(nfat):
             cputype, cpusubtype, off, size, _ = struct.unpack_from(">IIIII", buf, 8 + i * 20)
             label = f"slice[{i}](cpu=0x{cputype:x},sub=0x{cpusubtype & 0xff:x})"
-            seal_slice(buf, off, size, label, seal_key, build_salt, mat_digest, mat_size)
+            seal_slice(buf, off, size, label, seal_key, build_salt, dyn_mask, mat_digest, mat_size)
     else:
-        seal_slice(buf, 0, len(buf), "thin", seal_key, build_salt, mat_digest, mat_size)
+        seal_slice(buf, 0, len(buf), "thin", seal_key, build_salt, dyn_mask, mat_digest, mat_size)
 
     with open(args.binary, "wb") as f:
         f.write(buf)

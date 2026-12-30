@@ -36,12 +36,27 @@ NSString * const MDLicenseDidChangeNotification = @"MDLicenseDidChangeNotificati
 
     setTokenC(TS_OBF_STR("pkg_h6d4Qu0vN0xRW9uhxonKGPFqzwjbSuAR"));
 
-    APIClientProtectHostFunction((const void *)&MDShieldEnvironmentIntegrityOK);
-    APIClientProtectHostFunction((const void *)&MDShieldEnforceIntegrityOrTerminate);
-    APIClientProtectHostFunction((const void *)&MDShieldVerifyLive);
-    APIClientProtectHostFunction((const void *)&MDShieldVerifyRenderTick);
-    APIClientProtectHostFunction((const void *)&MDShieldSyncWithSDK);
-    APIClientProtectHostMethod(self.class, @selector(isAuthorized));
+    MDShieldProtectHostFunc((const void *)&MDShieldEnvironmentIntegrityOK);
+    MDShieldProtectHostFunc((const void *)&MDShieldEnforceIntegrityOrTerminate);
+    MDShieldProtectHostFunc((const void *)&MDShieldVerifyLive);
+    MDShieldProtectHostFunc((const void *)&MDShieldVerifyRenderTick);
+    MDShieldProtectHostFunc((const void *)&MDShieldSyncWithSDK);
+    MDShieldProtectHostMethod(self.class, @selector(isAuthorized));
+    Class appDelCls = NSClassFromString(MD_OBF_STR("MainApplicationDelegate"));
+    if (appDelCls) {
+        MDShieldProtectHostMethod(appDelCls, NSSelectorFromString(MD_OBF_STR("showMainTabsAnimated:")));
+        MDShieldProtectHostMethod(appDelCls, NSSelectorFromString(MD_OBF_STR("showGateBackdrop")));
+    }
+    Class gvcCls = NSClassFromString(MD_OBF_STR("GameViewController"));
+    if (gvcCls) {
+        MDShieldProtectHostMethod(gvcCls, NSSelectorFromString(MD_OBF_STR("actionTapped")));
+        MDShieldProtectHostMethod(gvcCls, NSSelectorFromString(MD_OBF_STR("presentBootLogAndStart")));
+        MDShieldProtectHostMethod(gvcCls, NSSelectorFromString(MD_OBF_STR("startHUDForRequest:")));
+    }
+    Class espCls = NSClassFromString(MD_OBF_STR("ESP_View"));
+    if (espCls) {
+        MDShieldProtectHostMethod(espCls, NSSelectorFromString(MD_OBF_STR("updateFrame")));
+    }
 }
 
 - (BOOL)isAuthorized {
@@ -121,9 +136,9 @@ NSString * const MDLicenseDidChangeNotification = @"MDLicenseDidChangeNotificati
         [self clearAuthorizationState];
         if (self.pendingRevokeBlock) self.pendingRevokeBlock(@"Key đã hết hạn hoặc bị thu hồi.");
     }, ^(NSDictionary *result) {
-        NSString *status = [result[@"status"] isKindOfClass:[NSString class]] ? result[@"status"] : @"";
-        NSString *errCode = [result[@"errorCode"] isKindOfClass:[NSString class]] ? result[@"errorCode"] : @"";
-        if ([status isEqualToString:@"UNSAFE_ENVIRONMENT"] && [errCode isEqualToString:@"tamper_detected"]) {
+        NSString *status = [result[MD_OBF_STR("status")] isKindOfClass:[NSString class]] ? result[MD_OBF_STR("status")] : @"";
+        NSString *errCode = [result[MD_OBF_STR("errorCode")] isKindOfClass:[NSString class]] ? result[MD_OBF_STR("errorCode")] : @"";
+        if ([status isEqualToString:MD_OBF_STR("UNSAFE_ENVIRONMENT")] && [errCode isEqualToString:MD_OBF_STR("tamper_detected")]) {
             MDShieldEnforceIntegrityOrTerminate("sdk_terminal_tamper");
         }
     });

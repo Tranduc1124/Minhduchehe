@@ -649,14 +649,14 @@
     }
     MDShieldEnforceIntegrityOrTerminate("gvc_0");
     if (!MDShieldInlineCapCheck() || !MDShieldVerifyLive("gvc_0") || ![[MDLicenseManager shared] isAuthorized]) {
-        [MDLog appendLine:@"ERR Session gate denied (0xE2)."];
+        [MDLog appendLine:MD_OBF_STR("ERR Session gate denied (0xE2).")];
         [[MDLicenseManager shared] startWithAuthorizedHandler:nil revokedHandler:nil];
         return;
     }
     APIClientPerformAuthorized(MD_OBF_STR("paid"), ^{
         [self presentBootLogAndStart];
     }, ^{
-        [MDLog appendLine:@"ERR Lease denied by security gate (0xE4)."];
+        [MDLog appendLine:MD_OBF_STR("ERR Lease denied by security gate (0xE4).")];
     });
 }
 
@@ -694,9 +694,10 @@ static NSString *const kMDGameSessionKey = @"App_LocalHUDState";
 }
 
 - (void)startHUDForRequest:(NSInteger)requestSerial {
+    MDShieldEnforceIntegrityOrTerminate("gvc_1");
     if (!MDShieldInlineCapCheck() || !MDShieldVerifyLive("gvc_1") || ![[MDLicenseManager shared] isAuthorized]) {
         _pendingHUDEnableUntil = 0;
-        [MDLog appendLine:@"ERR Session gate denied (0xE3)."];
+        [MDLog appendLine:MD_OBF_STR("ERR Session gate denied (0xE3).")];
         [self stopSession];
         return;
     }

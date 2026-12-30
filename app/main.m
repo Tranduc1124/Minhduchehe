@@ -14,6 +14,7 @@
 
 int HUDMainEntry(int argc, char *argv[]); // esp/hud/HUDApp.mm
 
+__attribute__((visibility("default")))
 int main(int argc, char *argv[]) {
     @autoreleasepool {
         if (argc > 1 && strcmp(argv[1], "-hud") == 0) {
