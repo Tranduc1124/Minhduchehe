@@ -509,18 +509,20 @@ static void ESPRenderPawnCore(
 
         ESPAnkleStabEntry &ae = g_ankleStab[slotIdx];
         const float rawH = fmaxf(0.35f, fminf(2.40f, HeadPos.y - feet.y));
-        const float rawDx = feet.x - HeadPos.x;
-        const float rawDz = feet.z - HeadPos.z;
+        const float rawDx = isKnocked ? (feet.x - HeadPos.x) : (HipPos.x - HeadPos.x);
+        const float rawDz = isKnocked ? (feet.z - HeadPos.z) : (HipPos.z - HeadPos.z);
         const float dtA = (ae.lastT > 0.0) ? (float)(nowA - ae.lastT) : 0.0f;
 
-        if (!ae.valid || dtA <= 0.0f || dtA > 0.12f || fabsf(rawH - ae.bodyH) > 0.25f) {
+        if (!ae.valid || dtA <= 0.0f || dtA > 0.15f || fabsf(rawH - ae.bodyH) > 0.85f) {
             ae.bodyH = rawH;
             ae.dx = rawDx;
             ae.dz = rawDz;
             ae.valid = true;
         } else {
-            const float dhRate = fabsf(rawH - ae.bodyH) / fmaxf(dtA, 0.001f);
-            const float cutoffH = 18.0f + 5.0f * fminf(dhRate, 8.0f);
+            const float dhAbs = fabsf(rawH - ae.bodyH);
+            const float cutoffH = (dhAbs < 0.22f)
+                ? 3.5f
+                : (3.5f + 28.0f * fminf((dhAbs - 0.22f) / 0.25f, 1.0f));
             const float aH = 1.0f - expf(-2.0f * 3.14159265f * cutoffH * dtA);
             ae.bodyH += aH * (rawH - ae.bodyH);
             ae.dx = rawDx;
@@ -537,6 +539,7 @@ static void ESPRenderPawnCore(
     HeadTop.y += 0.14f;
     Vector3 w2sHead = WorldToScreenLayer(HeadTop, matrix, matrixVpWidth, matrixVpHeight, layerWidth, layerHeight);
     Vector3 w2sFeet = WorldToScreenLayer(feet,    matrix, matrixVpWidth, matrixVpHeight, layerWidth, layerHeight);
+    Vector3 w2sHip  = WorldToScreenLayer(HipPos,  matrix, matrixVpWidth, matrixVpHeight, layerWidth, layerHeight);
 
     // Mizze _0xEDR2862_.mm parity: only draw box/snapline/name/health when head is
     // actually inside the camera viewport (prevents offscreen snaplines lingering while turning).
@@ -567,17 +570,19 @@ static void ESPRenderPawnCore(
     const float halfW = boxHeight * (isKnocked ? 0.40f : 0.23f);
     float boxWidth = halfW * 2.0f;
     if (!std::isfinite(boxWidth) || boxWidth < 1.0f || boxWidth > layerWidth * 3.0f) return;
-    const float centerX = (w2sHead.x + w2sFeet.x) * 0.5f;
+    const float centerX = (!isKnocked && std::isfinite(w2sHip.x) && w2sHip.z > 0.001f)
+        ? (w2sHip.x * 0.60f + w2sHead.x * 0.40f)
+        : ((w2sHead.x + w2sFeet.x) * 0.5f);
     float x = centerX - halfW;
     float y = minY;
     if (x + boxWidth < 0.0f || x > layerWidth || y + boxHeight < 0.0f || y > layerHeight) return;
 
     const CGFloat barW   = fmaxf(1.1f, fminf(2.5f, boxWidth * 0.08f));
     const CGFloat barGap = fmaxf(1.6f, fminf(3.6f, boxWidth * 0.08f));
-    const CGFloat sx = floorf(x);
-    const CGFloat sy = floorf(y);
-    const CGFloat sw = fmaxf(3.0f, roundf(boxWidth));
-    const CGFloat sh = fmaxf(6.0f, roundf(boxHeight));
+    const CGFloat sx = (CGFloat)x;
+    const CGFloat sy = (CGFloat)y;
+    const CGFloat sw = fmaxf(3.0f, (CGFloat)boxWidth);
+    const CGFloat sh = fmaxf(6.0f, (CGFloat)boxHeight);
     const int orderIdx = g_PlayerDrawIndex++;
 
     // ---------------------------------------------------------
@@ -632,9 +637,9 @@ static void ESPRenderPawnCore(
         const CGFloat rightPadX = 3.5f;
         const CGFloat rightW = distStr ? (distTextW + rightPadX * 2.0f) : 0.0f;
         const CGFloat totalW = leftW + midW + rightW;
-        const CGFloat pillH = ceilf(labelSize + padY * 2.0f);
-        const CGFloat startX = floorf(centerX - totalW * 0.5f);
-        const CGFloat plateY = floorf(sy - pillH - 3.5f);
+        const CGFloat pillH = (CGFloat)labelSize + padY * 2.0f;
+        const CGFloat startX = (CGFloat)centerX - totalW * 0.5f;
+        const CGFloat plateY = sy - pillH - 3.5f;
         topAnchorY = plateY;
         const bool hasRightPill = (midW + rightW) > 0.5f;
 
@@ -717,7 +722,7 @@ static void ESPRenderPawnCore(
     if (isHealth && validMaxHP) {
         float healthRatio = Clamp01f((float)CurHP / (float)MaxHP);
         const CGFloat barFillH = sh * healthRatio;
-        const CGFloat barLeft = floorf(sx - barGap - barW);
+        const CGFloat barLeft = sx - barGap - barW;
 
         if (buffers->bgFillBlackPath) {
             CGPathAddRect(buffers->bgFillBlackPath, NULL, CGRectMake(barLeft, sy, barW, sh));

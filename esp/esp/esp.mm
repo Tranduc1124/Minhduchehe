@@ -2434,8 +2434,8 @@ int lineColorMode = 0;
 float fovThick = 0.6f;
 float fovR = 1.0f, fovG = 1.0f, fovB = 1.0f;
 int fovColorMode = 0;
-float aimAssistThick = 1.5f;
-float aimAssistR = 1.0f, aimAssistG = 0.85f, aimAssistB = 0.0f;
+float aimAssistThick = 0.85f;
+float aimAssistR = 1.0f, aimAssistG = 1.0f, aimAssistB = 1.0f;
 
 // Rainbow HSV → RGB. phaseOffset staggers Box/Line/FOV so they don't all match.
 static inline void ESPRainbowRGB(float phaseOffset, float *outR, float *outG, float *outB) {
@@ -4140,8 +4140,8 @@ void ESPSyncFromPrefs(void) {
     if (fovColorMode < 0) fovColorMode = 0;
     if (fovColorMode > 1) fovColorMode = 1;
 
-    aimAssistThick = ESPPrefsFloat(@"AimAssistThickness", 1.5f);
-    aimAssistR = ESPPrefsFloat(@"AimAssistColorR", 0.0f); aimAssistG = ESPPrefsFloat(@"AimAssistColorG", 1.0f); aimAssistB = ESPPrefsFloat(@"AimAssistColorB", 0.0f);
+    aimAssistThick = ESPPrefsFloat(@"AimAssistThickness", 0.85f);
+    aimAssistR = ESPPrefsFloat(@"AimAssistColorR", 1.0f); aimAssistG = ESPPrefsFloat(@"AimAssistColorG", 1.0f); aimAssistB = ESPPrefsFloat(@"AimAssistColorB", 1.0f);
 }
 
 @interface HTHESPSecureWrapper : UITextField
@@ -4523,7 +4523,7 @@ static void ESPDiagHeartbeat(void) {
     self.boneKnockedLayer = [self buildShapeLayerWithStroke:[UIColor redColor] fill:UIColor.clearColor lineWidth:0.7f zPos:baseZ + 2]; 
     
     self.fovLayer = [self buildShapeLayerWithStroke:[UIColor whiteColor] fill:UIColor.clearColor lineWidth:0.6f zPos:baseZ];
-    self.aimAssistLayer = [self buildShapeLayerWithStroke:[UIColor yellowColor] fill:UIColor.clearColor lineWidth:1.5f zPos:baseZ + 6];
+    self.aimAssistLayer = [self buildShapeLayerWithStroke:[UIColor whiteColor] fill:UIColor.clearColor lineWidth:0.85f zPos:baseZ + 6];
     
     self.hpFillGreenLayer = [self buildShapeLayerWithStroke:nil fill:[UIColor colorWithRed:0.0f green:1.0f blue:0.0f alpha:1.0f] lineWidth:0 zPos:baseZ + 5]; 
     self.hpFillOrangeLayer = [self buildShapeLayerWithStroke:nil fill:[UIColor colorWithRed:0.0f green:1.0f blue:0.0f alpha:1.0f] lineWidth:0 zPos:baseZ + 5];
@@ -6596,49 +6596,57 @@ static void EspEmitStatusLine(void) {
     }
 
     // Detect mid-read Unity camera frame flip: if ViewMatrix changed during the dictionary
-    // walk, re-sample live head/hip/ankle transforms for the small drawn set and re-read
-    // ViewMatrix once so all boxes share the exact same game frame as matrixData.
+    // walk, re-sample live head/hip/ankle transforms for the small drawn set and verify
+    // ViewMatrix remained identical across the re-sample (up to 2 passes) so all boxes
+    // share the exact same game frame as matrixData with zero camera-turn tearing.
     if (hasMatrixPre && snapN > 0 && memcmp(matrixPre, matrixData, sizeof(matrixData)) != 0) {
-        BeginTransformFrame();
-        for (int si = 0; si < snapN; si++) {
-            EspPawnSnap &s = snaps[si];
-            if (!s.wantDraw && !s.canAim) continue;
-            Vector3 lh = getHeadWorld(s.pawn);
-            Vector3 lp = getHipWorld(s.pawn);
-            if (looksLikeWorldPos(lh)) {
-                s.head = lh;
-                if (looksLikeWorldPos(lp) &&
-                    Vector3::Distance(lh, lp) >= 0.28f &&
-                    Vector3::Distance(lh, lp) < 2.8f) {
-                    s.hip = lp;
-                } else {
-                    s.hip = lh;
-                    s.hip.y -= s.treatAsVehicle ? 1.05f : 0.85f;
-                }
-                if (s.canAim) {
-                    if (aimPosition == 0) {
-                        s.aimPos = lh;
-                    } else if (looksLikeWorldPos(lp)) {
-                        if (aimPosition == 1) {
-                            Vector3 neck = AimPoint::Neck(lh, lp);
-                            s.aimPos = (AimPoint::Valid(neck) && looksLikeWorldPos(neck)) ? neck : lh;
-                        } else {
-                            SilentAimDirection::Point chest = SilentAimPolicy::Chest(
-                                {lh.x, lh.y, lh.z}, {lp.x, lp.y, lp.z});
-                            Vector3 bodyPos(chest.x, chest.y, chest.z);
-                            s.aimPos = (SilentAimDirection::Finite(chest) && looksLikeWorldPos(bodyPos)) ? bodyPos : lh;
-                        }
+        for (int resyncPass = 0; resyncPass < 2; resyncPass++) {
+            float mBefore[16];
+            memcpy(mBefore, matrixData, sizeof(mBefore));
+            BeginTransformFrame();
+            for (int si = 0; si < snapN; si++) {
+                EspPawnSnap &s = snaps[si];
+                if (!s.wantDraw && !s.canAim) continue;
+                Vector3 lh = getHeadWorld(s.pawn);
+                Vector3 lp = getHipWorld(s.pawn);
+                if (looksLikeWorldPos(lh)) {
+                    s.head = lh;
+                    if (looksLikeWorldPos(lp) &&
+                        Vector3::Distance(lh, lp) >= 0.28f &&
+                        Vector3::Distance(lh, lp) < 2.8f) {
+                        s.hip = lp;
                     } else {
-                        s.aimPos = lh;
+                        s.hip = lh;
+                        s.hip.y -= s.treatAsVehicle ? 1.05f : 0.85f;
+                    }
+                    if (s.canAim) {
+                        if (aimPosition == 0) {
+                            s.aimPos = lh;
+                        } else if (looksLikeWorldPos(lp)) {
+                            if (aimPosition == 1) {
+                                Vector3 neck = AimPoint::Neck(lh, lp);
+                                s.aimPos = (AimPoint::Valid(neck) && looksLikeWorldPos(neck)) ? neck : lh;
+                            } else {
+                                SilentAimDirection::Point chest = SilentAimPolicy::Chest(
+                                    {lh.x, lh.y, lh.z}, {lp.x, lp.y, lp.z});
+                                Vector3 bodyPos(chest.x, chest.y, chest.z);
+                                s.aimPos = (SilentAimDirection::Finite(chest) && looksLikeWorldPos(bodyPos)) ? bodyPos : lh;
+                            }
+                        } else {
+                            s.aimPos = lh;
+                        }
                     }
                 }
+                if (s.wantDraw && isESP && useLocalDistance && s.dis >= 1.0f && s.dis <= 400.0f) {
+                    (void)getPositionExt(getLeftAnkle(s.pawn));
+                    (void)getPositionExt(getRightAnkle(s.pawn));
+                }
             }
-            if (s.wantDraw && isESP && useLocalDistance && s.dis >= 1.0f && s.dis <= 400.0f) {
-                (void)getPositionExt(getLeftAnkle(s.pawn));
-                (void)getPositionExt(getRightAnkle(s.pawn));
-            }
+            float mAfter[16];
+            if (!GetViewMatrixInto(camera, mAfter)) break;
+            memcpy(matrixData, mAfter, sizeof(matrixData));
+            if (memcmp(mBefore, mAfter, sizeof(mAfter)) == 0) break;
         }
-        (void)GetViewMatrixInto(camera, matrixData);
     }
 
     // The edge-marker and name-plate paths. Allocated here rather than at the top of
@@ -6983,7 +6991,7 @@ static void EspEmitStatusLine(void) {
                         float hpBarWidth = fmaxf(1.1f, fminf(2.5f, boxWidth * 0.08f));
                         float hpBarHeight = boxHeight * hpPerc;
                         float hpGap = fmaxf(1.6f, fminf(3.6f, boxWidth * 0.08f));
-                        float hpBarX = floorf(boxX - hpGap - hpBarWidth);
+                        float hpBarX = boxX - hpGap - hpBarWidth;
                         float hpBarY = boxY + (boxHeight - hpBarHeight);
                         if (buffers->bgFillBlackPath) {
                             CGPathAddRect(buffers->bgFillBlackPath, NULL, CGRectMake(hpBarX, boxY, hpBarWidth, boxHeight));

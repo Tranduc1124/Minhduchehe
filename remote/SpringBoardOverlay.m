@@ -1984,37 +1984,27 @@ static void sb_emit_adaptive_box_rects(CGContextRef ctx, double minX, double min
     double hPt = maxY - minY;
     if (wPt <= 0.25 || hPt <= 0.25 || !isfinite(wPt) || !isfinite(hPt)) return;
 
-    double px0 = floor(minX * s);
-    double py0 = floor(minY * s);
-    double bwPx = fmax(3.0, round(wPt * s));
-    double bhPx = fmax(5.0, round(hPt * s));
-
-    // Scale stroke thickness in buffer pixels with screen box height so distant boxes
-    // stay razor-thin hairlines without 2px un-antialiased doubling at 1.5x scale.
+    // Keep box edges in continuous sub-pixel coordinates (no floor/round grid snap)
+    // so slow camera pans and strafing targets glide smoothly without staircase jitter,
+    // while scaling thickness down for small distant boxes.
     double u = (hPt - 14.0) / 56.0;
     if (u < 0.0) u = 0.0;
     if (u > 1.0) u = 1.0;
-    double tPx = 0.60 + u * 0.50; // 0.60px far -> 1.10px close
-    tPx = fmin(tPx, fmin(bwPx, bhPx) * 0.35);
+    double tPt = (0.60 + u * 0.50) / s;
+    tPt = fmin(tPt, fmin(wPt, hPt) * 0.35);
 
-    double x0 = px0 / s;
-    double y0 = py0 / s;
-    double bw = bwPx / s;
-    double t  = tPx / s;
-    double x1 = (px0 + bwPx - tPx) / s;
-    double y1 = (py0 + bhPx - tPx) / s;
+    double x0 = minX;
+    double y0 = minY;
+    double x1 = maxX - tPt;
+    double y1 = maxY - tPt;
 
-    CGContextAddRect(ctx, CGRectMake(x0, y0, bw, t));
-    CGContextAddRect(ctx, CGRectMake(x0, y1, bw, t));
+    CGContextAddRect(ctx, CGRectMake(x0, y0, wPt, tPt));
+    CGContextAddRect(ctx, CGRectMake(x0, y1, wPt, tPt));
 
-    // Keep Left/Right clear of row py0 and row py1-1 when tPx <= 1.0 so corner pixels
-    // receive exact single-edge coverage instead of additive corner darkening/brightening.
-    double insetPx = (tPx <= 1.0) ? fmin(1.0, bhPx * 0.5) : fmin(tPx, bhPx * 0.5);
-    double sideH = (bhPx - 2.0 * insetPx) / s;
+    double sideH = hPt - 2.0 * tPt;
     if (sideH > 0.02) {
-        double sideY = (py0 + insetPx) / s;
-        CGContextAddRect(ctx, CGRectMake(x0, sideY, t, sideH));
-        CGContextAddRect(ctx, CGRectMake(x1, sideY, t, sideH));
+        CGContextAddRect(ctx, CGRectMake(x0, y0 + tPt, tPt, sideH));
+        CGContextAddRect(ctx, CGRectMake(x1, y0 + tPt, tPt, sideH));
     }
 }
 
@@ -2150,8 +2140,8 @@ static void sb_ios_rasterize_snapshot_worker(SbIosFrameSnapshot *snap) {
             CGContextStrokePath(ctx);
         }
         if (snap->aimPath) {
-            CGContextSetLineWidth(ctx, 1.1);
-            CGContextSetRGBStrokeColor(ctx, 1.0, 0.88, 0.18, 0.95);
+            CGContextSetLineWidth(ctx, 0.85);
+            CGContextSetRGBStrokeColor(ctx, 1.0, 1.0, 1.0, 1.0);
             CGContextBeginPath(ctx);
             CGContextAddPath(ctx, snap->aimPath);
             CGContextStrokePath(ctx);
@@ -2180,8 +2170,8 @@ static void sb_ios_rasterize_snapshot_worker(SbIosFrameSnapshot *snap) {
             }
         }
 
-        // 3. Health track & 3-tier gradient bars (axis-aligned crisp rects)
-        CGContextSetShouldAntialias(ctx, false);
+        // 3. Health track & 3-tier gradient bars (antialiased to track smooth sub-pixel boxes)
+        CGContextSetShouldAntialias(ctx, true);
         if (snap->hpTrackPath) {
             CGContextSetRGBFillColor(ctx, 0.04, 0.04, 0.05, 0.55);
             CGContextBeginPath(ctx);
@@ -2222,7 +2212,6 @@ static void sb_ios_rasterize_snapshot_worker(SbIosFrameSnapshot *snap) {
             CGContextFillPath(ctx);
         }
         if (snap->pillDividerPath) {
-            CGContextSetShouldAntialias(ctx, false);
             CGContextSetRGBFillColor(ctx, 1.0, 1.0, 1.0, 0.26);
             CGContextBeginPath(ctx);
             CGContextAddPath(ctx, snap->pillDividerPath);
