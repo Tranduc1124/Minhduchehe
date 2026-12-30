@@ -1128,14 +1128,26 @@ bool set_exception_port_on_thread(mach_port_t exceptionPort, uint64_t currThread
     int helperExited = 0;
     int wakeWaitedMS = 0;
     if (terminus_is_active()) {
-        for (int ms = 0; ms < 200; ms += 5) {
-            uint64_t hks = thread_get_kstackptr(machThreadAddr);
-            if (!is_kaddr_valid(hks)) {
-                helperExited = 1;
-                wakeWaitedMS = ms;
-                break;
+        for (int attempt = 0; attempt < 2 && !helperExited; attempt++) {
+            if (attempt > 0) {
+                uint32_t retryMtx0 = thread_get_mutex(g_RC_dummyThreadAddr);
+                if ((retryMtx0 & 0x3fffffffU) == g_RC_selfThreadCtid &&
+                    (retryMtx0 & 0x40000000U) != 0) {
+                    thread_set_mutex(g_RC_dummyThreadAddr, retryMtx0 & 0x40000000U);
+                }
+                if (thread_suspend(g_RC_dummyThreadMach) == KERN_SUCCESS) {
+                    (void)thread_resume(g_RC_dummyThreadMach);
+                }
             }
-            usleep(5000);
+            for (int ms = 0; ms < 200; ms += 5) {
+                uint64_t hks = thread_get_kstackptr(machThreadAddr);
+                if (!is_kaddr_valid(hks)) {
+                    helperExited = 1;
+                    wakeWaitedMS = attempt * 200 + ms;
+                    break;
+                }
+                usleep(5000);
+            }
         }
         uint32_t postMtx0 = thread_get_mutex(g_RC_dummyThreadAddr);
         uint32_t postMtx4 = kread32(g_RC_dummyThreadAddr + off_thread_mutex_lck_mtx_data + 4);
@@ -3454,7 +3466,9 @@ int rc_run_local_self_test(void) {
             mach_port_t mt2 = pthread_mach_thread_np(pt2);
             uint64_t kth2 = task_get_ipc_port_kobject(selfTask, mt2);
             bool mt2Exited = true;
+            bool mt2PortsCleared = true;
             if (is_kaddr_valid(kth2) && set_exception_port_on_thread(excPort, kth2, false)) {
+                mt2PortsCleared = false;
                 exception_mask_t masksT[EXC_TYPES_COUNT] = {0};
                 mach_port_t portsT[EXC_TYPES_COUNT] = {0};
                 exception_behavior_t behavsT[EXC_TYPES_COUNT] = {0};
@@ -3527,6 +3541,7 @@ int rc_run_local_self_test(void) {
                                         (void)thread_set_exception_ports(mt2, EXC_MASK_GUARD | EXC_MASK_BAD_ACCESS,
                                                                          MACH_PORT_NULL, EXCEPTION_STATE | MACH_EXCEPTION_CODES,
                                                                          ARM_THREAD_STATE64);
+                                        mt2PortsCleared = true;
                                         uint64_t exitSym = rc_local_sym("pthread_exit");
                                         arm_thread_state64_internal exitSt = excRet.threadState;
                                         exitSt.__x[0] = 0;
@@ -3547,6 +3562,7 @@ int rc_run_local_self_test(void) {
                                     (void)thread_set_exception_ports(mt2, EXC_MASK_GUARD | EXC_MASK_BAD_ACCESS,
                                                                      MACH_PORT_NULL, EXCEPTION_STATE | MACH_EXCEPTION_CODES,
                                                                      ARM_THREAD_STATE64);
+                                    mt2PortsCleared = true;
                                     uint64_t exitSym = rc_local_sym("pthread_exit");
                                     arm_thread_state64_internal exitSt = excPark.threadState;
                                     exitSt.__x[0] = 0;
@@ -3573,9 +3589,11 @@ int rc_run_local_self_test(void) {
                 RC_DIAG("selftest: set_exception_port_on_thread failed (lr=0x%llx spill=%d)",
                         (unsigned long long)terminus_tro_lock_return(), terminus_tro_spill_from_fp());
             }
-            (void)thread_set_exception_ports(mt2, EXC_MASK_GUARD | EXC_MASK_BAD_ACCESS,
-                                             MACH_PORT_NULL, EXCEPTION_STATE | MACH_EXCEPTION_CODES,
-                                             ARM_THREAD_STATE64);
+            if (!mt2PortsCleared) {
+                (void)thread_set_exception_ports(mt2, EXC_MASK_GUARD | EXC_MASK_BAD_ACCESS,
+                                                 MACH_PORT_NULL, EXCEPTION_STATE | MACH_EXCEPTION_CODES,
+                                                 ARM_THREAD_STATE64);
+            }
             stop2 = 1;
             if (mt2Exited) {
                 pthread_join(pt2, NULL);
