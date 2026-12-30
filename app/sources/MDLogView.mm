@@ -3,6 +3,7 @@
 #import "MDLog.h"
 #import "MDUI.h"
 #import "MDTheme.h"
+#import "MDShield.h"
 #import <sys/utsname.h>
 
 @interface MDLogView ()
@@ -36,14 +37,14 @@
     _headerAura.alpha = 0.24f;
     [_headerCard addSubview:_headerAura];
 
-    _headerIcon = [[UIImageView alloc] initWithImage:(MDUIImageNamed(@"icon") ?: MDUISymbol(@"terminal.fill", 20.0f, UIFontWeightSemibold))];
+    _headerIcon = [[UIImageView alloc] initWithImage:(MDUIImageNamed(MD_OBF_STR("icon")) ?: MDUISymbol(MD_OBF_STR("terminal.fill"), 20.0f, UIFontWeightSemibold))];
     _headerIcon.contentMode = UIViewContentModeScaleAspectFill;
     _headerIcon.layer.cornerRadius = 11.0f;
     _headerIcon.clipsToBounds = YES;
     _headerIcon.tintColor = MDThemeAccent();
     [_headerCard addSubview:_headerIcon];
 
-    UIImage *wm = MDUIImageNamed(@"md_wordmark");
+    UIImage *wm = MDUIImageNamed(MD_OBF_STR("md_wordmark"));
     if (wm) {
         _headerWordmark = [[UIImageView alloc] initWithImage:wm];
         _headerWordmark.contentMode = UIViewContentModeScaleAspectFit;
@@ -59,15 +60,15 @@
     NSString *version = @"—";
     NSString *build = @"0";
     NSDictionary *info = [NSBundle mainBundle].infoDictionary ?: @{};
-    if (info[@"CFBundleShortVersionString"]) version = info[@"CFBundleShortVersionString"];
-    if (info[@"CFBundleVersion"]) build = info[@"CFBundleVersion"];
+    if (info[MD_OBF_STR("CFBundleShortVersionString")]) version = info[MD_OBF_STR("CFBundleShortVersionString")];
+    if (info[MD_OBF_STR("CFBundleVersion")]) build = info[MD_OBF_STR("CFBundleVersion")];
 
-    NSString *model = @"Unknown";
+    NSString *model = MD_OBF_STR("Unknown");
     struct utsname u;
     if (uname(&u) == 0) model = [NSString stringWithCString:u.machine encoding:NSUTF8StringEncoding];
 
     _headerMeta1 = [[UILabel alloc] initWithFrame:CGRectZero];
-    _headerMeta1.text = [NSString stringWithFormat:@"External · v%@ (%@)", version, build];
+    _headerMeta1.text = [NSString stringWithFormat:MD_OBF_STR("External · v%@ (%@)"), version, build];
     _headerMeta1.font = MDUIMonoFont(11.0f, UIFontWeightSemibold);
     _headerMeta1.textColor = MDThemeText();
     _headerMeta1.adjustsFontSizeToFitWidth = YES;
@@ -75,7 +76,7 @@
     [_headerCard addSubview:_headerMeta1];
 
     _headerMeta2 = [[UILabel alloc] initWithFrame:CGRectZero];
-    _headerMeta2.text = [NSString stringWithFormat:@"%@ • iOS %@", model, [[UIDevice currentDevice] systemVersion]];
+    _headerMeta2.text = [NSString stringWithFormat:MD_OBF_STR("%@ • iOS %@"), model, [[UIDevice currentDevice] systemVersion]];
     _headerMeta2.font = MDUIMonoFont(11.0f, UIFontWeightRegular);
     _headerMeta2.textColor = MDThemeMuted();
     _headerMeta2.adjustsFontSizeToFitWidth = YES;
@@ -147,23 +148,23 @@
 - (UIColor *)colourForLine:(NSString *)line isDark:(BOOL)isDark {
     NSString *head = [[line componentsSeparatedByString:@" "] firstObject] ?: @"";
     if (isDark) {
-        if ([head isEqualToString:@"RUN"])     return [UIColor colorWithRed:1.00f green:0.84f blue:0.24f alpha:1.0f];
-        if ([head isEqualToString:@"KRW"])     return [UIColor colorWithRed:0.97f green:0.57f blue:0.73f alpha:1.0f];
-        if ([head isEqualToString:@"DONE"])    return [UIColor colorWithRed:0.36f green:0.84f blue:1.00f alpha:1.0f];
-        if ([head isEqualToString:@"CLEANUP"]) return [UIColor colorWithRed:0.82f green:0.79f blue:0.86f alpha:1.0f];
-        if ([head isEqualToString:@"OK"])      return [UIColor colorWithRed:0.26f green:0.87f blue:0.56f alpha:1.0f];
-        if ([head isEqualToString:@"WARN"])    return [UIColor colorWithRed:1.00f green:0.65f blue:0.23f alpha:1.0f];
-        if ([head isEqualToString:@"ERR"])     return [UIColor colorWithRed:1.00f green:0.36f blue:0.44f alpha:1.0f];
+        if ([head isEqualToString:MD_OBF_STR("RUN")])     return [UIColor colorWithRed:1.00f green:0.84f blue:0.24f alpha:1.0f];
+        if ([head isEqualToString:MD_OBF_STR("KRW")])     return [UIColor colorWithRed:0.97f green:0.57f blue:0.73f alpha:1.0f];
+        if ([head isEqualToString:MD_OBF_STR("DONE")])    return [UIColor colorWithRed:0.36f green:0.84f blue:1.00f alpha:1.0f];
+        if ([head isEqualToString:MD_OBF_STR("CLEANUP")]) return [UIColor colorWithRed:0.82f green:0.79f blue:0.86f alpha:1.0f];
+        if ([head isEqualToString:MD_OBF_STR("OK")])      return [UIColor colorWithRed:0.26f green:0.87f blue:0.56f alpha:1.0f];
+        if ([head isEqualToString:MD_OBF_STR("WARN")])    return [UIColor colorWithRed:1.00f green:0.65f blue:0.23f alpha:1.0f];
+        if ([head isEqualToString:MD_OBF_STR("ERR")])     return [UIColor colorWithRed:1.00f green:0.36f blue:0.44f alpha:1.0f];
         if ([line hasPrefix:@"["])             return [UIColor colorWithRed:0.66f green:0.61f blue:0.70f alpha:1.0f];
         return [UIColor colorWithRed:0.91f green:0.88f blue:0.91f alpha:1.0f];
     } else {
-        if ([head isEqualToString:@"RUN"])     return [UIColor colorWithRed:0.72f green:0.44f blue:0.00f alpha:1.0f];
-        if ([head isEqualToString:@"KRW"])     return [UIColor colorWithRed:0.80f green:0.22f blue:0.46f alpha:1.0f];
-        if ([head isEqualToString:@"DONE"])    return [UIColor colorWithRed:0.05f green:0.50f blue:0.64f alpha:1.0f];
-        if ([head isEqualToString:@"CLEANUP"]) return [UIColor colorWithRed:0.40f green:0.36f blue:0.42f alpha:1.0f];
-        if ([head isEqualToString:@"OK"])      return [UIColor colorWithRed:0.07f green:0.54f blue:0.34f alpha:1.0f];
-        if ([head isEqualToString:@"WARN"])    return [UIColor colorWithRed:0.78f green:0.40f blue:0.00f alpha:1.0f];
-        if ([head isEqualToString:@"ERR"])     return [UIColor colorWithRed:0.82f green:0.16f blue:0.28f alpha:1.0f];
+        if ([head isEqualToString:MD_OBF_STR("RUN")])     return [UIColor colorWithRed:0.72f green:0.44f blue:0.00f alpha:1.0f];
+        if ([head isEqualToString:MD_OBF_STR("KRW")])     return [UIColor colorWithRed:0.80f green:0.22f blue:0.46f alpha:1.0f];
+        if ([head isEqualToString:MD_OBF_STR("DONE")])    return [UIColor colorWithRed:0.05f green:0.50f blue:0.64f alpha:1.0f];
+        if ([head isEqualToString:MD_OBF_STR("CLEANUP")]) return [UIColor colorWithRed:0.40f green:0.36f blue:0.42f alpha:1.0f];
+        if ([head isEqualToString:MD_OBF_STR("OK")])      return [UIColor colorWithRed:0.07f green:0.54f blue:0.34f alpha:1.0f];
+        if ([head isEqualToString:MD_OBF_STR("WARN")])    return [UIColor colorWithRed:0.78f green:0.40f blue:0.00f alpha:1.0f];
+        if ([head isEqualToString:MD_OBF_STR("ERR")])     return [UIColor colorWithRed:0.82f green:0.16f blue:0.28f alpha:1.0f];
         if ([line hasPrefix:@"["])             return [UIColor colorWithRed:0.46f green:0.41f blue:0.46f alpha:1.0f];
         return [UIColor colorWithRed:0.12f green:0.10f blue:0.14f alpha:1.0f];
     }

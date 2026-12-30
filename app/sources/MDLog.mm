@@ -1,4 +1,5 @@
 #import "MDLog.h"
+#import "MDShield.h"
 #import "../KernelBoot.h"
 
 NSString * const MDLogDidAppendNotification = @"MDLogDidAppendNotification";
@@ -19,10 +20,10 @@ static const NSUInteger kMDLogMaxChars = 8000;
 // This costs nothing to filter here and cannot be done downstream: the buffer
 // is the only thing the two log screens read.
 static BOOL MDLogIsFiltered(NSString *line) {
-    return [line hasPrefix:@"[verify]"] ||
-           [line hasPrefix:@"[diag]"] ||
-           [line hasPrefix:@"RC "] ||
-           [line hasPrefix:@"SB "];
+    return [line hasPrefix:MD_OBF_STR("[verify]")] ||
+           [line hasPrefix:MD_OBF_STR("[diag]")] ||
+           [line hasPrefix:MD_OBF_STR("RC ")] ||
+           [line hasPrefix:MD_OBF_STR("SB ")];
 }
 
 static NSMutableString *g_text = nil;

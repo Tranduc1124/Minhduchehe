@@ -1,5 +1,6 @@
 #import "MDTheme.h"
 #import "ESPPrefs.h"
+#import "MDShield.h"
 
 NSString * const MDThemeDidChangeNotification = @"MDThemeDidChangeNotification";
 
@@ -34,13 +35,13 @@ static UIColor *MDDynamic(uint32_t lightHex, CGFloat lightAlpha,
 
 void MDThemeLoadFromPrefs(void) {
     g_accentMode = 0;
-    NSInteger appRaw = (NSInteger)llroundf(ESPPrefsFloat(@"AppAppearanceMode", 0.0f));
+    NSInteger appRaw = (NSInteger)llroundf(ESPPrefsFloat(MD_OBF_STR("AppAppearanceMode"), 0.0f));
     if (appRaw < MDAppearanceModeSystem || appRaw > MDAppearanceModeDark) {
         appRaw = MDAppearanceModeSystem;
     }
     g_appearanceMode = (MDAppearanceMode)appRaw;
 
-    NSInteger langRaw = (NSInteger)llroundf(ESPPrefsFloat(@"AppLanguageMode", 0.0f));
+    NSInteger langRaw = (NSInteger)llroundf(ESPPrefsFloat(MD_OBF_STR("AppLanguageMode"), 0.0f));
     if (langRaw < MDLanguageModeEnglish || langRaw > MDLanguageModeVietnamese) {
         langRaw = MDLanguageModeEnglish;
     }
@@ -62,7 +63,7 @@ void MDThemeSetAppearanceMode(MDAppearanceMode mode) {
         mode = MDAppearanceModeSystem;
     }
     g_appearanceMode = mode;
-    ESPPrefsSetFloat(@"AppAppearanceMode", (float)mode);
+    ESPPrefsSetFloat(MD_OBF_STR("AppAppearanceMode"), (float)mode);
     ESPPrefsSync();
     MDThemeNotifyChanged();
 }
@@ -84,7 +85,7 @@ void MDThemeSetLanguageMode(MDLanguageMode mode) {
         mode = MDLanguageModeEnglish;
     }
     g_languageMode = mode;
-    ESPPrefsSetFloat(@"AppLanguageMode", (float)mode);
+    ESPPrefsSetFloat(MD_OBF_STR("AppLanguageMode"), (float)mode);
     ESPPrefsSync();
     MDThemeNotifyChanged();
 }

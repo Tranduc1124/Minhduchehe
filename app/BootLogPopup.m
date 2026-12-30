@@ -54,7 +54,7 @@
         [self addSubview:title];
 
         UILabel *sub = [[UILabel alloc] initWithFrame:CGRectMake(14, 30, 270, 14)];
-        sub.text = @"External for Free Fire";
+        sub.text = MDBrandBootSubtitle();
         sub.font = [UIFont monospacedSystemFontOfSize:9 weight:UIFontWeightRegular];
         sub.textColor = [UIColor colorWithWhite:0.6 alpha:1];
         [self addSubview:sub];

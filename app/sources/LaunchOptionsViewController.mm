@@ -15,13 +15,13 @@ static NSArray<NSArray *> *LORows(void) {
 
 - (instancetype)init {
     self = [super initWithStyle:UITableViewStyleInsetGrouped];
-    if (self) self.title = MDText(@"Launch Options", @"Tùy chọn khởi chạy");
+    if (self) self.title = MDText(MD_OBF_STR("Launch Options"), MD_OBF_STR("Tùy chọn khởi chạy"));
     return self;
 }
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = MDText(@"Launch Options", @"Tùy chọn khởi chạy");
+    self.title = MDText(MD_OBF_STR("Launch Options"), MD_OBF_STR("Tùy chọn khởi chạy"));
     self.view.backgroundColor = MDThemeBg();
     self.tableView.backgroundColor = MDThemeBg();
     self.tableView.separatorStyle = UITableViewCellSeparatorStyleSingleLine;
@@ -33,7 +33,7 @@ static NSArray<NSArray *> *LORows(void) {
 
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
-    self.title = MDText(@"Launch Options", @"Tùy chọn khởi chạy");
+    self.title = MDText(MD_OBF_STR("Launch Options"), MD_OBF_STR("Tùy chọn khởi chạy"));
     MDUIApplyNavigationBarStyle(self.navigationController.navigationBar);
     [self.tableView reloadData];
 }
@@ -45,7 +45,7 @@ static NSArray<NSArray *> *LORows(void) {
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
-    return MDText(@"STARTUP & BACKGROUND", @"KHỞI ĐỘNG & CHẠY NỀN");
+    return MDText(MD_OBF_STR("STARTUP & BACKGROUND"), MD_OBF_STR("KHỞI ĐỘNG & CHẠY NỀN"));
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
@@ -55,7 +55,7 @@ static NSArray<NSArray *> *LORows(void) {
 
 - (UITableViewCell *)tableView:(UITableView *)tableView
          cellForRowAtIndexPath:(NSIndexPath *)indexPath {
-    static NSString *ident = @"lo";
+    NSString *ident = MD_OBF_STR("lo");
     UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:ident];
     if (!cell) {
         cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleValue1

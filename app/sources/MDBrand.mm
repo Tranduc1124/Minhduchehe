@@ -41,7 +41,7 @@ NSString *MDBrandProfileSub(void) {
 #if MD_BRAND_VANHDZ
     return MD_OBF_STR("External");
 #else
-    return MD_OBF_STR("@Bolaminhduc");
+    return MD_OBF_STR("@MindzeCheat");
 #endif
 }
 
@@ -57,7 +57,7 @@ NSString *MDBrandFooterRight(void) {
 #if MD_BRAND_VANHDZ
     return MD_OBF_STR("MINDO X VanhDz");
 #else
-    return MD_OBF_STR("dev: @Bolaminhduc");
+    return MD_OBF_STR("dev: @MindzeCheat");
 #endif
 }
 
@@ -65,7 +65,7 @@ NSString *MDBrandAboutText(void) {
 #if MD_BRAND_VANHDZ
     return MD_OBF_STR("MINDO X VanhDz External");
 #else
-    return MD_OBF_STR("Mindze External\ndev: @Bolaminhduc");
+    return MD_OBF_STR("Mindze External\ndev: @MindzeCheat");
 #endif
 }
 
@@ -73,7 +73,7 @@ NSString *MDBrandContactTitle(void) {
 #if MD_BRAND_VANHDZ
     return @"";
 #else
-    return MD_OBF_STR("Liên hệ Admin / Mua Key (@BoLaMinhDuc)");
+    return MD_OBF_STR("Liên hệ Admin / Mua Key (@MindzeCheat)");
 #endif
 }
 
@@ -81,7 +81,31 @@ NSString *MDBrandContactHandle(void) {
 #if MD_BRAND_VANHDZ
     return @"";
 #else
-    return MD_OBF_STR("BoLaMinhDuc");
+    return MD_OBF_STR("MindzeCheat");
+#endif
+}
+
+NSString *MDBrandContactAppURL(void) {
+#if MD_BRAND_VANHDZ
+    return @"";
+#else
+    return MD_OBF_STR("tg://resolve?domain=MindzeCheat");
+#endif
+}
+
+NSString *MDBrandContactWebURL(void) {
+#if MD_BRAND_VANHDZ
+    return @"";
+#else
+    return MD_OBF_STR("https://t.me/MindzeCheat");
+#endif
+}
+
+NSString *MDBrandBootSubtitle(void) {
+#if MD_BRAND_VANHDZ
+    return MD_OBF_STR("External");
+#else
+    return MD_OBF_STR("External");
 #endif
 }
 

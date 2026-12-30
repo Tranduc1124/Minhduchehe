@@ -153,9 +153,9 @@ static void MDResetAccentPrefs(void) {
     if (_tabController) {
         NSArray<UIViewController *> *vcs = _tabController.viewControllers;
         if (vcs.count >= 3) {
-            vcs[0].tabBarItem.title = MDText(@"Home", @"Trang chủ");
-            vcs[1].tabBarItem.title = MDText(@"Log", @"Nhật ký");
-            vcs[2].tabBarItem.title = MDText(@"Settings", @"Cài đặt");
+            vcs[0].tabBarItem.title = MDText(MD_OBF_STR("Home"), MD_OBF_STR("Trang chủ"));
+            vcs[1].tabBarItem.title = MDText(MD_OBF_STR("Log"), MD_OBF_STR("Nhật ký"));
+            vcs[2].tabBarItem.title = MDText(MD_OBF_STR("Settings"), MD_OBF_STR("Cài đặt"));
         }
         MDThemeApplyToTabBar(_tabController.tabBar);
     }
@@ -180,19 +180,19 @@ static void MDResetAccentPrefs(void) {
     }
 
     if (@available(iOS 13.0, *)) {
-        gameNav.tabBarItem = [[UITabBarItem alloc] initWithTitle:MDText(@"Home", @"Trang chủ")
-                                                            image:MDUISymbol(@"sparkles", 21.0f, UIFontWeightMedium)
-                                                    selectedImage:MDUISymbol(@"sparkles", 21.0f, UIFontWeightBold)];
-        logNav.tabBarItem = [[UITabBarItem alloc] initWithTitle:MDText(@"Log", @"Nhật ký")
-                                                           image:MDUISymbol(@"terminal", 20.0f, UIFontWeightMedium)
-                                                   selectedImage:MDUISymbol(@"terminal.fill", 20.0f, UIFontWeightSemibold)];
-        settingsNav.tabBarItem = [[UITabBarItem alloc] initWithTitle:MDText(@"Settings", @"Cài đặt")
-                                                                image:MDUISymbol(@"gearshape", 21.0f, UIFontWeightMedium)
-                                                        selectedImage:MDUISymbol(@"gearshape.fill", 21.0f, UIFontWeightSemibold)];
+        gameNav.tabBarItem = [[UITabBarItem alloc] initWithTitle:MDText(MD_OBF_STR("Home"), MD_OBF_STR("Trang chủ"))
+                                                            image:MDUISymbol(MD_OBF_STR("sparkles"), 21.0f, UIFontWeightMedium)
+                                                    selectedImage:MDUISymbol(MD_OBF_STR("sparkles"), 21.0f, UIFontWeightBold)];
+        logNav.tabBarItem = [[UITabBarItem alloc] initWithTitle:MDText(MD_OBF_STR("Log"), MD_OBF_STR("Nhật ký"))
+                                                           image:MDUISymbol(MD_OBF_STR("terminal"), 20.0f, UIFontWeightMedium)
+                                                   selectedImage:MDUISymbol(MD_OBF_STR("terminal.fill"), 20.0f, UIFontWeightSemibold)];
+        settingsNav.tabBarItem = [[UITabBarItem alloc] initWithTitle:MDText(MD_OBF_STR("Settings"), MD_OBF_STR("Cài đặt"))
+                                                                image:MDUISymbol(MD_OBF_STR("gearshape"), 21.0f, UIFontWeightMedium)
+                                                        selectedImage:MDUISymbol(MD_OBF_STR("gearshape.fill"), 21.0f, UIFontWeightSemibold)];
     } else {
-        gameNav.tabBarItem = [[UITabBarItem alloc] initWithTitle:MDText(@"Home", @"Trang chủ") image:nil tag:0];
-        logNav.tabBarItem = [[UITabBarItem alloc] initWithTitle:MDText(@"Log", @"Nhật ký") image:nil tag:1];
-        settingsNav.tabBarItem = [[UITabBarItem alloc] initWithTitle:MDText(@"Settings", @"Cài đặt") image:nil tag:2];
+        gameNav.tabBarItem = [[UITabBarItem alloc] initWithTitle:MDText(MD_OBF_STR("Home"), MD_OBF_STR("Trang chủ")) image:nil tag:0];
+        logNav.tabBarItem = [[UITabBarItem alloc] initWithTitle:MDText(MD_OBF_STR("Log"), MD_OBF_STR("Nhật ký")) image:nil tag:1];
+        settingsNav.tabBarItem = [[UITabBarItem alloc] initWithTitle:MDText(MD_OBF_STR("Settings"), MD_OBF_STR("Cài đặt")) image:nil tag:2];
     }
 
     UITabBarController *tab = [[UITabBarController alloc] init];
@@ -248,7 +248,7 @@ static void MDResetAccentPrefs(void) {
         StopESPSession();
         ESPPrefsSetBool(MD_OBF_STR("App_LocalHUDState"), NO);
         ESPPrefsSync();
-        [MDLog appendLine:[NSString stringWithFormat:@"ERR License revoked: %@", reason]];
+        [MDLog appendLine:[NSString stringWithFormat:MD_OBF_STR("ERR License revoked: %@"), reason]];
         [self showGateBackdrop];
     }];
 
@@ -288,7 +288,7 @@ static void MDResetAccentPrefs(void) {
 
     if (!_didRunAutoBoot && ESPPrefsBool(MD_OBF_STR("AutoBootOnLaunch"), NO)) {
         _didRunAutoBoot = YES;
-        [MDLog appendLine:@"RUN Preparing the exploit at launch."];
+        [MDLog appendLine:MD_OBF_STR("RUN Preparing the exploit at launch.")];
         kernelBootStartKernelOnly();
     }
 }

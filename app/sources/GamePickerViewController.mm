@@ -18,11 +18,11 @@
 - (instancetype)init {
     self = [super initWithStyle:UITableViewStyleInsetGrouped];
     if (self) {
-        self.title = MDText(@"Target Game", @"Trò chơi mục tiêu");
-        _ids = @[ @"ff" ];
-        _titles = @[ @"Free Fire Vn" ];
-        _subtitles = @[ @"vn.vng.freefireth" ];
-        _icons = @[ @"flame.fill" ];
+        self.title = MDText(MD_OBF_STR("Target Game"), MD_OBF_STR("Trò chơi mục tiêu"));
+        _ids = @[ MD_OBF_STR("ff") ];
+        _titles = @[ MD_OBF_STR("Free Fire Vn") ];
+        _subtitles = @[ MD_OBF_STR("vn.vng.freefireth") ];
+        _icons = @[ MD_OBF_STR("flame.fill") ];
     }
     return self;
 }
@@ -36,13 +36,13 @@
     self.tableView.separatorInset = UIEdgeInsetsMake(0.0f, 60.0f, 0.0f, 16.0f);
     self.tableView.rowHeight = UITableViewAutomaticDimension;
     self.tableView.estimatedRowHeight = 64.0f;
-    [self.tableView registerClass:[MDIconRowCell class] forCellReuseIdentifier:@"game"];
+    [self.tableView registerClass:[MDIconRowCell class] forCellReuseIdentifier:MD_OBF_STR("game")];
     MDUIApplyNavigationBarStyle(self.navigationController.navigationBar);
 }
 
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
-    self.title = MDText(@"Target Game", @"Trò chơi mục tiêu");
+    self.title = MDText(MD_OBF_STR("Target Game"), MD_OBF_STR("Trò chơi mục tiêu"));
     MDUIApplyNavigationBarStyle(self.navigationController.navigationBar);
     [self.tableView reloadData];
 }
@@ -54,20 +54,20 @@
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
-    return MDText(@"SELECT TARGET", @"CHỌN MỤC TIÊU");
+    return MDText(MD_OBF_STR("SELECT TARGET"), MD_OBF_STR("CHỌN MỤC TIÊU"));
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
-    return MDText(@"Switching targets requires starting a new session.",
-                  @"Đổi trò chơi cần khởi động lại phiên.");
+    return MDText(MD_OBF_STR("Switching targets requires starting a new session."),
+                  MD_OBF_STR("Đổi trò chơi cần khởi động lại phiên."));
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tableView
          cellForRowAtIndexPath:(NSIndexPath *)indexPath {
-    MDIconRowCell *cell = [tableView dequeueReusableCellWithIdentifier:@"game"
+    MDIconRowCell *cell = [tableView dequeueReusableCellWithIdentifier:MD_OBF_STR("game")
                                                         forIndexPath:indexPath];
     NSInteger i = indexPath.row;
-    BOOL selected = GameTargetIsMax() == ([_ids[i] isEqualToString:@"ffmax"]);
+    BOOL selected = GameTargetIsMax() == ([_ids[i] isEqualToString:MD_OBF_STR("ffmax")]);
 
     [cell applyIconNamed:_icons[i] color:(selected ? MDThemeAccent() : MDThemeMuted())];
     [cell applyTitle:_titles[i] subtitle:_subtitles[i] value:nil showsChevron:NO tappable:YES];
@@ -81,7 +81,7 @@
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
     NSString *gameId = _ids[indexPath.row];
     BOOL wasMax = GameTargetIsMax();
-    if (wasMax == [gameId isEqualToString:@"ffmax"]) return;
+    if (wasMax == [gameId isEqualToString:MD_OBF_STR("ffmax")]) return;
 
     GameTargetSetSelectedId(gameId);
     [tableView reloadData];
@@ -92,7 +92,7 @@
                                                 message:MDText(MD_OBF_STR("ESP is active on the previous target. Stop it now to switch?"),
                                                                MD_OBF_STR("ESP đang chạy trên mục tiêu trước. Dừng ngay để chuyển?"))
                                          preferredStyle:UIAlertControllerStyleAlert];
-        [alert addAction:[UIAlertAction actionWithTitle:MDText(@"Cancel", @"Hủy")
+        [alert addAction:[UIAlertAction actionWithTitle:MDText(MD_OBF_STR("Cancel"), MD_OBF_STR("Hủy"))
                                                   style:UIAlertActionStyleCancel
                                                 handler:nil]];
         [alert addAction:[UIAlertAction actionWithTitle:MDText(MD_OBF_STR("Stop Session"), MD_OBF_STR("Dừng phiên"))

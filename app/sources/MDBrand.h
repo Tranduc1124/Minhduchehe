@@ -26,6 +26,9 @@ MD_BRAND_HIDDEN NSString * _Nonnull MDBrandFooterRight(void);
 MD_BRAND_HIDDEN NSString * _Nonnull MDBrandAboutText(void);
 MD_BRAND_HIDDEN NSString * _Nonnull MDBrandContactTitle(void);
 MD_BRAND_HIDDEN NSString * _Nonnull MDBrandContactHandle(void);
+MD_BRAND_HIDDEN NSString * _Nonnull MDBrandContactAppURL(void);
+MD_BRAND_HIDDEN NSString * _Nonnull MDBrandContactWebURL(void);
+MD_BRAND_HIDDEN NSString * _Nonnull MDBrandBootSubtitle(void);
 
 /// Verifies that Info.plist CFBundleDisplayName & CFBundleName were not
 /// edited externally to rebrand the application.

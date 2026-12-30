@@ -4,15 +4,11 @@
 #import "ESPPrefs.h"
 #import "offsetmax.h"
 #import "pid.h"
+#import "MDShield.h"
 
 #include <string.h>
 
-static NSString *const kSelectedGameIdKey = @"SelectedGameId";
-static NSString *const kGameIdFF = @"ff";
-static NSString *const kGameIdFFMax = @"ffmax";
-
-// Free Fire VN v1.135.1 — from Free_Fire_VN_v1.135.1_Decrypted_Dump
-// TypeInfo (script.json, 1.135.1): GameFacade 0xB9FB3C0, OJEPLDGCFEF(AimAssist) 0xBA010D8, GameVarDef 0xB9FB470
+// Obfuscated target identifiers (zero plaintext __cstring)
 static const GameOffsets kOffsetsFF = {
     .GameFacadeTypeInfo = 0xB9FB3C0, // 1.135.1: COW.GameFacade_TypeInfo (script.json)
     .TypeInfoStatics = 0xB8,
@@ -407,16 +403,16 @@ static bool GameIdIsMax(NSString *gameId) {
 }
 
 NSString *GameTargetSelectedId(void) {
-    id raw = AppSettingsObjectForKey(kSelectedGameIdKey);
+    id raw = AppSettingsObjectForKey(MD_OBF_STR("SelectedGameId"));
     if ([raw isKindOfClass:[NSString class]] && [(NSString *)raw length] > 0) {
-        return GameIdIsMax((NSString *)raw) ? kGameIdFFMax : kGameIdFF;
+        return GameIdIsMax((NSString *)raw) ? MD_OBF_STR("ffmax") : MD_OBF_STR("ff");
     }
-    return kGameIdFF;
+    return MD_OBF_STR("ff");
 }
 
 void GameTargetSetSelectedId(NSString *gameId) {
-    NSString *resolved = GameIdIsMax(gameId) ? kGameIdFFMax : kGameIdFF;
-    AppSettingsSetObject(kSelectedGameIdKey, resolved);
+    NSString *resolved = GameIdIsMax(gameId) ? MD_OBF_STR("ffmax") : MD_OBF_STR("ff");
+    AppSettingsSetObject(MD_OBF_STR("SelectedGameId"), resolved);
     GameOffsetsReload();
 }
 
@@ -442,7 +438,14 @@ bool GameTargetIsMax(void) {
 }
 
 const char *GameTargetProcessName(void) {
-    return GameTargetIsMax() ? "FreeFireMAX" : "FreeFire";
+    static char s_ff[16];
+    static char s_ffMax[16];
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        MD_OBF_CSTR("FreeFire", s_ff);
+        MD_OBF_CSTR("FreeFireMAX", s_ffMax);
+    });
+    return GameTargetIsMax() ? s_ffMax : s_ff;
 }
 
 // Jailed IPA path: kernel-rw provider instead of task_for_pid.

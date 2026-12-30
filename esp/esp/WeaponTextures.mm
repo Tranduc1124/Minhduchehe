@@ -3,6 +3,7 @@
 
 #import "WeaponTextures.h"
 #import "Font/IMAGE.h"
+#include "oxorany_include.h"
 
 #include <cstring>
 
@@ -159,7 +160,7 @@ static void WeaponCanonicalFromTxtItem(const char *txtUpper, char *out, size_t c
     if (!txtUpper) return;
 
     const char *src = txtUpper;
-    if (strncmp(txtUpper, "TXT_ITEM_", 9) == 0)
+    if (strncmp(txtUpper, oxorany("TXT_ITEM_"), 9) == 0)
         src = txtUpper + 9;
 
     char temp[96] = {};
@@ -167,25 +168,25 @@ static void WeaponCanonicalFromTxtItem(const char *txtUpper, char *out, size_t c
 
     char suffix[16] = {};
     struct { const char *from; const char *to; } sufmap[] = {
-        {"_III", "-III"}, {"_II", "-II"}, {"_I", "-I"},
-        {"_3", "-III"}, {"_2", "-II"}, {"_1", "-I"},
-        {"_Y", "-Y"}, {"_X", "-X"},
+        {oxorany("_III"), oxorany("-III")}, {oxorany("_II"), oxorany("-II")}, {oxorany("_I"), oxorany("-I")},
+        {oxorany("_3"), oxorany("-III")}, {oxorany("_2"), oxorany("-II")}, {oxorany("_1"), oxorany("-I")},
+        {oxorany("_Y"), oxorany("-Y")}, {oxorany("_X"), oxorany("-X")},
     };
     for (const auto &s : sufmap) {
         const size_t bl = strlen(temp);
         const size_t sl = strlen(s.from);
         if (bl > sl && strcmp(temp + bl - sl, s.from) == 0) {
             temp[bl - sl] = '\0';
-            if (strcmp(temp, "USP") == 0 && strcmp(s.from, "_2") == 0)
-                strncpy(suffix, "-2", sizeof(suffix) - 1);
+            if (strcmp(temp, oxorany("USP")) == 0 && strcmp(s.from, oxorany("_2")) == 0)
+                strncpy(suffix, oxorany("-2"), sizeof(suffix) - 1);
             else
                 strncpy(suffix, s.to, sizeof(suffix) - 1);
             break;
         }
     }
 
-    if (!suffix[0] && strncmp(temp, "USP", 3) == 0 && temp[3] >= '0' && temp[3] <= '9') {
-        snprintf(out, cap, "USP-%s", temp + 3);
+    if (!suffix[0] && strncmp(temp, oxorany("USP"), 3) == 0 && temp[3] >= '0' && temp[3] <= '9') {
+        snprintf(out, cap, oxorany("USP-%s"), temp + 3);
         return;
     }
 
@@ -211,25 +212,25 @@ static void WeaponCanonicalFromGameKey(const char *keyUpper, char *out, size_t c
     out[0] = '\0';
     if (!keyUpper || !keyUpper[0]) return;
 
-    if (strncmp(keyUpper, "TXT_ITEM_", 9) == 0) {
+    if (strncmp(keyUpper, oxorany("TXT_ITEM_"), 9) == 0) {
         WeaponCanonicalFromTxtItem(keyUpper, out, cap);
         return;
     }
 
-    const char *itemTag = strstr(keyUpper, "_ITEM_");
+    const char *itemTag = strstr(keyUpper, oxorany("_ITEM_"));
     if (itemTag) {
         char tmp[128] = {};
-        snprintf(tmp, sizeof(tmp), "TXT_ITEM_%s", itemTag + 6);
+        snprintf(tmp, sizeof(tmp), oxorany("TXT_ITEM_%s"), itemTag + 6);
         WeaponCanonicalFromTxtItem(tmp, out, cap);
         if (out[0]) return;
     }
 
-    const char *wpnTag = strstr(keyUpper, "_WEAPON_");
+    const char *wpnTag = strstr(keyUpper, oxorany("_WEAPON_"));
     if (wpnTag) {
         wpnTag += 8;
         size_t j = 0;
         for (size_t i = 0; wpnTag[i] && j + 1 < cap; i++) {
-            if (strncmp(wpnTag + i, "_NAME", 5) == 0) break;
+            if (strncmp(wpnTag + i, oxorany("_NAME"), 5) == 0) break;
             char c = wpnTag[i];
             if (c == '_') c = ' ';
             out[j++] = c;
@@ -245,87 +246,87 @@ static int LookupWeaponIconType(const char *upperKey) {
     if (!upperKey || !upperKey[0]) return 1;
 
     struct { const char *key; int type; } map[] = {
-        {"TXT_ITEM_M4A1", 2}, {"TXT_ITEM_AK", 6}, {"TXT_ITEM_SCAR", 12},
-        {"TXT_ITEM_GROZA", 14}, {"T_32_YF_GOLD_GROZA_N", 70},
-        {"TXT_ITEM_FAMAS", 24}, {"TXT_ITEM_XM8", 28},
-        {"T_12_Q_ITEM_AN94", 33}, {"T_17_Q_SUPERHEAT", 39},
-        {"T_23_U_AUG", 46}, {"T_24_U_PARAFAL", 47},
-        {"T_28_YF_AR15", 2}, {"T_33_YF_G36_N", 73},
-        {"T_20_U_SHIELD_GUN_NAME", 99},
-        {"TXT_ITEM_SKS", 18}, {"TXT_ITEM_SVD", 26},
-        {"T_32_YF_GOLD_SVD_N", 72}, {"T_24_U_M21A5", 48},
-        {"T_29_HI_MINI14", 57}, {"TXT_ITEM_M14", 11},
-        {"T_51_CJ_W_WINCHESTER", 45},
-        {"TXT_ITEM_M249", 19}, {"T_32_YF_GOLD_M249_N", 71},
-        {"TXT_OB10_HQW_ITEM_M60", 30}, {"T_27_U_KORD", 54},
-        {"T_32_U_GOLD_M60_I", 61}, {"T_32_U_GOLD_M60_II", 122},
-        {"T_32_U_GOLD_M60_III", 123},
-        {"TXT_ITEM_UMP", 7}, {"TXT_ITEM_MP5", 8}, {"TXT_ITEM_VSS", 13},
-        {"TXT_ITEM_MP40", 15}, {"TXT_OB11_HQW_ITEM_P90", 32},
-        {"T_15_Q_ITEM_CG15", 35}, {"T_25_U_VECTOR", 49},
-        {"T_31_YF_MAC10_N", 88}, {"T_35_YF_PP19_N", 150},
-        {"T_21_U_WEAPON_THOMPSON_NAME", 43}, {"T_51_CJ_W_THOMPSON_X", 43},
-        {"TXT_ITEM_M1014", 5}, {"TXT_ITEM_SPAS12", 29},
-        {"T_18_U_WEAPON_M1887_NAME", 41}, {"T_32_RW_WEAPON_M1887TD_NAME", 119},
-        {"T_25_U_MAG7", 50}, {"T_32_YF_CHARGESHOT_N", 86},
-        {"T_37_JL_M1216_N", 5}, {"T_44_CJ_W_AIRBURST", 21002},
-        {"TXT_ITEM_AWM", 4}, {"T_22_U_GOLD_AWM_N", 65},
-        {"TXT_ITEM_KAR98K", 21}, {"T_22_C_BLT_NAME", 21},
-        {"T_34_YF_M24_N", 75}, {"T_43_WT_W_VSK94", 197},
-        {"T_30_YF_HEALINGGUN_SNIPER_N", 78},
-        {"TXT_ITEM_USP", 3}, {"TXT_ITEM_EAGLE", 9},
-        {"TXT_ITEM_G18", 10}, {"TXT_ITEM_M1873", 20},
-        {"TXT_ITEM_M500", 25}, {"T_27_U_M1917", 55},
-        {"T_27_U_WSP", 56}, {"T_28_HI_UZI", 58},
-        {"T_12_Q_ITEM_TREATMENTGUN", 93},
-        {"T_45_CJ_TREATMENTGUN_Y_N", 21001},
-        {"T_24_C_FLAMETHROWER_NAME", 100},
-        {"TXT_ITEM_CHANGUO", 16}, {"TXT_ITEM_MACHETE", 17},
-        {"TXT_ITEM_BASEBALLPOLE", 27}, {"T_14_G_ITEM_KATANA", 34},
-        {"T_25_U_SICKLE", 51},
-        {"TXT_ITEM_FIST", 1},
-        {"M4A1-III", 82}, {"M4A1-II", 81}, {"M4A1-I", 80},
-        {"SCAR-III", 180}, {"SCAR-II", 179}, {"SCAR-I", 178},
-        {"MP5-III", 121}, {"MP5-II", 120}, {"MP5-I", 60},
-        {"M60-III", 123}, {"M60-II", 122}, {"M60-I", 61},
-        {"VSS-III", 125}, {"VSS-II", 124}, {"VSS-I", 62},
-        {"M14-III", 127}, {"M14-II", 126}, {"M14-I", 63},
-        {"KAR98K-III", 129}, {"KAR98K-II", 128}, {"KAR98K-I", 64},
-        {"FAMAS-III", 131}, {"FAMAS-II", 130}, {"FAMAS-I", 67},
-        {"AUG-III", 195}, {"AUG-II", 194}, {"AUG-I", 193},
-        {"M1014-III", 186}, {"M1014-II", 185}, {"M1014-I", 184},
-        {"MAC10-III", 230}, {"MAC10-II", 229}, {"MAC10-I", 228},
-        {"HEAL PISTOL-Y", 21001}, {"TREATMENT PISTOL-Y", 21001},
-        {"DESERT EAGLE", 9}, {"MINI UZI", 58},
-        {"CHARGE BUSTER", 86}, {"FLAMETHROWER", 100}, {"SHIELD GUN", 99},
-        {"TREATMENT SNIPER", 78}, {"HEAL SNIPER", 78},
-        {"TREATMENT PISTOL", 93}, {"HEAL PISTOL", 93},
-        {"G36 ASSAULT", 73}, {"G36 RANGE", 74},
-        {"WOODPECKER", 48}, {"KINGFISHER", 57}, {"KORD", 54},
-        {"THOMPSON", 43}, {"THOMSON", 43},
-        {"PARAFAL", 47}, {"VECTOR", 49},
-        {"KAR98K", 21}, {"M1014", 5}, {"SPAS-12", 29}, {"SPAS12", 29}, {"SPAS 12", 29},
-        {"M1887", 41}, {"MAG-7", 50}, {"MAG7", 50}, {"MAG 7", 50}, {"M590", 21002},
-        {"TROGON", 181}, {"GROZA-X", 70}, {"GROZA", 14},
-        {"FAMAS", 24}, {"M249-X", 71}, {"M249X", 71}, {"M249", 19},
-        {"M1887-X", 119}, {"AWM-Y", 65}, {"SVD-Y", 72},
-        {"M82B", 45}, {"M24", 75}, {"VSK94", 197},
-        {"AC80", 89}, {"AN94", 33}, {"PLASMA", 39},
-        {"CG15", 35}, {"MAC10", 88}, {"PP-19", 150}, {"PP19", 150}, {"PP 19", 150},
-        {"BIZON", 150}, {"SCAR", 12}, {"AUG", 46}, {"AK47", 6},
-        {"M4A1", 2}, {"XM8", 28}, {"UMP", 7}, {"MP5", 8},
-        {"VSS", 13}, {"MP40", 15}, {"P90", 32}, {"M14", 11},
-        {"M60", 30}, {"SVD", 26}, {"AWM", 4}, {"USP-2", 56}, {"USP", 3},
-        {"G18", 10}, {"M1873", 20}, {"M500", 25}, {"M1917", 55},
-        {"SKS", 18}, {"G36", 73},
-        {"AR15", 2}, {"CHANGUO", 16}, {"BASEBALLPOLE", 27},
-        {"MINI14", 57}, {"M1216", 5}, {"SUPERHEAT", 39},
-        {"WINCHESTER", 45}, {"HEALINGGUN", 78}, {"SICKLE", 51},
-        {"AIRBURST", 21002}, {"CHARGESHOT", 86}, {"THOMPSON-X", 43},
-        {"GOLD GROZA", 70}, {"GOLD SVD", 72}, {"GOLD M249", 71}, {"GOLD AWM", 65},
-        {"BASEBALL BAT", 27}, {"BAT", 27}, {"KATANA", 34},
-        {"SCYTHE", 51}, {"PAN", 16}, {"PARANG", 17}, {"MACHETE", 17},
-        {"FIST", 1},
+        {oxorany("TXT_ITEM_M4A1"), 2}, {oxorany("TXT_ITEM_AK"), 6}, {oxorany("TXT_ITEM_SCAR"), 12},
+        {oxorany("TXT_ITEM_GROZA"), 14}, {oxorany("T_32_YF_GOLD_GROZA_N"), 70},
+        {oxorany("TXT_ITEM_FAMAS"), 24}, {oxorany("TXT_ITEM_XM8"), 28},
+        {oxorany("T_12_Q_ITEM_AN94"), 33}, {oxorany("T_17_Q_SUPERHEAT"), 39},
+        {oxorany("T_23_U_AUG"), 46}, {oxorany("T_24_U_PARAFAL"), 47},
+        {oxorany("T_28_YF_AR15"), 2}, {oxorany("T_33_YF_G36_N"), 73},
+        {oxorany("T_20_U_SHIELD_GUN_NAME"), 99},
+        {oxorany("TXT_ITEM_SKS"), 18}, {oxorany("TXT_ITEM_SVD"), 26},
+        {oxorany("T_32_YF_GOLD_SVD_N"), 72}, {oxorany("T_24_U_M21A5"), 48},
+        {oxorany("T_29_HI_MINI14"), 57}, {oxorany("TXT_ITEM_M14"), 11},
+        {oxorany("T_51_CJ_W_WINCHESTER"), 45},
+        {oxorany("TXT_ITEM_M249"), 19}, {oxorany("T_32_YF_GOLD_M249_N"), 71},
+        {oxorany("TXT_OB10_HQW_ITEM_M60"), 30}, {oxorany("T_27_U_KORD"), 54},
+        {oxorany("T_32_U_GOLD_M60_I"), 61}, {oxorany("T_32_U_GOLD_M60_II"), 122},
+        {oxorany("T_32_U_GOLD_M60_III"), 123},
+        {oxorany("TXT_ITEM_UMP"), 7}, {oxorany("TXT_ITEM_MP5"), 8}, {oxorany("TXT_ITEM_VSS"), 13},
+        {oxorany("TXT_ITEM_MP40"), 15}, {oxorany("TXT_OB11_HQW_ITEM_P90"), 32},
+        {oxorany("T_15_Q_ITEM_CG15"), 35}, {oxorany("T_25_U_VECTOR"), 49},
+        {oxorany("T_31_YF_MAC10_N"), 88}, {oxorany("T_35_YF_PP19_N"), 150},
+        {oxorany("T_21_U_WEAPON_THOMPSON_NAME"), 43}, {oxorany("T_51_CJ_W_THOMPSON_X"), 43},
+        {oxorany("TXT_ITEM_M1014"), 5}, {oxorany("TXT_ITEM_SPAS12"), 29},
+        {oxorany("T_18_U_WEAPON_M1887_NAME"), 41}, {oxorany("T_32_RW_WEAPON_M1887TD_NAME"), 119},
+        {oxorany("T_25_U_MAG7"), 50}, {oxorany("T_32_YF_CHARGESHOT_N"), 86},
+        {oxorany("T_37_JL_M1216_N"), 5}, {oxorany("T_44_CJ_W_AIRBURST"), 21002},
+        {oxorany("TXT_ITEM_AWM"), 4}, {oxorany("T_22_U_GOLD_AWM_N"), 65},
+        {oxorany("TXT_ITEM_KAR98K"), 21}, {oxorany("T_22_C_BLT_NAME"), 21},
+        {oxorany("T_34_YF_M24_N"), 75}, {oxorany("T_43_WT_W_VSK94"), 197},
+        {oxorany("T_30_YF_HEALINGGUN_SNIPER_N"), 78},
+        {oxorany("TXT_ITEM_USP"), 3}, {oxorany("TXT_ITEM_EAGLE"), 9},
+        {oxorany("TXT_ITEM_G18"), 10}, {oxorany("TXT_ITEM_M1873"), 20},
+        {oxorany("TXT_ITEM_M500"), 25}, {oxorany("T_27_U_M1917"), 55},
+        {oxorany("T_27_U_WSP"), 56}, {oxorany("T_28_HI_UZI"), 58},
+        {oxorany("T_12_Q_ITEM_TREATMENTGUN"), 93},
+        {oxorany("T_45_CJ_TREATMENTGUN_Y_N"), 21001},
+        {oxorany("T_24_C_FLAMETHROWER_NAME"), 100},
+        {oxorany("TXT_ITEM_CHANGUO"), 16}, {oxorany("TXT_ITEM_MACHETE"), 17},
+        {oxorany("TXT_ITEM_BASEBALLPOLE"), 27}, {oxorany("T_14_G_ITEM_KATANA"), 34},
+        {oxorany("T_25_U_SICKLE"), 51},
+        {oxorany("TXT_ITEM_FIST"), 1},
+        {oxorany("M4A1-III"), 82}, {oxorany("M4A1-II"), 81}, {oxorany("M4A1-I"), 80},
+        {oxorany("SCAR-III"), 180}, {oxorany("SCAR-II"), 179}, {oxorany("SCAR-I"), 178},
+        {oxorany("MP5-III"), 121}, {oxorany("MP5-II"), 120}, {oxorany("MP5-I"), 60},
+        {oxorany("M60-III"), 123}, {oxorany("M60-II"), 122}, {oxorany("M60-I"), 61},
+        {oxorany("VSS-III"), 125}, {oxorany("VSS-II"), 124}, {oxorany("VSS-I"), 62},
+        {oxorany("M14-III"), 127}, {oxorany("M14-II"), 126}, {oxorany("M14-I"), 63},
+        {oxorany("KAR98K-III"), 129}, {oxorany("KAR98K-II"), 128}, {oxorany("KAR98K-I"), 64},
+        {oxorany("FAMAS-III"), 131}, {oxorany("FAMAS-II"), 130}, {oxorany("FAMAS-I"), 67},
+        {oxorany("AUG-III"), 195}, {oxorany("AUG-II"), 194}, {oxorany("AUG-I"), 193},
+        {oxorany("M1014-III"), 186}, {oxorany("M1014-II"), 185}, {oxorany("M1014-I"), 184},
+        {oxorany("MAC10-III"), 230}, {oxorany("MAC10-II"), 229}, {oxorany("MAC10-I"), 228},
+        {oxorany("HEAL PISTOL-Y"), 21001}, {oxorany("TREATMENT PISTOL-Y"), 21001},
+        {oxorany("DESERT EAGLE"), 9}, {oxorany("MINI UZI"), 58},
+        {oxorany("CHARGE BUSTER"), 86}, {oxorany("FLAMETHROWER"), 100}, {oxorany("SHIELD GUN"), 99},
+        {oxorany("TREATMENT SNIPER"), 78}, {oxorany("HEAL SNIPER"), 78},
+        {oxorany("TREATMENT PISTOL"), 93}, {oxorany("HEAL PISTOL"), 93},
+        {oxorany("G36 ASSAULT"), 73}, {oxorany("G36 RANGE"), 74},
+        {oxorany("WOODPECKER"), 48}, {oxorany("KINGFISHER"), 57}, {oxorany("KORD"), 54},
+        {oxorany("THOMPSON"), 43}, {oxorany("THOMSON"), 43},
+        {oxorany("PARAFAL"), 47}, {oxorany("VECTOR"), 49},
+        {oxorany("KAR98K"), 21}, {oxorany("M1014"), 5}, {oxorany("SPAS-12"), 29}, {oxorany("SPAS12"), 29}, {oxorany("SPAS 12"), 29},
+        {oxorany("M1887"), 41}, {oxorany("MAG-7"), 50}, {oxorany("MAG7"), 50}, {oxorany("MAG 7"), 50}, {oxorany("M590"), 21002},
+        {oxorany("TROGON"), 181}, {oxorany("GROZA-X"), 70}, {oxorany("GROZA"), 14},
+        {oxorany("FAMAS"), 24}, {oxorany("M249-X"), 71}, {oxorany("M249X"), 71}, {oxorany("M249"), 19},
+        {oxorany("M1887-X"), 119}, {oxorany("AWM-Y"), 65}, {oxorany("SVD-Y"), 72},
+        {oxorany("M82B"), 45}, {oxorany("M24"), 75}, {oxorany("VSK94"), 197},
+        {oxorany("AC80"), 89}, {oxorany("AN94"), 33}, {oxorany("PLASMA"), 39},
+        {oxorany("CG15"), 35}, {oxorany("MAC10"), 88}, {oxorany("PP-19"), 150}, {oxorany("PP19"), 150}, {oxorany("PP 19"), 150},
+        {oxorany("BIZON"), 150}, {oxorany("SCAR"), 12}, {oxorany("AUG"), 46}, {oxorany("AK47"), 6},
+        {oxorany("M4A1"), 2}, {oxorany("XM8"), 28}, {oxorany("UMP"), 7}, {oxorany("MP5"), 8},
+        {oxorany("VSS"), 13}, {oxorany("MP40"), 15}, {oxorany("P90"), 32}, {oxorany("M14"), 11},
+        {oxorany("M60"), 30}, {oxorany("SVD"), 26}, {oxorany("AWM"), 4}, {oxorany("USP-2"), 56}, {oxorany("USP"), 3},
+        {oxorany("G18"), 10}, {oxorany("M1873"), 20}, {oxorany("M500"), 25}, {oxorany("M1917"), 55},
+        {oxorany("SKS"), 18}, {oxorany("G36"), 73},
+        {oxorany("AR15"), 2}, {oxorany("CHANGUO"), 16}, {oxorany("BASEBALLPOLE"), 27},
+        {oxorany("MINI14"), 57}, {oxorany("M1216"), 5}, {oxorany("SUPERHEAT"), 39},
+        {oxorany("WINCHESTER"), 45}, {oxorany("HEALINGGUN"), 78}, {oxorany("SICKLE"), 51},
+        {oxorany("AIRBURST"), 21002}, {oxorany("CHARGESHOT"), 86}, {oxorany("THOMPSON-X"), 43},
+        {oxorany("GOLD GROZA"), 70}, {oxorany("GOLD SVD"), 72}, {oxorany("GOLD M249"), 71}, {oxorany("GOLD AWM"), 65},
+        {oxorany("BASEBALL BAT"), 27}, {oxorany("BAT"), 27}, {oxorany("KATANA"), 34},
+        {oxorany("SCYTHE"), 51}, {oxorany("PAN"), 16}, {oxorany("PARANG"), 17}, {oxorany("MACHETE"), 17},
+        {oxorany("FIST"), 1},
     };
 
     for (const auto &e : map) {
@@ -361,7 +362,7 @@ static int IconTypeForWeaponName(const char *name) {
 UIImage *WeaponIconForName(const char *name) {
     InitWeaponTextures();
 
-    if (!name || !name[0]) name = "TXT_ITEM_FIST";
+    if (!name || !name[0]) name = oxorany("TXT_ITEM_FIST");
 
     const int type = IconTypeForWeaponName(name);
     UIImage *img = gWeaponTextures[@(type)];

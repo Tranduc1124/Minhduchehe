@@ -47,11 +47,11 @@ $(APPLICATION_NAME)_FILES += app/KeepAlive.m
 # --- ESP stack (vẽ overlay + menu in-app) ---
 $(APPLICATION_NAME)_FILES += $(wildcard esp/esp/*.mm esp/esp/*.cpp)
 $(APPLICATION_NAME)_FILES += $(wildcard esp/esp/espdraw/*)
-$(APPLICATION_NAME)_FILES += esp/DSMemory.m
+$(APPLICATION_NAME)_FILES += esp/DSMemory.mm
 
 # --- HUD overlay process (SpringBoard-hosted) ---
 $(APPLICATION_NAME)_FILES += $(wildcard esp/hud/*.mm esp/hud/*.m)
-$(APPLICATION_NAME)_FILES += app/KernelBoot.m app/BootLogPopup.m
+$(APPLICATION_NAME)_FILES += app/KernelBoot.mm app/BootLogPopup.m
 
 # --- kernel exploit ---
 $(APPLICATION_NAME)_FILES += kexploit/kexploit_opa334.m kexploit/terminus_bridge.m kexploit/krw.m kexploit/kutils.m kexploit/offsets.m kexploit/vnode.m
@@ -78,8 +78,8 @@ else
 # macOS: use real SDK headers if present; otherwise our minimal stubs
 $(APPLICATION_NAME)_CFLAGS += -I$(PWD)/utils/xpc -I$(PWD)/utils/fileport
 endif
-$(APPLICATION_NAME)_CFLAGS += -DNOTIFY_DESTROY_HUD="\"com.garena.ffvn.hud.destroy\""
-$(APPLICATION_NAME)_CFLAGS += -DPID_PATH="@\"/var/mobile/Library/Caches/com.garena.ffvn.pid\""
+$(APPLICATION_NAME)_CFLAGS += -DNOTIFY_DESTROY_HUD="\"com.mindze.sb.destroy\""
+$(APPLICATION_NAME)_CFLAGS += -DPID_PATH="@\"/var/mobile/Library/Caches/com.mindze.sb.pid\""
 $(APPLICATION_NAME)_CFLAGS += $(BRAND_DEFINE)
 $(APPLICATION_NAME)_CCFLAGS += -std=c++17 -fvisibility=hidden -fvisibility-inlines-hidden -g0
 $(APPLICATION_NAME)_OBJCFLAGS += -fobjc-arc -fvisibility=hidden -g0

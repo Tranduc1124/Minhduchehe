@@ -245,13 +245,13 @@ typedef NS_ENUM(NSInteger, ESPSection) {
 
 - (instancetype)init {
     self = [super initWithStyle:UITableViewStyleInsetGrouped];
-    if (self) self.title = MDText(@"ESP & Aim", @"ESP & Ngắm");
+    if (self) self.title = MDText(MD_OBF_STR("ESP & Aim"), MD_OBF_STR("ESP & Ngắm"));
     return self;
 }
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = MDText(@"ESP & Aim", @"ESP & Ngắm");
+    self.title = MDText(MD_OBF_STR("ESP & Aim"), MD_OBF_STR("ESP & Ngắm"));
     self.view.backgroundColor = MDThemeBg();
     self.tableView.backgroundColor = MDThemeBg();
     self.tableView.separatorStyle = UITableViewCellSeparatorStyleSingleLine;
@@ -259,15 +259,15 @@ typedef NS_ENUM(NSInteger, ESPSection) {
     self.tableView.separatorInset = UIEdgeInsetsMake(0.0f, 16.0f, 0.0f, 16.0f);
     self.tableView.rowHeight = UITableViewAutomaticDimension;
     self.tableView.estimatedRowHeight = 56.0f;
-    [self.tableView registerClass:[MDToggleCell class] forCellReuseIdentifier:@"toggle"];
-    [self.tableView registerClass:[MDSliderCell class] forCellReuseIdentifier:@"slider"];
-    [self.tableView registerClass:[MDSegmentCell class] forCellReuseIdentifier:@"segment"];
+    [self.tableView registerClass:[MDToggleCell class] forCellReuseIdentifier:MD_OBF_STR("toggle")];
+    [self.tableView registerClass:[MDSliderCell class] forCellReuseIdentifier:MD_OBF_STR("slider")];
+    [self.tableView registerClass:[MDSegmentCell class] forCellReuseIdentifier:MD_OBF_STR("segment")];
     MDUIApplyNavigationBarStyle(self.navigationController.navigationBar);
 }
 
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
-    self.title = MDText(@"ESP & Aim", @"ESP & Ngắm");
+    self.title = MDText(MD_OBF_STR("ESP & Aim"), MD_OBF_STR("ESP & Ngắm"));
     MDUIApplyNavigationBarStyle(self.navigationController.navigationBar);
     [self.tableView reloadData];
 }
@@ -300,11 +300,11 @@ typedef NS_ENUM(NSInteger, ESPSection) {
                 @[ @"s", MDText(MD_OBF_STR("Aim Behind Wall"),   MD_OBF_STR("Ngắm xuyên tường")),       MD_OBF_STR("AimBehindWall"), @NO ],
                 @[ @"s", MDText(MD_OBF_STR("Ignore Knocked"),    MD_OBF_STR("Bỏ qua đã gục")),          MD_OBF_STR("AimIgnoreKnock"), @NO ],
                 @[ @"s", MDText(MD_OBF_STR("Line to Target"),    MD_OBF_STR("Đường tới mục tiêu")),     MD_OBF_STR("AimTargetLine"), @YES ],
-                @[ @"g", MDText(MD_OBF_STR("Aim Position"),      MD_OBF_STR("Vị trí ngắm")),            MD_OBF_STR("AimPos"),        @(0.0f),
-                   @[ MDText(@"Head", @"Đầu"), MDText(@"Neck", @"Cổ"), MDText(@"Chest", @"Ngực") ] ],
-                @[ @"l", MDText(MD_OBF_STR("Headshot Rate"),     MD_OBF_STR("Tỉ lệ Headshot")),         MD_OBF_STR("HeadshotRate"),  @(0.0f),  @(100.0f), @(100.0f) ],
-                @[ @"g", MDText(MD_OBF_STR("Target"),            MD_OBF_STR("Ưu tiên mục tiêu")),       MD_OBF_STR("AimTargetMode"), @(0.0f),
-                   @[ MDText(@"Crosshair", @"Tâm"), MDText(@"Low HP", @"Máu thấp"), MDText(@"Closest", @"Gần nhất") ] ],
+                @[ MD_OBF_STR("g"), MDText(MD_OBF_STR("Aim Position"),      MD_OBF_STR("Vị trí ngắm")),            MD_OBF_STR("AimPos"),        @(0.0f),
+                   @[ MDText(MD_OBF_STR("Head"), MD_OBF_STR("Đầu")), MDText(MD_OBF_STR("Neck"), MD_OBF_STR("Cổ")), MDText(MD_OBF_STR("Chest"), MD_OBF_STR("Ngực")) ] ],
+                @[ MD_OBF_STR("l"), MDText(MD_OBF_STR("Headshot Rate"),     MD_OBF_STR("Tỉ lệ Headshot")),         MD_OBF_STR("HeadshotRate"),  @(0.0f),  @(100.0f), @(100.0f) ],
+                @[ MD_OBF_STR("g"), MDText(MD_OBF_STR("Target"),            MD_OBF_STR("Ưu tiên mục tiêu")),       MD_OBF_STR("AimTargetMode"), @(0.0f),
+                   @[ MDText(MD_OBF_STR("Crosshair"), MD_OBF_STR("Tâm")), MDText(MD_OBF_STR("Low HP"), MD_OBF_STR("Máu thấp")), MDText(MD_OBF_STR("Closest"), MD_OBF_STR("Gần nhất")) ] ],
                 @[ @"l", MDText(MD_OBF_STR("Aim Distance"),      MD_OBF_STR("Tầm xa ngắm")),            MD_OBF_STR("AimDistance"),   @(1.0f),  @(400.0f), @(200.0f) ],
             ];
     }
@@ -323,9 +323,9 @@ typedef NS_ENUM(NSInteger, ESPSection) {
 
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
     switch (section) {
-        case ESPSectionScreen: return MDText(@"PRIVACY", @"RIÊNG TƯ");
-        case ESPSectionDraw:   return MDText(@"OVERLAY", @"HIỂN THỊ");
-        case ESPSectionAim:    return MDText(@"AIM", @"NGẮM");
+        case ESPSectionScreen: return MDText(MD_OBF_STR("PRIVACY"), MD_OBF_STR("RIÊNG TƯ"));
+        case ESPSectionDraw:   return MDText(MD_OBF_STR("OVERLAY"), MD_OBF_STR("HIỂN THỊ"));
+        case ESPSectionAim:    return MDText(MD_OBF_STR("AIM"), MD_OBF_STR("NGẮM"));
     }
     return nil;
 }
@@ -333,8 +333,8 @@ typedef NS_ENUM(NSInteger, ESPSection) {
 - (UIView *)tableView:(UITableView *)tableView viewForFooterInSection:(NSInteger)section {
     NSString *text = nil;
     if (section == ESPSectionScreen) {
-        text = MDText(@"Hides overlay layers from screenshots and screen recordings.",
-                      @"Ẩn lớp phủ khỏi ảnh chụp và quay màn hình.");
+        text = MDText(MD_OBF_STR("Hides overlay layers from screenshots and screen recordings."),
+                      MD_OBF_STR("Ẩn lớp phủ khỏi ảnh chụp và quay màn hình."));
     }
     if (!text) return nil;
 
@@ -374,8 +374,8 @@ static float ESPRowClamp(float v, float lo, float hi) {
     NSString *key = row[2];
     __weak __typeof(self) weakSelf = self;
 
-    if ([kind isEqualToString:@"l"]) {
-        MDSliderCell *cell = [tableView dequeueReusableCellWithIdentifier:@"slider"
+    if ([kind isEqualToString:MD_OBF_STR("l")]) {
+        MDSliderCell *cell = [tableView dequeueReusableCellWithIdentifier:MD_OBF_STR("slider")
                                                             forIndexPath:indexPath];
         float min = [row[3] floatValue];
         float max = [row[4] floatValue];
@@ -384,7 +384,7 @@ static float ESPRowClamp(float v, float lo, float hi) {
         cell.slider.maximumValue = max;
         BOOL isPct = [key isEqualToString:MD_OBF_STR("HeadshotRate")];
         BOOL isMeters = [key isEqualToString:MD_OBF_STR("EspDistanceLimit")] || [key isEqualToString:MD_OBF_STR("AimDistance")];
-        NSString *fmt = isPct ? @"%.0f%%" : (isMeters ? @"%.0fm" : @"%.0f");
+        NSString *fmt = isPct ? MD_OBF_STR("%.0f%%") : (isMeters ? MD_OBF_STR("%.0fm") : MD_OBF_STR("%.0f"));
         cell.slider.value = ESPRowClamp(ESPPrefsFloat(key, [row[5] floatValue]), min, max);
         cell.valueLabel.text = [NSString stringWithFormat:fmt, cell.slider.value];
 
@@ -401,11 +401,11 @@ static float ESPRowClamp(float v, float lo, float hi) {
         return cell;
     }
 
-    if ([kind isEqualToString:@"g"]) {
+    if ([kind isEqualToString:MD_OBF_STR("g")]) {
         NSArray<NSString *> *items = row[4];
         int sel = (int)ESPPrefsFloat(key, [row[3] floatValue]);
         if (![items isKindOfClass:[NSArray class]] || items.count == 0) {
-            MDSegmentCell *cell = [tableView dequeueReusableCellWithIdentifier:@"segment"
+            MDSegmentCell *cell = [tableView dequeueReusableCellWithIdentifier:MD_OBF_STR("segment")
                                                                  forIndexPath:indexPath];
             [cell applyTitle:title items:@[ @"-" ] selected:0];
             cell.segment.enabled = NO;
@@ -415,7 +415,7 @@ static float ESPRowClamp(float v, float lo, float hi) {
         if (sel < 0) sel = 0;
         if (sel >= (int)items.count) sel = (int)items.count - 1;
 
-        MDSegmentCell *cell = [tableView dequeueReusableCellWithIdentifier:@"segment"
+        MDSegmentCell *cell = [tableView dequeueReusableCellWithIdentifier:MD_OBF_STR("segment")
                                                              forIndexPath:indexPath];
         cell.userInteractionEnabled = YES;
         cell.segment.enabled = YES;
@@ -428,7 +428,7 @@ static float ESPRowClamp(float v, float lo, float hi) {
         return cell;
     }
 
-    MDToggleCell *cell = [tableView dequeueReusableCellWithIdentifier:@"toggle"
+    MDToggleCell *cell = [tableView dequeueReusableCellWithIdentifier:MD_OBF_STR("toggle")
                                                         forIndexPath:indexPath];
     [cell applyTitle:title key:key on:ESPPrefsBool(key, [row[3] boolValue])];
     cell.onToggle = ^(BOOL isOn) {

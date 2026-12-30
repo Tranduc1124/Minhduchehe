@@ -60,12 +60,12 @@ extern "C" void ESPSyncFromPrefs(void); // Khai báo hàm đồng bộ từ pref
     static CustomToggleView *sharedBtn = nil;
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
-        CGFloat savedX = ESPPrefsFloat(@"CustomToggleBtnX", 0.0f);
-        CGFloat savedY = ESPPrefsFloat(@"CustomToggleBtnY", 0.0f);
+        CGFloat savedX = ESPPrefsFloat(MD_OBF_STR("CustomToggleBtnX"), 0.0f);
+        CGFloat savedY = ESPPrefsFloat(MD_OBF_STR("CustomToggleBtnY"), 0.0f);
         if (savedX <= 0) savedX = 100;
         if (savedY <= 0) savedY = 200;
         
-        sharedBtn = [[self alloc] initWithFrame:CGRectMake(savedX, savedY, 55, 55) title:@"Dù 3s" action:nil];
+        sharedBtn = [[self alloc] initWithFrame:CGRectMake(savedX, savedY, 55, 55) title:MD_OBF_STR("Dù 3s") action:nil];
     });
     return sharedBtn;
 }
@@ -144,7 +144,7 @@ extern "C" void ESPSyncFromPrefs(void); // Khai báo hàm đồng bộ từ pref
         
         self.toggleSwitch.userInteractionEnabled = NO;
         
-        BOOL isSpeedOn = ESPPrefsBool(@"CustomToggleBtnState", NO);
+        BOOL isSpeedOn = ESPPrefsBool(MD_OBF_STR("CustomToggleBtnState"), NO);
         self.toggleSwitch.on = isSpeedOn;
 
         if (isSpeedOn) {
@@ -181,13 +181,13 @@ extern "C" void ESPSyncFromPrefs(void); // Khai báo hàm đồng bộ từ pref
 }
 
 - (void)switchChanged:(UISwitch *)sender {
-    ESPPrefsSetBool(@"CustomToggleBtnState", sender.isOn);
+    ESPPrefsSetBool(MD_OBF_STR("CustomToggleBtnState"), sender.isOn);
 
     if (self.actionBlock) self.actionBlock(sender.isOn);
 
-    ESPPrefsSetBool(@"Norecoil", sender.isOn);
+    ESPPrefsSetBool(MD_OBF_STR("Norecoil"), sender.isOn);
     if (sender.isOn) {
-        ESPPrefsSetBool(@"Speed", NO);
+        ESPPrefsSetBool(MD_OBF_STR("Speed"), NO);
     }
     ESPSyncFromPrefs();
 }
@@ -262,8 +262,8 @@ extern "C" void ESPSyncFromPrefs(void); // Khai báo hàm đồng bộ từ pref
         case UITouchPhaseCancelled: {
             if (pointerId == _trackingPointerId) {
                 if (_isDragging) {
-                    ESPPrefsSetFloat(@"CustomToggleBtnX", self.frame.origin.x);
-                    ESPPrefsSetFloat(@"CustomToggleBtnY", self.frame.origin.y);
+                    ESPPrefsSetFloat(MD_OBF_STR("CustomToggleBtnX"), self.frame.origin.x);
+                    ESPPrefsSetFloat(MD_OBF_STR("CustomToggleBtnY"), self.frame.origin.y);
                 }
                 [self resetTouchTrackingState];
                 return YES;

@@ -19,8 +19,12 @@
 //
 
 #import "DSMemory.h"
-#import "../kexploit/kexploit_opa334.h"
 #import "../app/KernelBoot.h" // kernelBootLog (diag to Home log card)
+#import "../app/sources/MDShield.h"
+#include "oxorany_include.h"
+
+extern "C" {
+#import "../kexploit/kexploit_opa334.h"
 #import "../remote/VM.h"      // vm_map_remote_page — Fl0rk DarkSword remap path
 #import "../kexploit/krw.h"
 #import "../kexploit/kutils.h"
@@ -28,15 +32,15 @@
 #import "../kexploit/xpaci.h"
 #import "../kexploit/terminus_bridge.h"
 
+kern_return_t mach_vm_deallocate(task_t task, mach_vm_address_t addr, mach_vm_size_t size);
+}
+
 #import <mach/mach.h>
 #import <mach/mach_time.h>
 #import <sys/sysctl.h>
 #import <pthread.h>
 #import <stdatomic.h>
 #import <unistd.h>
-
-// Same declares as remote/VM.m — mach/mach_vm.h is not always public in the SDK.
-extern kern_return_t mach_vm_deallocate(task_t task, mach_vm_address_t addr, mach_vm_size_t size);
 
 // xnu page size on arm64 — guard against system header macros
 #ifndef PAGE_SHIFT
@@ -209,17 +213,21 @@ int ds_attach(void) {
             NSLog(@"[DS] KERNEL READ DEAD — self proc readback invalid (0x%llx). Re-run the exploit.", selfCheck);
             kernel_boot_log_fn logFn = kernelBootLog;
             if (logFn) {
-                NSString *line = @"[diag] kernel DEAD - run the exploit again";
+                NSString *line = MD_OBF_STR("[diag] kernel DEAD - run the exploit again");
                 dispatch_async(dispatch_get_main_queue(), ^{ logFn(line); });
             }
         }
         return -1;
     }
 
-    // proc_find_by_name uses strcmp (exact, MAXCOMLEN). The current bundle's
-    // executable is "FreeFireVN", which does NOT match "FreeFire". Keep the old
-    // names as fallback for builds/older versions whose comm is shorter.
-    const char *names[] = { "FreeFireVN", "FreeFire", "FreeFireMAX", "GarenaFreeFire", "Freefire", "freefire" };
+    const char *names[] = {
+        oxorany("FreeFireVN"),
+        oxorany("FreeFire"),
+        oxorany("FreeFireMAX"),
+        oxorany("GarenaFreeFire"),
+        oxorany("Freefire"),
+        oxorany("freefire")
+    };
     uint64_t p = 0;
     const char *foundName = NULL;
     for (int i = 0; i < (int)(sizeof(names) / sizeof(names[0])); i++) {
@@ -254,10 +262,10 @@ int ds_attach(void) {
         static int s_notFoundLogged = 0;
         if (!s_notFoundLogged) {
             s_notFoundLogged = 1;
-            NSLog(@"[DS] FF proc not found (kernel alive)");
+            NSLog(MD_OBF_STR("[DS] Target proc not found (kernel alive)"));
             kernel_boot_log_fn logFn = kernelBootLog;
             if (logFn) {
-                NSString *line = @"[diag] Free Fire not found - open the game and wait";
+                NSString *line = MD_OBF_STR("[diag] Free Fire not found - open the game and wait");
                 dispatch_async(dispatch_get_main_queue(), ^{ logFn(line); });
             }
         }
@@ -1680,7 +1688,7 @@ bool ds_read(uint64_t va, void *buf, size_t len) {
 }
 
 bool ds_write(uint64_t va, const void *buf, size_t len) {
-    return ds_rw_remap(va, buf, len, true);
+    return ds_rw_remap(va, (void *)buf, len, true);
 }
 
 static _Atomic(uint64_t) g_directPinEpoch = 1;

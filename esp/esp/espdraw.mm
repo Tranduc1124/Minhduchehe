@@ -1,6 +1,7 @@
 ﻿#import "esp.h"
 #import "GameLogic.h"
 #import "mahoa.h"
+#import "MDShield.h"
 #import <CoreGraphics/CoreGraphics.h>
 #import <CoreText/CoreText.h>
 #import <QuartzCore/QuartzCore.h>
@@ -380,25 +381,25 @@ NSString* WeaponNameForPlayerNS(uint64_t PawnObject) {
 
     switch(wid) {
         case 0:
-        case 1:   return @"Bare Hands";
-        case 2:   return @"M4A1";
-        case 4:   return @"AWM";
-        case 5:   return @"M1014";
-        case 6:   return @"AK47";
-        case 7:   return @"UMP";
-        case 8:   return @"MP5";
-        case 9:   return @"Desert Eagle";
-        case 15:  return @"MP40";
-        case 16:  return @"Pan";
-        case 21:  return @"Kar98k";
-        case 28:  return @"XM8";
-        case 30:  return @"M60";
-        case 41:  return @"M1887";
-        case 45:  return @"M82B";
-        case 48:  return @"Woodpecker";
-        case 50:  return @"MAG-7";
-        case 1204:return @"Grenade";
-        default:  return [NSString stringWithFormat:@"Gun %d", wid];
+        case 1:   return MD_OBF_STR("Bare Hands");
+        case 2:   return MD_OBF_STR("M4A1");
+        case 4:   return MD_OBF_STR("AWM");
+        case 5:   return MD_OBF_STR("M1014");
+        case 6:   return MD_OBF_STR("AK47");
+        case 7:   return MD_OBF_STR("UMP");
+        case 8:   return MD_OBF_STR("MP5");
+        case 9:   return MD_OBF_STR("Desert Eagle");
+        case 15:  return MD_OBF_STR("MP40");
+        case 16:  return MD_OBF_STR("Pan");
+        case 21:  return MD_OBF_STR("Kar98k");
+        case 28:  return MD_OBF_STR("XM8");
+        case 30:  return MD_OBF_STR("M60");
+        case 41:  return MD_OBF_STR("M1887");
+        case 45:  return MD_OBF_STR("M82B");
+        case 48:  return MD_OBF_STR("Woodpecker");
+        case 50:  return MD_OBF_STR("MAG-7");
+        case 1204:return MD_OBF_STR("Grenade");
+        default:  return [NSString stringWithFormat:MD_OBF_STR("Gun %d"), wid];
     }
 }
 
@@ -450,7 +451,7 @@ static void ESPRenderPawnCore(
     // label, which is the only other place Name reaches an output.
     NSString *Name = nil;
     if (isName || isEspBot) Name = GetNickName(PawnObject);
-    if (!Name || Name.length == 0) Name = isBot ? @"BOT" : @"Player";
+    if (!Name || Name.length == 0) Name = isBot ? MD_OBF_STR("BOT") : MD_OBF_STR("Player");
 
     Vector3 HeadPos; HeadPos.x = headX; HeadPos.y = headY; HeadPos.z = headZ;
     Vector3 HipPos;  HipPos.x = hipX;  HipPos.y = hipY;  HipPos.z = hipZ;

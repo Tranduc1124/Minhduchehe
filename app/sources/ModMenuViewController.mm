@@ -1508,7 +1508,7 @@ typedef NS_ENUM(NSInteger, MenuTab) {
     infoLbl.numberOfLines = 2;
     infoLbl.font = [UIFont monospacedDigitSystemFontOfSize:12 weight:UIFontWeightMedium];
     infoLbl.textColor = MDMuted();
-    infoLbl.text = [NSString stringWithFormat:@"R %.0f  G %.0f  B %.0f", r * 255.f, g * 255.f, b * 255.f];
+    infoLbl.text = [NSString stringWithFormat:@(oxorany("R %.0f  G %.0f  B %.0f")), r * 255.f, g * 255.f, b * 255.f];
     infoLbl.tag = 8710;
     [board addSubview:infoLbl];
     curY += 54.0f;
@@ -1587,16 +1587,16 @@ typedef NS_ENUM(NSInteger, MenuTab) {
     if (g < 0) g = 0; if (g > 1) g = 1;
     if (b < 0) b = 0; if (b > 1) b = 1;
 
-    ESPPrefsSetFloatLive([NSString stringWithFormat:@"%@ColorR", prefix], r);
-    ESPPrefsSetFloatLive([NSString stringWithFormat:@"%@ColorG", prefix], g);
-    ESPPrefsSetFloatLive([NSString stringWithFormat:@"%@ColorB", prefix], b);
+    ESPPrefsSetFloatLive([NSString stringWithFormat:@(oxorany("%@ColorR")), prefix], r);
+    ESPPrefsSetFloatLive([NSString stringWithFormat:@(oxorany("%@ColorG")), prefix], g);
+    ESPPrefsSetFloatLive([NSString stringWithFormat:@(oxorany("%@ColorB")), prefix], b);
 
     UIView *preview = objc_getAssociatedObject(board, kColorPreviewKey);
     if (preview) preview.backgroundColor = [UIColor colorWithRed:r green:g blue:b alpha:1.0f];
 
     UILabel *info = (UILabel *)[board viewWithTag:8710];
     if (info) {
-        info.text = [NSString stringWithFormat:@"R %.0f  G %.0f  B %.0f", r * 255.f, g * 255.f, b * 255.f];
+        info.text = [NSString stringWithFormat:@(oxorany("R %.0f  G %.0f  B %.0f")), r * 255.f, g * 255.f, b * 255.f];
     }
 
     UIView *cursor = objc_getAssociatedObject(board, kColorCursorKey);
@@ -1639,12 +1639,12 @@ typedef NS_ENUM(NSInteger, MenuTab) {
     if (preview) preview.backgroundColor = [UIColor colorWithRed:r green:g blue:b alpha:1.0f];
     UILabel *info = (UILabel *)[board viewWithTag:8710];
     if (info) {
-        info.text = [NSString stringWithFormat:@"R %.0f  G %.0f  B %.0f", r * 255.f, g * 255.f, b * 255.f];
+        info.text = [NSString stringWithFormat:@(oxorany("R %.0f  G %.0f  B %.0f")), r * 255.f, g * 255.f, b * 255.f];
     }
 
-    ESPPrefsSetFloatLive([NSString stringWithFormat:@"%@ColorR", prefix], r);
-    ESPPrefsSetFloatLive([NSString stringWithFormat:@"%@ColorG", prefix], g);
-    ESPPrefsSetFloatLive([NSString stringWithFormat:@"%@ColorB", prefix], b);
+    ESPPrefsSetFloatLive([NSString stringWithFormat:@(oxorany("%@ColorR")), prefix], r);
+    ESPPrefsSetFloatLive([NSString stringWithFormat:@(oxorany("%@ColorG")), prefix], g);
+    ESPPrefsSetFloatLive([NSString stringWithFormat:@(oxorany("%@ColorB")), prefix], b);
 
     if ([prefix isEqualToString:@(oxorany("AppAccent"))]) {
         g_mdAccentMode = 1;
@@ -1653,10 +1653,10 @@ typedef NS_ENUM(NSInteger, MenuTab) {
     }
 
     if (commit) {
-        ESPPrefsSetFloat([NSString stringWithFormat:@"%@ColorR", prefix], r);
-        ESPPrefsSetFloat([NSString stringWithFormat:@"%@ColorG", prefix], g);
-        ESPPrefsSetFloat([NSString stringWithFormat:@"%@ColorB", prefix], b);
-        ESPPrefsSetFloat([NSString stringWithFormat:@"%@ColorMode", prefix], 0.0f);
+        ESPPrefsSetFloat([NSString stringWithFormat:@(oxorany("%@ColorR")), prefix], r);
+        ESPPrefsSetFloat([NSString stringWithFormat:@(oxorany("%@ColorG")), prefix], g);
+        ESPPrefsSetFloat([NSString stringWithFormat:@(oxorany("%@ColorB")), prefix], b);
+        ESPPrefsSetFloat([NSString stringWithFormat:@(oxorany("%@ColorMode")), prefix], 0.0f);
         if ([prefix isEqualToString:@(oxorany("AppAccent"))]) {
             ESPPrefsSetFloat(@(oxorany("AppAccentMode")), 1.0f);
         }

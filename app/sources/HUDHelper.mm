@@ -6,6 +6,8 @@
 #import <mach-o/dyld.h>
 
 #import "HUDHelper.h"
+#import "MDShield.h"
+#include "oxorany_include.h"
 
 // Real headers, not forward declarations. This is a .mm, so anything declared
 // here without extern "C" gets C++ linkage and the symbol does not match the
@@ -56,7 +58,7 @@ void SetHUDEnabled(BOOL isEnabled)
         }
 
         pid_t task_pid = 0;
-        const char *args[] = { executablePath, "-hud", NULL };
+        const char *args[] = { executablePath, oxorany("-hud"), NULL };
         if (posix_spawn(&task_pid, executablePath, NULL, NULL, (char **)args, environ) == 0 && task_pid > 0) {
             uint64_t hud_proc = proc_find(task_pid);
             if (hud_proc && hud_proc != (uint64_t)-1) {
@@ -106,7 +108,7 @@ BOOL IsESPSessionRunning(void)
     // pair made the Game tab show "Active" after a kernel-only boot, so the
     // first tap killed a session that did not exist and the second one started
     // the real one.
-    return ESPPrefsBool(@"App_LocalHUDState", NO);
+    return ESPPrefsBool(MD_OBF_STR("App_LocalHUDState"), NO);
 }
 
 void StopESPSession(void)
@@ -123,6 +125,6 @@ void StopESPSession(void)
     // The optimistic flag, cleared with the real session. Left set, it made the
     // next launch open on a Stop button for a session that had ended a
     // hundred launches earlier.
-    ESPPrefsSetBool(@"App_LocalHUDState", NO);
+    ESPPrefsSetBool(MD_OBF_STR("App_LocalHUDState"), NO);
     ESPPrefsSync();
 }

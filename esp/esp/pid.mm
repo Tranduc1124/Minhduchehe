@@ -10,6 +10,7 @@
 #import <errno.h>
 #import "pid.h"
 #import "../DSMemory.h"
+#include "oxorany_include.h"
 
 #pragma mark - Global task (set by GetGameModule_Base)
 
@@ -65,7 +66,7 @@ uintptr_t GetGameModule_Base(char *GameProcessName) {
         return 0;
 
     const char *imageTry[] = {
-        "UnityFramework",
+        oxorany("UnityFramework"),
         GameProcessName ? GameProcessName : "",
     };
     uintptr_t base = 0;

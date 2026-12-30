@@ -2,6 +2,7 @@
 #import "MDLogView.h"
 #import "MDUI.h"
 #import "MDTheme.h"
+#import "MDShield.h"
 
 @interface LogViewController ()
 @property (nonatomic, strong) MDLogView *logView;
@@ -13,7 +14,7 @@
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = MDText(@"Log", @"Nhật ký");
+    self.title = MDText(MD_OBF_STR("Log"), MD_OBF_STR("Nhật ký"));
     self.view.backgroundColor = MDThemeBg();
     MDUIApplyNavigationBarStyle(self.navigationController.navigationBar);
 
@@ -25,7 +26,7 @@
                 usingBlock:^(__unused NSNotification *note) {
         __strong __typeof(weakSelf) s = weakSelf;
         if (!s) return;
-        s.title = MDText(@"Log", @"Nhật ký");
+        s.title = MDText(MD_OBF_STR("Log"), MD_OBF_STR("Nhật ký"));
         MDUIApplyNavigationBarStyle(s.navigationController.navigationBar);
     }];
 
@@ -54,7 +55,7 @@
 
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
-    self.title = MDText(@"Log", @"Nhật ký");
+    self.title = MDText(MD_OBF_STR("Log"), MD_OBF_STR("Nhật ký"));
     MDUIApplyNavigationBarStyle(self.navigationController.navigationBar);
     [_logView refresh];
 }

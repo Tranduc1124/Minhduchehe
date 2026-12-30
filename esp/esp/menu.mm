@@ -247,7 +247,7 @@ static const CGFloat kQuickPanelHeight = 230.0f;
     _aimbotButton.backgroundColor = [UIColor colorWithRed:0.17f green:0.21f blue:0.22f alpha:0.40f];
     _aimbotButton.layer.cornerRadius = kAuxButtonSize / 2.0f;
     _aimbotButton.titleLabel.font = [UIFont boldSystemFontOfSize:10.0f]; 
-    [_aimbotButton setTitle:@"SILENT" forState:UIControlStateNormal];
+    [_aimbotButton setTitle:MD_OBF_STR("SILENT") forState:UIControlStateNormal];
     [_secureCanvas addSubview:_aimbotButton];
     
     _aimPosButton = [UIButton buttonWithType:UIButtonTypeSystem];
@@ -255,7 +255,7 @@ static const CGFloat kQuickPanelHeight = 230.0f;
     _aimPosButton.backgroundColor = [UIColor colorWithRed:0.17f green:0.21f blue:0.22f alpha:0.40f];
     _aimPosButton.layer.cornerRadius = kAuxButtonSize / 2.0f;
     _aimPosButton.titleLabel.font = [UIFont boldSystemFontOfSize:11.0f];
-    [_aimPosButton setTitle:@"HEAD" forState:UIControlStateNormal];
+    [_aimPosButton setTitle:MD_OBF_STR("HEAD") forState:UIControlStateNormal];
     [_secureCanvas addSubview:_aimPosButton];
 
     [self loadMenuButtonPosition];
@@ -308,7 +308,7 @@ static const CGFloat kQuickPanelHeight = 230.0f;
     [_quickPanel addSubview:_quickCloseButton];
 
     UILabel *boxLabel = [[UILabel alloc] initWithFrame:CGRectMake(20.0f, 76.0f, 180.0f, 28.0f)];
-    boxLabel.text = @"ESP Box";
+    boxLabel.text = MD_OBF_STR("ESP Box");
     boxLabel.textColor = [UIColor whiteColor];
     boxLabel.font = [UIFont systemFontOfSize:18.0f weight:UIFontWeightSemibold];
     [_quickPanel addSubview:boxLabel];
@@ -325,7 +325,7 @@ static const CGFloat kQuickPanelHeight = 230.0f;
     [_quickPanel addSubview:_quickStatusLabel];
 
     _quickFovLabel = [[UILabel alloc] initWithFrame:CGRectMake(20.0f, 154.0f, 60.0f, 20.0f)];
-    _quickFovLabel.text = @"FOV";
+    _quickFovLabel.text = MD_OBF_STR("FOV");
     _quickFovLabel.textColor = [UIColor colorWithWhite:0.80f alpha:1.0f];
     _quickFovLabel.font = [UIFont systemFontOfSize:13.0f weight:UIFontWeightSemibold];
     [_quickPanel addSubview:_quickFovLabel];
@@ -333,7 +333,7 @@ static const CGFloat kQuickPanelHeight = 230.0f;
     _quickFovSlider = [[UISlider alloc] initWithFrame:CGRectMake(20.0f, 176.0f, kQuickPanelWidth - 40.0f, 30.0f)];
     _quickFovSlider.minimumValue = 5.0f;
     _quickFovSlider.maximumValue = 190.0f;
-    _quickFovSlider.value = ESPPrefsFloat(@"FovSize", 120.0f);
+    _quickFovSlider.value = ESPPrefsFloat(MD_OBF_STR("FovSize"), 120.0f);
     _quickFovSlider.minimumTrackTintColor = [UIColor colorWithRed:0.20f green:0.85f blue:0.40f alpha:1.0f];
     _quickFovSlider.maximumTrackTintColor = [UIColor colorWithWhite:0.30f alpha:1.0f];
     _quickFovSlider.userInteractionEnabled = NO;
@@ -344,8 +344,8 @@ static const CGFloat kQuickPanelHeight = 230.0f;
 }
 
 - (void)loadQuickLogoPosition {
-    CGFloat x = ESPPrefsFloat(@"FloatingQuickBtnX", 0.0f);
-    CGFloat y = ESPPrefsFloat(@"FloatingQuickBtnY", 0.0f);
+    CGFloat x = ESPPrefsFloat(MD_OBF_STR("FloatingQuickBtnX"), 0.0f);
+    CGFloat y = ESPPrefsFloat(MD_OBF_STR("FloatingQuickBtnY"), 0.0f);
     if (x > 0.0f || y > 0.0f) {
         _quickLogoButton.frame = CGRectMake(x, y, kQuickLogoSize, kQuickLogoSize);
     } else {
@@ -357,19 +357,21 @@ static const CGFloat kQuickPanelHeight = 230.0f;
 
 - (void)refreshQuickMenu {
     if (!_quickBoxSwitch || !_quickStatusLabel) return;
-    BOOL boxOn = ESPPrefsBool(@"Box", YES);
+    BOOL boxOn = ESPPrefsBool(MD_OBF_STR("Box"), YES);
     [_quickBoxSwitch setOn:boxOn animated:NO];
-    float fov = ESPPrefsFloat(@"FovSize", 120.0f);
+    float fov = ESPPrefsFloat(MD_OBF_STR("FovSize"), 120.0f);
     if (fov < 5.0f) fov = 120.0f;
     if (fov > 190.0f) fov = 190.0f;
     [_quickFovSlider setValue:fov animated:NO];
 
-    BOOL connected = (get_pid_by_name("FreeFire") > 0);
-    NSString *state = boxOn ? @"bật" : @"tắt";
+    char ffProc[16];
+    MD_OBF_CSTR("FreeFire", ffProc);
+    BOOL connected = (get_pid_by_name(ffProc) > 0);
+    NSString *state = boxOn ? MD_OBF_STR("bật") : MD_OBF_STR("tắt");
     if (!connected) {
-        _quickStatusLabel.text = [NSString stringWithFormat:@"ESP Box đang %@ - chưa kết nối game", state];
+        _quickStatusLabel.text = [NSString stringWithFormat:MD_OBF_STR("ESP Box đang %@ - chưa kết nối game"), state];
     } else {
-        _quickStatusLabel.text = [NSString stringWithFormat:@"ESP Box đang %@.", state];
+        _quickStatusLabel.text = [NSString stringWithFormat:MD_OBF_STR("ESP Box đang %@."), state];
     }
 }
 
@@ -388,10 +390,10 @@ static const CGFloat kQuickPanelHeight = 230.0f;
 }
 
 - (void)toggleQuickBox {
-    BOOL on = !ESPPrefsBool(@"Box", YES);
-    ESPPrefsSetBool(@"Box", on);
+    BOOL on = !ESPPrefsBool(MD_OBF_STR("Box"), YES);
+    ESPPrefsSetBool(MD_OBF_STR("Box"), on);
     if (on) {
-        int menuStyle = (int)ESPPrefsFloat(@"MenuLayoutStyle", 0.0f);
+        int menuStyle = (int)ESPPrefsFloat(MD_OBF_STR("MenuLayoutStyle"), 0.0f);
         ESPPrefsSetBool((menuStyle == 1) ? MD_OBF_STR("EnableESP2") : MD_OBF_STR("EnableESP"), YES);
     }
     ESPPrefsSync();
@@ -405,8 +407,8 @@ static const CGFloat kQuickPanelHeight = 230.0f;
     CGFloat t = (local.x - CGRectGetMinX(track)) / MAX(CGRectGetWidth(track), 1.0f);
     t = MIN(MAX(t, 0.0f), 1.0f);
     float value = 5.0f + t * (190.0f - 5.0f);
-    ESPPrefsSetFloat(@"FovSize", value);
-    ESPPrefsSetFloat(@"Fov", value);
+    ESPPrefsSetFloat(MD_OBF_STR("FovSize"), value);
+    ESPPrefsSetFloat(MD_OBF_STR("Fov"), value);
     ESPPrefsSync();
     ESPSyncFromPrefs();
     [_quickFovSlider setValue:value animated:NO];
@@ -442,20 +444,20 @@ static const CGFloat kQuickPanelHeight = 230.0f;
 }
 
 - (void)loadMenuButtonPosition {
-    CGFloat x = ESPPrefsFloat(@"FloatingMenuBtnX", 0.0f);
-    CGFloat y = ESPPrefsFloat(@"FloatingMenuBtnY", 0.0f);
+    CGFloat x = ESPPrefsFloat(MD_OBF_STR("FloatingMenuBtnX"), 0.0f);
+    CGFloat y = ESPPrefsFloat(MD_OBF_STR("FloatingMenuBtnY"), 0.0f);
     if (x > 0 || y > 0) _menuButton.frame = CGRectMake(x, y, kMenuButtonSize, kMenuButtonSize);
 
-    CGFloat ax = ESPPrefsFloat(@"FloatingAimBtnX", 0.0f);
-    CGFloat ay = ESPPrefsFloat(@"FloatingAimBtnY", 0.0f);
+    CGFloat ax = ESPPrefsFloat(MD_OBF_STR("FloatingAimBtnX"), 0.0f);
+    CGFloat ay = ESPPrefsFloat(MD_OBF_STR("FloatingAimBtnY"), 0.0f);
     if (ax > 0 || ay > 0) {
         _aimbotButton.frame = CGRectMake(ax, ay, kAuxButtonSize, kAuxButtonSize);
     } else {
         _aimbotButton.frame = CGRectMake(CGRectGetMaxX(_menuButton.frame) + kAuxGap, _menuButton.frame.origin.y, kAuxButtonSize, kAuxButtonSize);
     }
 
-    CGFloat px = ESPPrefsFloat(@"FloatingAimPosBtnX", 0.0f);
-    CGFloat py = ESPPrefsFloat(@"FloatingAimPosBtnY", 0.0f);
+    CGFloat px = ESPPrefsFloat(MD_OBF_STR("FloatingAimPosBtnX"), 0.0f);
+    CGFloat py = ESPPrefsFloat(MD_OBF_STR("FloatingAimPosBtnY"), 0.0f);
     if (px > 0 || py > 0) {
         _aimPosButton.frame = CGRectMake(px, py, kAuxButtonSize, kAuxButtonSize);
     } else {
@@ -466,13 +468,13 @@ static const CGFloat kQuickPanelHeight = 230.0f;
 - (void)refreshButtonVisibility {
     // No more "hide icon" feature — always show menu icon (unless global HideMenu1 / menu open).
     // One-time force-show for users stuck after older hide builds.
-    if (!ESPPrefsBool(@"MenuIconForceShow_v3", NO)) {
-        ESPPrefsSetBool(@"ShowMenuIcon", YES); // legacy key, keep true for old prefs
-        ESPPrefsSetBool(@"LockMenuIcon", NO);
+    if (!ESPPrefsBool(MD_OBF_STR("MenuIconForceShow_v3"), NO)) {
+        ESPPrefsSetBool(MD_OBF_STR("ShowMenuIcon"), YES); // legacy key, keep true for old prefs
+        ESPPrefsSetBool(MD_OBF_STR("LockMenuIcon"), NO);
         _menuButton.frame = CGRectMake(20, 100, kMenuButtonSize, kMenuButtonSize);
-        ESPPrefsSetFloat(@"FloatingMenuBtnX", 20.0f);
-        ESPPrefsSetFloat(@"FloatingMenuBtnY", 100.0f);
-        ESPPrefsSetBool(@"MenuIconForceShow_v3", YES);
+        ESPPrefsSetFloat(MD_OBF_STR("FloatingMenuBtnX"), 20.0f);
+        ESPPrefsSetFloat(MD_OBF_STR("FloatingMenuBtnY"), 100.0f);
+        ESPPrefsSetBool(MD_OBF_STR("MenuIconForceShow_v3"), YES);
         ESPPrefsSync();
     }
 
@@ -491,8 +493,8 @@ static const CGFloat kQuickPanelHeight = 230.0f;
         return;
     }
 
-    BOOL hideMenu = ESPPrefsBool(@"HideMenu1", NO);
-    int menuStyle = (int)ESPPrefsFloat(@"MenuLayoutStyle", 0.0f); // 0 Pro, 1 Lite
+    BOOL hideMenu = ESPPrefsBool(MD_OBF_STR("HideMenu1"), NO);
+    int menuStyle = (int)ESPPrefsFloat(MD_OBF_STR("MenuLayoutStyle"), 0.0f); // 0 Pro, 1 Lite
 
     if (hideMenu) {
         _menuButton.hidden = YES;
@@ -516,8 +518,8 @@ static const CGFloat kQuickPanelHeight = 230.0f;
         _aimbotButton.hidden = YES;
         _aimPosButton.hidden = YES;
     } else {
-        BOOL showAim = ESPPrefsBool(@"FloatAimBtn", YES);
-        BOOL showAimPos = ESPPrefsBool(@"FloatAimPosBtn", YES);
+        BOOL showAim = ESPPrefsBool(MD_OBF_STR("FloatAimBtn"), YES);
+        BOOL showAimPos = ESPPrefsBool(MD_OBF_STR("FloatAimPosBtn"), YES);
         _aimbotButton.hidden = !showAim;
         _aimPosButton.hidden = !showAimPos;
     }
@@ -541,15 +543,15 @@ static const CGFloat kQuickPanelHeight = 230.0f;
     BOOL silentOn = ESPPrefsBool(MD_OBF_STR("AimSilent"), NO);
     [_aimbotButton setTitleColor:(silentOn ? [UIColor greenColor] : [UIColor redColor]) forState:UIControlStateNormal];
     
-    int aimPos = (int)ESPPrefsFloat(@"AimPos", 0.0f);
+    int aimPos = (int)ESPPrefsFloat(MD_OBF_STR("AimPos"), 0.0f);
     if (aimPos == 0) {
-        [_aimPosButton setTitle:@"HEAD" forState:UIControlStateNormal];
+        [_aimPosButton setTitle:MD_OBF_STR("HEAD") forState:UIControlStateNormal];
         [_aimPosButton setTitleColor:[UIColor redColor] forState:UIControlStateNormal];
     } else if (aimPos == 1) {
-        [_aimPosButton setTitle:@"NECK" forState:UIControlStateNormal];
+        [_aimPosButton setTitle:MD_OBF_STR("NECK") forState:UIControlStateNormal];
         [_aimPosButton setTitleColor:[UIColor orangeColor] forState:UIControlStateNormal];
     } else {
-        [_aimPosButton setTitle:@"BODY" forState:UIControlStateNormal];
+        [_aimPosButton setTitle:MD_OBF_STR("BODY") forState:UIControlStateNormal];
         [_aimPosButton setTitleColor:[UIColor yellowColor] forState:UIControlStateNormal];
     }
     [self refreshButtonVisibility];
@@ -791,8 +793,8 @@ static const CGFloat kQuickPanelHeight = 230.0f;
                 BOOL wasDrag = _quickLogoDragging;
                 [self resetTouchTrackingState];
                 if (wasDrag) {
-                    ESPPrefsSetFloat(@"FloatingQuickBtnX", _quickLogoButton.frame.origin.x);
-                    ESPPrefsSetFloat(@"FloatingQuickBtnY", _quickLogoButton.frame.origin.y);
+                    ESPPrefsSetFloat(MD_OBF_STR("FloatingQuickBtnX"), _quickLogoButton.frame.origin.x);
+                    ESPPrefsSetFloat(MD_OBF_STR("FloatingQuickBtnY"), _quickLogoButton.frame.origin.y);
                     ESPPrefsSync();
                 } else {
                     [self toggleQuickPanel];
@@ -816,8 +818,8 @@ static const CGFloat kQuickPanelHeight = 230.0f;
                 BOOL wasDrag = _aimbotButtonDragging;
                 [self resetTouchTrackingState];
                 if (wasDrag) {
-                    ESPPrefsSetFloat(@"FloatingAimBtnX", _aimbotButton.frame.origin.x);
-                    ESPPrefsSetFloat(@"FloatingAimBtnY", _aimbotButton.frame.origin.y);
+                    ESPPrefsSetFloat(MD_OBF_STR("FloatingAimBtnX"), _aimbotButton.frame.origin.x);
+                    ESPPrefsSetFloat(MD_OBF_STR("FloatingAimBtnY"), _aimbotButton.frame.origin.y);
                     ESPPrefsSync();
                 } else {
                     BOOL on = ESPPrefsBool(MD_OBF_STR("AimSilent"), NO);
@@ -832,17 +834,17 @@ static const CGFloat kQuickPanelHeight = 230.0f;
                 BOOL wasDrag = _aimPosButtonDragging;
                 [self resetTouchTrackingState];
                 if (wasDrag) {
-                    ESPPrefsSetFloat(@"FloatingAimPosBtnX", _aimPosButton.frame.origin.x);
-                    ESPPrefsSetFloat(@"FloatingAimPosBtnY", _aimPosButton.frame.origin.y);
+                    ESPPrefsSetFloat(MD_OBF_STR("FloatingAimPosBtnX"), _aimPosButton.frame.origin.x);
+                    ESPPrefsSetFloat(MD_OBF_STR("FloatingAimPosBtnY"), _aimPosButton.frame.origin.y);
                     ESPPrefsSync();
                 } else {
-                    int aimPos = (int)ESPPrefsFloat(@"AimPos", 0.0f);
-                    int menuStyle = (int)ESPPrefsFloat(@"MenuLayoutStyle", 0.0f);
+                    int aimPos = (int)ESPPrefsFloat(MD_OBF_STR("AimPos"), 0.0f);
+                    int menuStyle = (int)ESPPrefsFloat(MD_OBF_STR("MenuLayoutStyle"), 0.0f);
                     int maxPos = (menuStyle == 0) ? 3 : 2;
                     aimPos = (aimPos + 1) % maxPos;
-                    ESPPrefsSetFloat(@"AimPos", (float)aimPos);
+                    ESPPrefsSetFloat(MD_OBF_STR("AimPos"), (float)aimPos);
 
-                    [[NSNotificationCenter defaultCenter] postNotificationName:@"AimPosChangedNotification" object:nil];
+                    [[NSNotificationCenter defaultCenter] postNotificationName:MD_OBF_STR("AimPosChangedNotification") object:nil];
                     [self refreshAllButtonTitles];
                     ESPSyncFromPrefs();
                 }
@@ -855,8 +857,8 @@ static const CGFloat kQuickPanelHeight = 230.0f;
                 if (!wasDrag) [self togglePanel];
 
                 if (wasDrag) {
-                    ESPPrefsSetFloat(@"FloatingMenuBtnX", (float)_menuButton.frame.origin.x);
-                    ESPPrefsSetFloat(@"FloatingMenuBtnY", (float)_menuButton.frame.origin.y);
+                    ESPPrefsSetFloat(MD_OBF_STR("FloatingMenuBtnX"), (float)_menuButton.frame.origin.x);
+                    ESPPrefsSetFloat(MD_OBF_STR("FloatingMenuBtnY"), (float)_menuButton.frame.origin.y);
                     ESPPrefsSync();
                 }
                 return YES;

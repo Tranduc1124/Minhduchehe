@@ -1,4 +1,5 @@
 #import "AimbotMaintenance.h"
+#import "MDShield.h"
 #import <UIKit/UIKit.h>
 
 static NSTimeInterval gLastAimbotAlert = 0;
@@ -35,10 +36,10 @@ void AimbotShowMaintenanceAlert(void) {
         if (!presenter) return;
 
         UIAlertController *alert =
-            [UIAlertController alertControllerWithTitle:@"Aimbot"
-                                                message:@"Aimbot đang được bảo trì."
+            [UIAlertController alertControllerWithTitle:MD_OBF_STR("Aimbot")
+                                                message:MD_OBF_STR("Aimbot đang được bảo trì.")
                                          preferredStyle:UIAlertControllerStyleAlert];
-        [alert addAction:[UIAlertAction actionWithTitle:@"OK"
+        [alert addAction:[UIAlertAction actionWithTitle:MD_OBF_STR("OK")
                                                   style:UIAlertActionStyleDefault
                                                 handler:nil]];
         [presenter presentViewController:alert animated:YES completion:nil];

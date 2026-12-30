@@ -69,9 +69,9 @@ static BOOL ESPPrefsCanUsePath(NSString *path) {
     if ([path isEqualToString:MDLegacyPrefsPath()]) return NO;
     if (!ESPPrefsEnsureParentDir(path)) return NO;
 
-    NSString *probe = [path stringByAppendingString:@".writeprobe"];
+    NSString *probe = [path stringByAppendingString:MD_OBF_STR(".writeprobe")];
     NSError *err = nil;
-    BOOL wrote = [@"ok" writeToFile:probe atomically:YES encoding:NSUTF8StringEncoding error:&err];
+    BOOL wrote = [MD_OBF_STR("ok") writeToFile:probe atomically:YES encoding:NSUTF8StringEncoding error:&err];
     if (wrote) {
         [[NSFileManager defaultManager] removeItemAtPath:probe error:nil];
         return YES;
@@ -109,7 +109,7 @@ static BOOL ESPPrefsWriteDictionary(NSDictionary *dict, NSString *path) {
     if (!dict || path.length == 0) return NO;
     if (!ESPPrefsEnsureParentDir(path)) return NO;
 
-    NSString *tmp = [path stringByAppendingString:@".tmp"];
+    NSString *tmp = [path stringByAppendingString:MD_OBF_STR(".tmp")];
     if ([dict writeToFile:tmp atomically:YES]) {
         NSError *err = nil;
         [[NSFileManager defaultManager] removeItemAtPath:path error:nil];
@@ -169,15 +169,15 @@ static void ESPPrefsLoadIfNeeded(void) {
         // 3) Merge standardUserDefaults for keys we already know about / common app keys.
         // Avoid dumping the entire Apple defaults domain into cache.
         NSArray<NSString *> *seedKeys = @[
-            @"MenuLayoutStyle", @"AppLanguageIsEnglish", @"AppLanguage", @"AppThemeMode",
-            @"AppAccentColor", @"AppAccentMode", @"AppAccentColorR", @"AppAccentColorG", @"AppAccentColorB", @"AppAccentColorMode",
+            MD_OBF_STR("MenuLayoutStyle"), MD_OBF_STR("AppLanguageIsEnglish"), MD_OBF_STR("AppLanguage"), MD_OBF_STR("AppThemeMode"),
+            MD_OBF_STR("AppAccentColor"), MD_OBF_STR("AppAccentMode"), MD_OBF_STR("AppAccentColorR"), MD_OBF_STR("AppAccentColorG"), MD_OBF_STR("AppAccentColorB"), MD_OBF_STR("AppAccentColorMode"),
             MD_OBF_STR("EnableHaptic"), MD_OBF_STR("StreamerMode"),
             MD_OBF_STR("Speed"), MD_OBF_STR("SpeedValue"),
             MD_OBF_STR("FastReload"), MD_OBF_STR("FastReloadSpeed"),
-            @"AntiBanMax", @"AutoCleanRAMPeriodic", @"AutoVarCleanBeforeHUD", @"AntiCrashRAM",
-            @"FloatingMenuBtnX", @"FloatingMenuBtnY", @"FloatingAimBtnX", @"FloatingAimBtnY",
-            @"FloatingAimPosBtnX", @"FloatingAimPosBtnY", @"FloatAimBtn", @"FloatAimPosBtn", @"ShowMenuIcon", @"LockMenuIcon", @"MenuIconAutoRecovered", @"MenuIconAutoRecovered_v2", @"MenuIconForceShow_v3",
-            @"App_LocalHUDState", @"App_LocalInAppHackState", @"HideMenu1",
+            MD_OBF_STR("AntiBanMax"), MD_OBF_STR("AutoCleanRAMPeriodic"), MD_OBF_STR("AutoVarCleanBeforeHUD"), MD_OBF_STR("AntiCrashRAM"),
+            MD_OBF_STR("FloatingMenuBtnX"), MD_OBF_STR("FloatingMenuBtnY"), MD_OBF_STR("FloatingAimBtnX"), MD_OBF_STR("FloatingAimBtnY"),
+            MD_OBF_STR("FloatingAimPosBtnX"), MD_OBF_STR("FloatingAimPosBtnY"), MD_OBF_STR("FloatAimBtn"), MD_OBF_STR("FloatAimPosBtn"), MD_OBF_STR("ShowMenuIcon"), MD_OBF_STR("LockMenuIcon"), MD_OBF_STR("MenuIconAutoRecovered"), MD_OBF_STR("MenuIconAutoRecovered_v2"), MD_OBF_STR("MenuIconForceShow_v3"),
+            MD_OBF_STR("App_LocalHUDState"), MD_OBF_STR("App_LocalInAppHackState"), MD_OBF_STR("HideMenu1"),
             MD_OBF_STR("EnableESP"), MD_OBF_STR("EnableESP2"), MD_OBF_STR("Box"), MD_OBF_STR("BoxMode"), MD_OBF_STR("Bone"), MD_OBF_STR("Health"), MD_OBF_STR("Name"),
             MD_OBF_STR("Distance"), MD_OBF_STR("AimDistance"), MD_OBF_STR("Line"), MD_OBF_STR("EspBot"), MD_OBF_STR("Weapon"), MD_OBF_STR("Count"), MD_OBF_STR("Alert360"), MD_OBF_STR("AlertNum"),
             MD_OBF_STR("EspCheckVisible"),
@@ -186,11 +186,11 @@ static void ESPPrefsLoadIfNeeded(void) {
             MD_OBF_STR("AimMaster"), MD_OBF_STR("AimTypeMode"), MD_OBF_STR("KillGameAA"),
             MD_OBF_STR("AimRage"), MD_OBF_STR("AimLegit"), MD_OBF_STR("Aimbot"), MD_OBF_STR("AimAssist"), MD_OBF_STR("AimSilent"), MD_OBF_STR("Aim360"), MD_OBF_STR("AimSphereMode"),
             MD_OBF_STR("AimMode"), MD_OBF_STR("TriggerMode"), MD_OBF_STR("AimPos"), MD_OBF_STR("AimTargetMode"), MD_OBF_STR("Fov"), MD_OBF_STR("AimSpeed"), MD_OBF_STR("ShowFovCircle"), MD_OBF_STR("FovSize"),
-            @"SbCountText",
-            MD_OBF_STR("EspDistanceLimit"), MD_OBF_STR("Norecoil"), MD_OBF_STR("BrutalSpeed"), @"FloatingPanelX", @"FloatingPanelY", @"MenuLastTab",
-            @"CustomName", @"SetName",
-            @"CustomToggleBtnX", @"CustomToggleBtnY", @"CustomToggleBtnState",
-            @"SelectedGameId"
+            MD_OBF_STR("SbCountText"),
+            MD_OBF_STR("EspDistanceLimit"), MD_OBF_STR("Norecoil"), MD_OBF_STR("BrutalSpeed"), MD_OBF_STR("FloatingPanelX"), MD_OBF_STR("FloatingPanelY"), MD_OBF_STR("MenuLastTab"),
+            MD_OBF_STR("CustomName"), MD_OBF_STR("SetName"),
+            MD_OBF_STR("CustomToggleBtnX"), MD_OBF_STR("CustomToggleBtnY"), MD_OBF_STR("CustomToggleBtnState"),
+            MD_OBF_STR("SelectedGameId")
         ];
         NSUserDefaults *std = [NSUserDefaults standardUserDefaults];
         for (NSString *key in seedKeys) {
@@ -199,7 +199,7 @@ static void ESPPrefsLoadIfNeeded(void) {
                 gCache[key] = obj;
             }
             // Lite-suffixed copies
-            NSString *liteKey = [key stringByAppendingString:@"_Lite"];
+            NSString *liteKey = [key stringByAppendingString:MD_OBF_STR("_Lite")];
             id liteObj = [std objectForKey:liteKey];
             if (liteObj != nil && gCache[liteKey] == nil) {
                 gCache[liteKey] = liteObj;
@@ -236,47 +236,47 @@ static BOOL IsGlobalKey(NSString *key) {
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
         globalKeys = [NSSet setWithArray:@[
-            @"MenuLayoutStyle",
-            @"AppLanguageIsEnglish",
-            @"AppLanguage",
-            @"AppThemeMode",
-            @"AppAccentColor",
-            @"AppAccentMode",
-            @"AppAccentColorR",
-            @"AppAccentColorG",
-            @"AppAccentColorB",
-            @"AppAccentColorMode",
+            MD_OBF_STR("MenuLayoutStyle"),
+            MD_OBF_STR("AppLanguageIsEnglish"),
+            MD_OBF_STR("AppLanguage"),
+            MD_OBF_STR("AppThemeMode"),
+            MD_OBF_STR("AppAccentColor"),
+            MD_OBF_STR("AppAccentMode"),
+            MD_OBF_STR("AppAccentColorR"),
+            MD_OBF_STR("AppAccentColorG"),
+            MD_OBF_STR("AppAccentColorB"),
+            MD_OBF_STR("AppAccentColorMode"),
             MD_OBF_STR("EnableHaptic"),
             MD_OBF_STR("StreamerMode"),
-            @"Speed",
-            @"SpeedValue",
-            @"FastReload",
-            @"FastReloadSpeed",
-            @"AntiBanMax",
-            @"AutoCleanRAMPeriodic",
-            @"AutoVarCleanBeforeHUD",
-            @"AntiCrashRAM",
-            @"FloatingMenuBtnX", @"FloatingMenuBtnY",
-            @"FloatingAimBtnX", @"FloatingAimBtnY",
-            @"FloatingAimPosBtnX", @"FloatingAimPosBtnY",
-            @"FloatAimBtn",
-            @"FloatAimPosBtn",
-            @"ShowMenuIcon",
-            @"LockMenuIcon",
-            @"MenuIconAutoRecovered",
-            @"MenuIconAutoRecovered_v2",
-            @"MenuIconForceShow_v3",
-            @"App_LocalHUDState",
-            @"App_LocalInAppHackState",
-            @"HideMenu1",
-            @"FloatingPanelX",
-            @"FloatingPanelY",
-            @"CustomName",
-            @"SetName",
-            @"CustomToggleBtnX",
-            @"CustomToggleBtnY",
-            @"CustomToggleBtnState",
-            @"SelectedGameId"
+            MD_OBF_STR("Speed"),
+            MD_OBF_STR("SpeedValue"),
+            MD_OBF_STR("FastReload"),
+            MD_OBF_STR("FastReloadSpeed"),
+            MD_OBF_STR("AntiBanMax"),
+            MD_OBF_STR("AutoCleanRAMPeriodic"),
+            MD_OBF_STR("AutoVarCleanBeforeHUD"),
+            MD_OBF_STR("AntiCrashRAM"),
+            MD_OBF_STR("FloatingMenuBtnX"), MD_OBF_STR("FloatingMenuBtnY"),
+            MD_OBF_STR("FloatingAimBtnX"), MD_OBF_STR("FloatingAimBtnY"),
+            MD_OBF_STR("FloatingAimPosBtnX"), MD_OBF_STR("FloatingAimPosBtnY"),
+            MD_OBF_STR("FloatAimBtn"),
+            MD_OBF_STR("FloatAimPosBtn"),
+            MD_OBF_STR("ShowMenuIcon"),
+            MD_OBF_STR("LockMenuIcon"),
+            MD_OBF_STR("MenuIconAutoRecovered"),
+            MD_OBF_STR("MenuIconAutoRecovered_v2"),
+            MD_OBF_STR("MenuIconForceShow_v3"),
+            MD_OBF_STR("App_LocalHUDState"),
+            MD_OBF_STR("App_LocalInAppHackState"),
+            MD_OBF_STR("HideMenu1"),
+            MD_OBF_STR("FloatingPanelX"),
+            MD_OBF_STR("FloatingPanelY"),
+            MD_OBF_STR("CustomName"),
+            MD_OBF_STR("SetName"),
+            MD_OBF_STR("CustomToggleBtnX"),
+            MD_OBF_STR("CustomToggleBtnY"),
+            MD_OBF_STR("CustomToggleBtnState"),
+            MD_OBF_STR("SelectedGameId")
         ]];
     });
     return [globalKeys containsObject:key];
@@ -292,16 +292,16 @@ static NSString *ResolveKey(NSString *originalKey) {
     int menuStyle = 0;
     id styleVal = nil;
     @synchronized (gCache ?: [NSNull null]) {
-        styleVal = gCache[@"MenuLayoutStyle"];
+        styleVal = gCache[MD_OBF_STR("MenuLayoutStyle")];
     }
     if (styleVal != nil) {
         menuStyle = [styleVal intValue];
     } else {
-        menuStyle = (int)[[NSUserDefaults standardUserDefaults] floatForKey:@"MenuLayoutStyle"];
+        menuStyle = (int)[[NSUserDefaults standardUserDefaults] floatForKey:MD_OBF_STR("MenuLayoutStyle")];
     }
 
     if (menuStyle == 1) {
-        return [NSString stringWithFormat:@"%@_Lite", originalKey];
+        return [NSString stringWithFormat:MD_OBF_STR("%@_Lite"), originalKey];
     }
     return originalKey;
 }
@@ -398,7 +398,7 @@ static void ESPPrefsSetValueEx(NSString *key, id value, BOOL schedulePersist) {
     // AIM button) can arm the camera pipeline behind the maintenance notice.
     // The key may be Lite-suffixed by ResolveKey, so both forms are checked.
     if (value != nil && value != [NSNull null] &&
-        ([realKey isEqualToString:@"Aimbot"] || [realKey isEqualToString:@"Aimbot_Lite"]) &&
+        ([realKey isEqualToString:MD_OBF_STR("Aimbot")] || [realKey isEqualToString:MD_OBF_STR("Aimbot_Lite")]) &&
         ([value isKindOfClass:[NSNumber class]] || [value isKindOfClass:[NSString class]]) &&
         [value boolValue]) {
         AimbotShowMaintenanceAlert();

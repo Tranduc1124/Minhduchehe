@@ -14,6 +14,7 @@
 #import "AXEventRepresentation.h"
 #import "UIApplication+Private.h"
 #import "../../app/sources/MDShield.h"
+#include "oxorany_include.h"
 
 // Dùng static inline để tránh lỗi trùng lặp ký hiệu (duplicate symbol) khi liên kết nhiều file
 static inline bool __isOSVersionAtLeast(int major, int minor, int patch) {
@@ -48,7 +49,7 @@ void _HUDEventCallback(void *target, void *refcon, IOHIDServiceRef service, IOHI
     static NSOperatingSystemVersion version = [[NSProcessInfo processInfo] operatingSystemVersion];
     if (version.majorVersion == 15 && version.minorVersion == 0 && version.patchVersion == 0) {
         NSString *deviceModel = mDeviceModel();
-        if (![deviceModel hasPrefix:@"iPhone13,"] && ![deviceModel hasPrefix:@"iPhone14,"]) {
+        if (![deviceModel hasPrefix:MD_OBF_STR("iPhone13,")] && ![deviceModel hasPrefix:MD_OBF_STR("iPhone14,")]) {
             isExactly15 = YES;
         }
     }
@@ -64,11 +65,13 @@ void _HUDEventCallback(void *target, void *refcon, IOHIDServiceRef service, IOHI
         static Class AXEventRepresentationCls = nil;
         static dispatch_once_t onceToken;
         dispatch_once(&onceToken, ^{
-            [[NSBundle bundleWithPath:@"/System/Library/PrivateFrameworks/AccessibilityUtilities.framework"] load];
-            AXEventRepresentationCls = objc_getClass("AXEventRepresentation");
+            [[NSBundle bundleWithPath:MD_OBF_STR("/System/Library/PrivateFrameworks/AccessibilityUtilities.framework")] load];
+            char axClsName[32];
+            MD_OBF_CSTR("AXEventRepresentation", axClsName);
+            AXEventRepresentationCls = objc_getClass(axClsName);
         });
 
-        AXEventRepresentation *rep = [AXEventRepresentationCls representationWithHIDEvent:event hidStreamIdentifier:@"UIApplicationEvents"];
+        AXEventRepresentation *rep = [AXEventRepresentationCls representationWithHIDEvent:event hidStreamIdentifier:MD_OBF_STR("UIApplicationEvents")];
 
         {
             void (^handleTouch)(void) = ^(void) {
@@ -115,7 +118,7 @@ extern "C" int HUDMainEntry(int argc, char *argv[])
             return UIApplicationMain(argc, argv, NSStringFromClass([MainApplication class]), NSStringFromClass([MainApplicationDelegate class]));
         }
 
-        if (strcmp(argv[1], "-hud") == 0)
+        if (strcmp(argv[1], oxorany("-hud")) == 0)
         {
             MDShieldEnforceIntegrityOrTerminate(0x0002u);
             MDShieldStartWatchdog();
@@ -150,7 +153,7 @@ extern "C" int HUDMainEntry(int argc, char *argv[])
             [UIApplication.sharedApplication __completeAndRunAsPlugin];
 
             static int _springboardBootToken;
-            notify_register_dispatch("SBSpringBoardDidLaunchNotification", &_springboardBootToken, dispatch_get_main_queue(), ^(int token) {
+            notify_register_dispatch(oxorany("SBSpringBoardDidLaunchNotification"), &_springboardBootToken, dispatch_get_main_queue(), ^(int token) {
                 notify_cancel(token);
 
                 notify_post(NOTIFY_DESTROY_HUD);

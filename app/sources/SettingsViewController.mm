@@ -16,8 +16,6 @@
 
 #import <SafariServices/SafariServices.h>
 
-static NSString *const kMDGameSessionKey = @"App_LocalHUDState";
-
 static BOOL MDCurrentDeviceIsSupported(void) {
     NSString *version = [[UIDevice currentDevice] systemVersion] ?: @"0";
     NSArray<NSString *> *parts = [version componentsSeparatedByString:@"."];
@@ -224,7 +222,7 @@ typedef NS_ENUM(NSInteger, SettingsSection) {
     _brandHeaderCard.layer.borderColor = lineCG;
     _brandIconWrap.layer.borderColor = lineCG;
     _brandAuraView.alpha = isDark ? 0.34f : 0.24f;
-    _themeBadgeLabel.text = isDark ? MDText(@"DARK", @"TỐI") : MDText(@"LIGHT", @"SÁNG");
+    _themeBadgeLabel.text = isDark ? MDText(MD_OBF_STR("DARK"), MD_OBF_STR("TỐI")) : MDText(MD_OBF_STR("LIGHT"), MD_OBF_STR("SÁNG"));
 }
 
 - (void)traitCollectionDidChange:(UITraitCollection *)previousTraitCollection {
@@ -234,7 +232,7 @@ typedef NS_ENUM(NSInteger, SettingsSection) {
 
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
-    self.title = MDText(@"Settings", @"Cài đặt");
+    self.title = MDText(MD_OBF_STR("Settings"), MD_OBF_STR("Cài đặt"));
     MDUIApplyNavigationBarStyle(self.navigationController.navigationBar);
     [self syncHeaderVisuals];
     [_tableView reloadData];
@@ -257,18 +255,18 @@ typedef NS_ENUM(NSInteger, SettingsSection) {
 
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
     switch (section) {
-        case SectionLicense:     return MDText(@"LICENSE", @"BẢN QUYỀN");
-        case SectionTweaks:      return MDText(@"CONFIGURATION", @"CẤU HÌNH");
-        case SectionPreferences: return MDText(@"APPEARANCE & LANGUAGE", @"GIAO DIỆN & NGÔN NGỮ");
-        case SectionSession:     return MDText(@"SESSION", @"PHIÊN CHẠY");
-        case SectionAbout:       return MDText(@"ABOUT", @"THÔNG TIN");
+        case SectionLicense:     return MDText(MD_OBF_STR("LICENSE"), MD_OBF_STR("BẢN QUYỀN"));
+        case SectionTweaks:      return MDText(MD_OBF_STR("CONFIGURATION"), MD_OBF_STR("CẤU HÌNH"));
+        case SectionPreferences: return MDText(MD_OBF_STR("APPEARANCE & LANGUAGE"), MD_OBF_STR("GIAO DIỆN & NGÔN NGỮ"));
+        case SectionSession:     return MDText(MD_OBF_STR("SESSION"), MD_OBF_STR("PHIÊN CHẠY"));
+        case SectionAbout:       return MDText(MD_OBF_STR("ABOUT"), MD_OBF_STR("THÔNG TIN"));
         default: return nil;
     }
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tableView
          cellForRowAtIndexPath:(NSIndexPath *)indexPath {
-    MDIconRowCell *cell = [tableView dequeueReusableCellWithIdentifier:@"row"
+    MDIconRowCell *cell = [tableView dequeueReusableCellWithIdentifier:MD_OBF_STR("row")
                                                         forIndexPath:indexPath];
     NSInteger row = indexPath.row;
 
@@ -277,10 +275,10 @@ typedef NS_ENUM(NSInteger, SettingsSection) {
             MDLicenseManager *lic = [MDLicenseManager shared];
             NSString *rem = [lic remainingDisplayString];
             NSString *sub = (lic.maxDevices > 0)
-                ? [NSString stringWithFormat:@"%@ · %ld %@", rem, (long)lic.maxDevices, MDText(@"devices", @"thiết bị")]
+                ? [NSString stringWithFormat:MD_OBF_STR("%@ · %ld %@"), rem, (long)lic.maxDevices, MDText(MD_OBF_STR("devices"), MD_OBF_STR("thiết bị"))]
                 : rem;
-            [cell applyIconNamed:@"key.fill" color:MDThemeAccent()];
-            [cell applyTitle:MDText(@"License", @"Bản quyền")
+            [cell applyIconNamed:MD_OBF_STR("key.fill") color:MDThemeAccent()];
+            [cell applyTitle:MDText(MD_OBF_STR("License"), MD_OBF_STR("Bản quyền"))
                      subtitle:sub
                         value:[lic maskedCurrentKey]
                  showsChevron:NO
@@ -290,23 +288,23 @@ typedef NS_ENUM(NSInteger, SettingsSection) {
 
         case SectionTweaks: {
             if (row == 0) {
-                [cell applyIconNamed:@"flame.fill" color:MDThemeOrange()];
-                [cell applyTitle:MDText(@"Target Game", @"Trò chơi mục tiêu")
+                [cell applyIconNamed:MD_OBF_STR("flame.fill") color:MDThemeOrange()];
+                [cell applyTitle:MDText(MD_OBF_STR("Target Game"), MD_OBF_STR("Trò chơi mục tiêu"))
                          subtitle:nil
-                            value:(GameTargetIsMax() ? @"Free Fire Max" : @"Free Fire Vn")
+                            value:(GameTargetIsMax() ? MD_OBF_STR("Free Fire Max") : MD_OBF_STR("Free Fire Vn"))
                      showsChevron:YES
                          tappable:YES];
             } else if (row == 1) {
                 BOOL espOn = ESPPrefsBool(MD_OBF_STR("EnableESP"), NO);
-                [cell applyIconNamed:@"slider.horizontal.3" color:MDThemeAccent()];
-                [cell applyTitle:MDText(@"ESP & Aim", @"ESP & Ngắm")
+                [cell applyIconNamed:MD_OBF_STR("slider.horizontal.3") color:MDThemeAccent()];
+                [cell applyTitle:MDText(MD_OBF_STR("ESP & Aim"), MD_OBF_STR("ESP & Ngắm"))
                          subtitle:nil
-                            value:(espOn ? MDText(@"ON", @"BẬT") : MDText(@"OFF", @"TẮT"))
+                            value:(espOn ? MDText(MD_OBF_STR("ON"), MD_OBF_STR("BẬT")) : MDText(MD_OBF_STR("OFF"), MD_OBF_STR("TẮT")))
                      showsChevron:YES
                          tappable:YES];
             } else {
-                [cell applyIconNamed:@"bolt.fill" color:MDThemePurple()];
-                [cell applyTitle:MDText(@"Launch Options", @"Tùy chọn khởi chạy")
+                [cell applyIconNamed:MD_OBF_STR("bolt.fill") color:MDThemePurple()];
+                [cell applyTitle:MDText(MD_OBF_STR("Launch Options"), MD_OBF_STR("Tùy chọn khởi chạy"))
                          subtitle:nil
                             value:nil
                      showsChevron:YES
@@ -326,20 +324,20 @@ typedef NS_ENUM(NSInteger, SettingsSection) {
                         isDark = (self.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark);
                     }
                 }
-                NSString *modeVal = MDText(@"System", @"Hệ thống");
-                if (mode == MDAppearanceModeLight) modeVal = MDText(@"Light", @"Sáng");
-                else if (mode == MDAppearanceModeDark) modeVal = MDText(@"Dark", @"Tối");
-                [cell applyIconNamed:(isDark ? @"moon.stars.fill" : @"sun.max.fill") color:MDThemeAccent()];
-                [cell applyTitle:MDText(@"Theme", @"Giao diện")
-                         subtitle:MDText(@"Light, Dark, or System", @"Trắng, Đen hoặc Theo máy")
+                NSString *modeVal = MDText(MD_OBF_STR("System"), MD_OBF_STR("Hệ thống"));
+                if (mode == MDAppearanceModeLight) modeVal = MDText(MD_OBF_STR("Light"), MD_OBF_STR("Sáng"));
+                else if (mode == MDAppearanceModeDark) modeVal = MDText(MD_OBF_STR("Dark"), MD_OBF_STR("Tối"));
+                [cell applyIconNamed:(isDark ? MD_OBF_STR("moon.stars.fill") : MD_OBF_STR("sun.max.fill")) color:MDThemeAccent()];
+                [cell applyTitle:MDText(MD_OBF_STR("Theme"), MD_OBF_STR("Giao diện"))
+                         subtitle:MDText(MD_OBF_STR("Light, Dark, or System"), MD_OBF_STR("Trắng, Đen hoặc Theo máy"))
                             value:modeVal
                      showsChevron:YES
                          tappable:YES];
             } else {
-                NSString *langVal = MDThemeIsVietnamese() ? @"Tiếng Việt" : @"English";
-                [cell applyIconNamed:@"globe" color:MDThemeBlue()];
-                [cell applyTitle:MDText(@"Language", @"Ngôn ngữ")
-                         subtitle:MDText(@"App interface language", @"Ngôn ngữ hiển thị ứng dụng")
+                NSString *langVal = MDThemeIsVietnamese() ? MD_OBF_STR("Tiếng Việt") : MD_OBF_STR("English");
+                [cell applyIconNamed:MD_OBF_STR("globe") color:MDThemeBlue()];
+                [cell applyTitle:MDText(MD_OBF_STR("Language"), MD_OBF_STR("Ngôn ngữ"))
+                         subtitle:MDText(MD_OBF_STR("App interface language"), MD_OBF_STR("Ngôn ngữ hiển thị ứng dụng"))
                             value:langVal
                      showsChevron:YES
                          tappable:YES];
@@ -350,7 +348,7 @@ typedef NS_ENUM(NSInteger, SettingsSection) {
         case SectionSession:
             if (row == 0) {
                 BOOL hudOn = IsESPSessionRunning();
-                [cell applyIconNamed:(hudOn ? @"stop.fill" : @"power")
+                [cell applyIconNamed:(hudOn ? MD_OBF_STR("stop.fill") : MD_OBF_STR("power"))
                                color:(hudOn ? MDThemeRed() : MDThemeMuted())];
                 [cell applyTitle:MDText(MD_OBF_STR("Stop ESP"), MD_OBF_STR("Dừng ESP"))
                          subtitle:(hudOn ? MDText(MD_OBF_STR("Session is active."), MD_OBF_STR("Phiên đang hoạt động."))
@@ -359,42 +357,42 @@ typedef NS_ENUM(NSInteger, SettingsSection) {
                      showsChevron:YES
                          tappable:YES];
             } else {
-                [cell applyIconNamed:@"paperplane.fill" color:MDThemeBlue()];
-                [cell applyTitle:MDText(@"Contact", @"Liên hệ") subtitle:nil value:nil showsChevron:YES tappable:YES];
+                [cell applyIconNamed:MD_OBF_STR("paperplane.fill") color:MDThemeBlue()];
+                [cell applyTitle:MDText(MD_OBF_STR("Contact"), MD_OBF_STR("Liên hệ")) subtitle:nil value:nil showsChevron:YES tappable:YES];
             }
             break;
 
         case SectionAbout: {
             NSDictionary *info = [NSBundle mainBundle].infoDictionary ?: @{};
             if (row == 0) {
-                NSString *ver = info[@"CFBundleShortVersionString"] ?: @"—";
-                NSString *bld = info[@"CFBundleVersion"] ?: @"—";
-                [cell applyIconNamed:@"number" color:MDThemeBlue()];
-                [cell applyTitle:MDText(@"Version", @"Phiên bản")
+                NSString *ver = info[MD_OBF_STR("CFBundleShortVersionString")] ?: @"—";
+                NSString *bld = info[MD_OBF_STR("CFBundleVersion")] ?: @"—";
+                [cell applyIconNamed:MD_OBF_STR("number") color:MDThemeBlue()];
+                [cell applyTitle:MDText(MD_OBF_STR("Version"), MD_OBF_STR("Phiên bản"))
                          subtitle:nil
-                            value:[NSString stringWithFormat:@"%@ (%@)", ver, bld]
+                            value:[NSString stringWithFormat:MD_OBF_STR("%@ (%@)"), ver, bld]
                      showsChevron:NO
                          tappable:NO];
             } else if (row == 1) {
-                [cell applyIconNamed:@"shippingbox.fill" color:MDThemeMuted()];
-                [cell applyTitle:MDText(@"Bundle", @"Mã gói")
+                [cell applyIconNamed:MD_OBF_STR("shippingbox.fill") color:MDThemeMuted()];
+                [cell applyTitle:MDText(MD_OBF_STR("Bundle"), MD_OBF_STR("Mã gói"))
                          subtitle:nil
-                            value:(info[@"CFBundleIdentifier"] ?: @"—")
+                            value:(info[MD_OBF_STR("CFBundleIdentifier")] ?: @"—")
                      showsChevron:NO
                          tappable:NO];
             } else if (row == 2) {
-                [cell applyIconNamed:@"checkmark.seal.fill" color:MDThemeGreen()];
-                [cell applyTitle:MDText(@"Supported", @"Hỗ trợ")
-                         subtitle:@"iPhone: iOS 17.0–18.7.1, 26.0–26.0.1, 27.0.1–27.2.1"
+                [cell applyIconNamed:MD_OBF_STR("checkmark.seal.fill") color:MDThemeGreen()];
+                [cell applyTitle:MDText(MD_OBF_STR("Supported"), MD_OBF_STR("Hỗ trợ"))
+                         subtitle:MD_OBF_STR("iPhone: iOS 17.0–18.7.1, 26.0–26.0.1, 27.0.1–27.2.1")
                             value:nil
                      showsChevron:NO
                          tappable:NO];
             } else {
                 BOOL ok = MDCurrentDeviceIsSupported();
-                [cell applyIconNamed:@"iphone" color:(ok ? MDThemeGreen() : MDThemeRed())];
-                [cell applyTitle:MDText(@"Current Device", @"Thiết bị hiện tại")
-                         subtitle:[NSString stringWithFormat:@"%@ · iOS %@",
-                                   (ok ? MDText(@"Supported", @"Được hỗ trợ") : MDText(@"Not supported", @"Không hỗ trợ")),
+                [cell applyIconNamed:MD_OBF_STR("iphone") color:(ok ? MDThemeGreen() : MDThemeRed())];
+                [cell applyTitle:MDText(MD_OBF_STR("Current Device"), MD_OBF_STR("Thiết bị hiện tại"))
+                         subtitle:[NSString stringWithFormat:MD_OBF_STR("%@ · iOS %@"),
+                                   (ok ? MDText(MD_OBF_STR("Supported"), MD_OBF_STR("Được hỗ trợ")) : MDText(MD_OBF_STR("Not supported"), MD_OBF_STR("Không hỗ trợ"))),
                                    [[UIDevice currentDevice] systemVersion]]
                             value:nil
                      showsChevron:NO
@@ -409,24 +407,24 @@ typedef NS_ENUM(NSInteger, SettingsSection) {
 static void MDPresentThemeSheet(SettingsViewController *vc, UITableView *tv, NSIndexPath *indexPath) {
     MDAppearanceMode cur = MDThemeAppearanceMode();
     UIAlertController *sheet = [UIAlertController
-        alertControllerWithTitle:MDText(@"Appearance", @"Chọn giao diện")
-                         message:MDText(@"Choose Light, Dark, or follow iOS.", @"Chọn giao diện Trắng, Đen hoặc Theo máy.")
+        alertControllerWithTitle:MDText(MD_OBF_STR("Appearance"), MD_OBF_STR("Chọn giao diện"))
+                         message:MDText(MD_OBF_STR("Choose Light, Dark, or follow iOS."), MD_OBF_STR("Chọn giao diện Trắng, Đen hoặc Theo máy."))
                   preferredStyle:UIAlertControllerStyleActionSheet];
     NSArray<NSArray *> *opts = @[
-        @[ @(MDAppearanceModeSystem), MDText(@"System (Auto)", @"Theo hệ thống") ],
-        @[ @(MDAppearanceModeLight),  MDText(@"Light (White)", @"Trắng (Sáng)") ],
-        @[ @(MDAppearanceModeDark),   MDText(@"Dark (Black)", @"Đen (Tối)") ],
+        @[ @(MDAppearanceModeSystem), MDText(MD_OBF_STR("System (Auto)"), MD_OBF_STR("Theo hệ thống")) ],
+        @[ @(MDAppearanceModeLight),  MDText(MD_OBF_STR("Light (White)"), MD_OBF_STR("Trắng (Sáng)")) ],
+        @[ @(MDAppearanceModeDark),   MDText(MD_OBF_STR("Dark (Black)"), MD_OBF_STR("Đen (Tối)")) ],
     ];
     for (NSArray *o in opts) {
         MDAppearanceMode m = (MDAppearanceMode)[o[0] integerValue];
-        NSString *label = (m == cur) ? [NSString stringWithFormat:@"✓ %@", o[1]] : o[1];
+        NSString *label = (m == cur) ? [NSString stringWithFormat:MD_OBF_STR("✓ %@"), o[1]] : o[1];
         [sheet addAction:[UIAlertAction actionWithTitle:label
                                                   style:UIAlertActionStyleDefault
                                                 handler:^(__unused UIAlertAction *a) {
             MDThemeSetAppearanceMode(m);
         }]];
     }
-    [sheet addAction:[UIAlertAction actionWithTitle:MDText(@"Cancel", @"Hủy")
+    [sheet addAction:[UIAlertAction actionWithTitle:MDText(MD_OBF_STR("Cancel"), MD_OBF_STR("Hủy"))
                                               style:UIAlertActionStyleCancel
                                             handler:nil]];
     if (sheet.popoverPresentationController) {
@@ -440,23 +438,23 @@ static void MDPresentThemeSheet(SettingsViewController *vc, UITableView *tv, NSI
 static void MDPresentLanguageSheet(SettingsViewController *vc, UITableView *tv, NSIndexPath *indexPath) {
     MDLanguageMode cur = MDThemeLanguageMode();
     UIAlertController *sheet = [UIAlertController
-        alertControllerWithTitle:MDText(@"Language", @"Chọn ngôn ngữ")
-                         message:MDText(@"Choose interface language.", @"Chọn ngôn ngữ hiển thị.")
+        alertControllerWithTitle:MDText(MD_OBF_STR("Language"), MD_OBF_STR("Chọn ngôn ngữ"))
+                         message:MDText(MD_OBF_STR("Choose interface language."), MD_OBF_STR("Chọn ngôn ngữ hiển thị."))
                   preferredStyle:UIAlertControllerStyleActionSheet];
     NSArray<NSArray *> *opts = @[
-        @[ @(MDLanguageModeEnglish),    @"English" ],
-        @[ @(MDLanguageModeVietnamese), @"Tiếng Việt" ],
+        @[ @(MDLanguageModeEnglish),    MD_OBF_STR("English") ],
+        @[ @(MDLanguageModeVietnamese), MD_OBF_STR("Tiếng Việt") ],
     ];
     for (NSArray *o in opts) {
         MDLanguageMode m = (MDLanguageMode)[o[0] integerValue];
-        NSString *label = (m == cur) ? [NSString stringWithFormat:@"✓ %@", o[1]] : o[1];
+        NSString *label = (m == cur) ? [NSString stringWithFormat:MD_OBF_STR("✓ %@"), o[1]] : o[1];
         [sheet addAction:[UIAlertAction actionWithTitle:label
                                                   style:UIAlertActionStyleDefault
                                                 handler:^(__unused UIAlertAction *a) {
             MDThemeSetLanguageMode(m);
         }]];
     }
-    [sheet addAction:[UIAlertAction actionWithTitle:MDText(@"Cancel", @"Hủy")
+    [sheet addAction:[UIAlertAction actionWithTitle:MDText(MD_OBF_STR("Cancel"), MD_OBF_STR("Hủy"))
                                               style:UIAlertActionStyleCancel
                                             handler:nil]];
     if (sheet.popoverPresentationController) {
@@ -508,7 +506,7 @@ static void MDPresentLanguageSheet(SettingsViewController *vc, UITableView *tv, 
 
 - (void)confirmStopESP {
     if (!IsESPSessionRunning()) {
-        [MDLog appendLine:@"— Nothing to stop, no session is running."];
+        [MDLog appendLine:MD_OBF_STR("— Nothing to stop, no session is running.")];
         [_tableView reloadData];
         return;
     }
@@ -518,7 +516,7 @@ static void MDPresentLanguageSheet(SettingsViewController *vc, UITableView *tv, 
                                             message:MDText(MD_OBF_STR("ESP is running. Stop it?"), MD_OBF_STR("ESP đang chạy. Bạn muốn dừng?"))
                                      preferredStyle:UIAlertControllerStyleAlert];
 
-    [alert addAction:[UIAlertAction actionWithTitle:MDText(@"Cancel", @"Hủy")
+    [alert addAction:[UIAlertAction actionWithTitle:MDText(MD_OBF_STR("Cancel"), MD_OBF_STR("Hủy"))
                                               style:UIAlertActionStyleCancel
                                             handler:nil]];
 
@@ -533,9 +531,9 @@ static void MDPresentLanguageSheet(SettingsViewController *vc, UITableView *tv, 
 }
 
 - (void)stopESP {
-    [MDLog appendLine:@"— Stopping session (from Settings)."];
+    [MDLog appendLine:MD_OBF_STR("— Stopping session (from Settings).")];
     StopESPSession();
-    ESPPrefsSetBool(kMDGameSessionKey, NO);
+    ESPPrefsSetBool(MD_OBF_STR("App_LocalHUDState"), NO);
     ESPPrefsSync();
     [MDLog appendLine:MD_OBF_STR("OK Session stopped.")];
     [_tableView reloadData];
@@ -545,17 +543,15 @@ static void MDPresentLanguageSheet(SettingsViewController *vc, UITableView *tv, 
 
 - (void)contact {
     if (!MDBrandShowContact()) return;
-    NSString *handle = MDBrandContactHandle();
-    if (handle.length == 0) return;
-    NSURL *appURL = [NSURL URLWithString:
-        [NSString stringWithFormat:@"%@%@", MD_OBF_STR("tg://resolve?domain="), handle]];
+    NSString *appStr = MDBrandContactAppURL();
+    NSString *webStr = MDBrandContactWebURL();
+    NSURL *appURL = appStr.length ? [NSURL URLWithString:appStr] : nil;
     if (appURL && [[UIApplication sharedApplication] canOpenURL:appURL]) {
         [[UIApplication sharedApplication] openURL:appURL options:@{} completionHandler:nil];
         return;
     }
 
-    NSURL *webURL = [NSURL URLWithString:
-        [NSString stringWithFormat:@"%@%@", MD_OBF_STR("https://t.me/"), handle]];
+    NSURL *webURL = webStr.length ? [NSURL URLWithString:webStr] : nil;
     if (!webURL) return;
     if (@available(iOS 15.0, *)) {
         [self presentViewController:[[SFSafariViewController alloc] initWithURL:webURL]

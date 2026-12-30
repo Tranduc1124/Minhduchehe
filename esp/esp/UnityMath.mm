@@ -1,5 +1,6 @@
 #import "UnityMath.h"
 #import "offset.h"
+#import "MDShield.h"
 #import <QuartzCore/QuartzCore.h>
 #include "TransformTraversal.h"
 #include <cmath>
@@ -152,7 +153,7 @@ static NSString *NickStringByStrippingIcons(NSString *s) {
         NSString *t = [out stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
         return t.length ? t : @"";
     } @catch (id exception) {
-        return @"Player";
+        return MD_OBF_STR("Player");
     }
 }
 
@@ -192,6 +193,6 @@ NSString *GetNickName(uint64_t PawnObject) {
         gNickCache[PawnObject] = {result, now + 3.0};
         return result;
     } @catch (id exception) {
-        return @"Player";
+        return MD_OBF_STR("Player");
     }
 }

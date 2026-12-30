@@ -22,6 +22,7 @@
 #import <UIKit/UIKit.h>
 #import <CoreText/CoreText.h>
 #import <notify.h>
+#include "oxorany_include.h"
 #include <stdlib.h>
 #include <sys/mman.h>
 #include <string>
@@ -941,7 +942,7 @@ static inline bool SilentIsCGKJLKPMGDJ(uint64_t obj) {
     if (!isVaildPtr(obj)) return false;
     uint64_t klass = 0;
     if (!SilentReadAny(obj, klass) || !isVaildPtr(klass)) return false;
-    return SilentTextEquals(klass + 0x10, "CGKJLKPMGDJ");
+    return SilentTextEquals(klass + 0x10, oxorany("CGKJLKPMGDJ"));
 }
 
 static inline Vector3 ResolveSilentAimWorldPos(uint64_t pawn, int posMode) {
@@ -1024,7 +1025,7 @@ static inline bool SilentInspectInfoClass(uint64_t aimingInfo,
     if (klass != lastKlass || (nowMs - lastMs) >= 1000ULL) {
         g_lastProbedInfoKlass.store(klass, std::memory_order_relaxed);
         g_lastProbedInfoKlassMs.store(nowMs, std::memory_order_relaxed);
-        if (SilentCheckTextEquals(klass + 0x10, "JNHPMNJDKEN") == SilentClassCheckResult::Match) {
+        if (SilentCheckTextEquals(klass + 0x10, oxorany("JNHPMNJDKEN")) == SilentClassCheckResult::Match) {
             g_verifiedCGKJLKPMGDJKlass.store(klass, std::memory_order_relaxed);
             outNameVerified = true;
         }
@@ -4023,11 +4024,11 @@ void ESPSyncFromPrefs(void) {
     }
     // Aimbot, Aim Assist, Silent are independent pipelines.
 
-    isFastReload = ESPPrefsBool(@"FastReload", NO);
-    fastReloadSpeed = ESPPrefsFloat(@"FastReloadSpeed", 1.0f);
+    isFastReload = ESPPrefsBool(MD_OBF_STR("FastReload"), NO);
+    fastReloadSpeed = ESPPrefsFloat(MD_OBF_STR("FastReloadSpeed"), 1.0f);
     // Legacy: force-off removed InstantHeal / Fast Weapon Switch prefs.
-    if (ESPPrefsBool(@"InstantHeal", NO)) ESPPrefsSetBool(@"InstantHeal", NO);
-    if (ESPPrefsBool(@"FastWeaponSwitch", NO)) ESPPrefsSetBool(@"FastWeaponSwitch", NO);
+    if (ESPPrefsBool(MD_OBF_STR("InstantHeal"), NO)) ESPPrefsSetBool(MD_OBF_STR("InstantHeal"), NO);
+    if (ESPPrefsBool(MD_OBF_STR("FastWeaponSwitch"), NO)) ESPPrefsSetBool(MD_OBF_STR("FastWeaponSwitch"), NO);
     // CamPC is gone, not just unexposed. It wrote a float at (pawn + 0x628) + 0x70,
     // where 0x628 is read as a pointer by other code in this file and the offset
     // had no provenance of its own — the same shape of guess that wrote
@@ -4039,13 +4040,13 @@ void ESPSyncFromPrefs(void) {
 
     aimMode = 1;
     triggerMode = 0;
-    aimPosition = (int)ESPPrefsFloat(@"AimPos", 0.0f);
+    aimPosition = (int)ESPPrefsFloat(MD_OBF_STR("AimPos"), 0.0f);
     if (aimPosition < 0) aimPosition = 0;
     if (aimPosition > 2) aimPosition = 2;
-    headshotRate = ESPPrefsFloat(@"HeadshotRate", 100.0f);
+    headshotRate = ESPPrefsFloat(MD_OBF_STR("HeadshotRate"), 100.0f);
     if (headshotRate < 0.0f) headshotRate = 0.0f;
     if (headshotRate > 100.0f) headshotRate = 100.0f;
-    aimTargetMode = (int)ESPPrefsFloat(@"AimTargetMode", 0.0f);
+    aimTargetMode = (int)ESPPrefsFloat(MD_OBF_STR("AimTargetMode"), 0.0f);
 
     // The aim radius and the ring radius are one setting, read from one pref.
     //
@@ -4058,11 +4059,11 @@ void ESPSyncFromPrefs(void) {
     // Fov is only a fallback, never a write: it is the old in-game menu's slider,
     // so an install that has it and has never touched the app screen keeps working
     // exactly as before, and nothing here migrates one into the other.
-    id sizeVal = AppSettingsObjectForKey(@"FovSize");
+    id sizeVal = AppSettingsObjectForKey(MD_OBF_STR("FovSize"));
     if ([sizeVal isKindOfClass:[NSNumber class]]) {
         aimFov = [(NSNumber *)sizeVal floatValue];
     } else {
-        aimFov = ESPPrefsFloat(@"Fov", 120.0f);
+        aimFov = ESPPrefsFloat(MD_OBF_STR("Fov"), 120.0f);
     }
     // The ring's own clamp, spelled the same way (fovSize, a few hundred lines
     // up), so the two can never disagree about what the number means.
@@ -4073,12 +4074,12 @@ void ESPSyncFromPrefs(void) {
     if (isAimSilent) fovSize = aimFov;
 
     // Prefer AimDistance. Migrate old builds that stored aim range under "Distance" as a float > 1.
-    aimDistance = ESPPrefsFloat(@"AimDistance", -1.0f);
+    aimDistance = ESPPrefsFloat(MD_OBF_STR("AimDistance"), -1.0f);
     if (aimDistance < 0.0f) {
-        id legacy = AppSettingsObjectForKey(@"Distance");
+        id legacy = AppSettingsObjectForKey(MD_OBF_STR("Distance"));
         if ([legacy isKindOfClass:[NSNumber class]] && [(NSNumber *)legacy floatValue] > 1.5f) {
             aimDistance = [(NSNumber *)legacy floatValue];
-            ESPPrefsSetFloat(@"AimDistance", aimDistance);
+            ESPPrefsSetFloat(MD_OBF_STR("AimDistance"), aimDistance);
         } else {
             aimDistance = 200.0f;
         }
@@ -4087,13 +4088,13 @@ void ESPSyncFromPrefs(void) {
 
     aimSpeed = 1.0f;
 
-    espDistanceLimit = ESPPrefsFloat(@"EspDistanceLimit", 150.0f);
+    espDistanceLimit = ESPPrefsFloat(MD_OBF_STR("EspDistanceLimit"), 150.0f);
     if (espDistanceLimit < 10.0f) espDistanceLimit = 150.0f;
 
-   s_setNameEnabledGlobal = ESPPrefsBool(@"SetName", NO);
+   s_setNameEnabledGlobal = ESPPrefsBool(MD_OBF_STR("SetName"), NO);
 
     NSString *customDefault = MDBrandDisplayName();
-    NSString *newName = AppSettingsObjectForKey(@"CustomName");
+    NSString *newName = AppSettingsObjectForKey(MD_OBF_STR("CustomName"));
     // Migrate old default names to active brand.
     if (![newName isKindOfClass:[NSString class]] || ((NSString *)newName).length == 0 ||
         [newName containsString:MD_OBF_STR("thanhhoa")] || [newName containsString:MD_OBF_STR("Thanhhoa")] ||
@@ -4101,14 +4102,14 @@ void ESPSyncFromPrefs(void) {
         [newName isEqualToString:MD_OBF_STR("MINDO")] ||
         [newName isEqualToString:MD_OBF_STR("MINDO X VANHDZ")]) {
         newName = customDefault;
-        AppSettingsSetObject(@"CustomName", customDefault);
+        AppSettingsSetObject(MD_OBF_STR("CustomName"), customDefault);
     }
 
     if (![newName isEqualToString:s_customNameGlobal]) {
         s_customNameGlobal = newName;
     }
 
-    int menuStyle = (int)ESPPrefsFloat(@"MenuLayoutStyle", 0.0f);
+    int menuStyle = (int)ESPPrefsFloat(MD_OBF_STR("MenuLayoutStyle"), 0.0f);
     if (menuStyle == 1) {
         isEspBot = YES;
         isAimIgnoreBot = NO;
@@ -4116,32 +4117,32 @@ void ESPSyncFromPrefs(void) {
         isEspCheckVisible = YES;
     }
 
-    boxThick = ESPPrefsFloat(@"BoxThickness", 0.7f);
-    boxR = ESPPrefsFloat(@"BoxColorR", 0.0f); boxG = ESPPrefsFloat(@"BoxColorG", 1.0f); boxB = ESPPrefsFloat(@"BoxColorB", 0.0f);
-    boxColorMode = (int)ESPPrefsFloat(@"BoxColorMode", 0.0f);
+    boxThick = ESPPrefsFloat(MD_OBF_STR("BoxThickness"), 0.7f);
+    boxR = ESPPrefsFloat(MD_OBF_STR("BoxColorR"), 0.0f); boxG = ESPPrefsFloat(MD_OBF_STR("BoxColorG"), 1.0f); boxB = ESPPrefsFloat(MD_OBF_STR("BoxColorB"), 0.0f);
+    boxColorMode = (int)ESPPrefsFloat(MD_OBF_STR("BoxColorMode"), 0.0f);
     if (boxColorMode < 0) boxColorMode = 0;
     if (boxColorMode > 1) boxColorMode = 1;
 
-    boneThick = ESPPrefsFloat(@"BoneThickness", 1.0f);
-    boneR = ESPPrefsFloat(@"BoneColorR", 0.0f); boneG = ESPPrefsFloat(@"BoneColorG", 1.0f); boneB = ESPPrefsFloat(@"BoneColorB", 0.0f);
-    boneColorMode = (int)ESPPrefsFloat(@"BoneColorMode", 0.0f);
+    boneThick = ESPPrefsFloat(MD_OBF_STR("BoneThickness"), 1.0f);
+    boneR = ESPPrefsFloat(MD_OBF_STR("BoneColorR"), 0.0f); boneG = ESPPrefsFloat(MD_OBF_STR("BoneColorG"), 1.0f); boneB = ESPPrefsFloat(MD_OBF_STR("BoneColorB"), 0.0f);
+    boneColorMode = (int)ESPPrefsFloat(MD_OBF_STR("BoneColorMode"), 0.0f);
     if (boneColorMode < 0) boneColorMode = 0;
     if (boneColorMode > 1) boneColorMode = 1;
 
-    lineThick = ESPPrefsFloat(@"LineThickness", 1.0f);
-    lineR = ESPPrefsFloat(@"LineColorR", 0.0f); lineG = ESPPrefsFloat(@"LineColorG", 1.0f); lineB = ESPPrefsFloat(@"LineColorB", 0.0f);
-    lineColorMode = (int)ESPPrefsFloat(@"LineColorMode", 0.0f);
+    lineThick = ESPPrefsFloat(MD_OBF_STR("LineThickness"), 1.0f);
+    lineR = ESPPrefsFloat(MD_OBF_STR("LineColorR"), 0.0f); lineG = ESPPrefsFloat(MD_OBF_STR("LineColorG"), 1.0f); lineB = ESPPrefsFloat(MD_OBF_STR("LineColorB"), 0.0f);
+    lineColorMode = (int)ESPPrefsFloat(MD_OBF_STR("LineColorMode"), 0.0f);
     if (lineColorMode < 0) lineColorMode = 0;
     if (lineColorMode > 1) lineColorMode = 1;
 
-    fovThick = ESPPrefsFloat(@"FovThickness", 0.6f);
-    fovR = ESPPrefsFloat(@"FovColorR", 0.0f); fovG = ESPPrefsFloat(@"FovColorG", 1.0f); fovB = ESPPrefsFloat(@"FovColorB", 0.0f);
-    fovColorMode = (int)ESPPrefsFloat(@"FovColorMode", 0.0f);
+    fovThick = ESPPrefsFloat(MD_OBF_STR("FovThickness"), 0.6f);
+    fovR = ESPPrefsFloat(MD_OBF_STR("FovColorR"), 0.0f); fovG = ESPPrefsFloat(MD_OBF_STR("FovColorG"), 1.0f); fovB = ESPPrefsFloat(MD_OBF_STR("FovColorB"), 0.0f);
+    fovColorMode = (int)ESPPrefsFloat(MD_OBF_STR("FovColorMode"), 0.0f);
     if (fovColorMode < 0) fovColorMode = 0;
     if (fovColorMode > 1) fovColorMode = 1;
 
-    aimAssistThick = ESPPrefsFloat(@"AimAssistThickness", 0.85f);
-    aimAssistR = ESPPrefsFloat(@"AimAssistColorR", 1.0f); aimAssistG = ESPPrefsFloat(@"AimAssistColorG", 1.0f); aimAssistB = ESPPrefsFloat(@"AimAssistColorB", 1.0f);
+    aimAssistThick = ESPPrefsFloat(MD_OBF_STR("AimAssistThickness"), 0.85f);
+    aimAssistR = ESPPrefsFloat(MD_OBF_STR("AimAssistColorR"), 1.0f); aimAssistG = ESPPrefsFloat(MD_OBF_STR("AimAssistColorG"), 1.0f); aimAssistB = ESPPrefsFloat(MD_OBF_STR("AimAssistColorB"), 1.0f);
 }
 
 @interface HTHESPSecureWrapper : UITextField
@@ -4712,22 +4713,22 @@ static inline uint64_t ESPPhaseNowUS(void) {
                 (now - s_lastColorPref > (anyRainbow ? 0.033 : 0.12));
             if (refreshColorPrefs) {
                 s_lastColorPref = now;
-                s_liveBoxMode  = (int)ESPPrefsFloat(@"BoxColorMode",  (float)boxColorMode);
-                s_liveLineMode = (int)ESPPrefsFloat(@"LineColorMode", (float)lineColorMode);
-                s_liveBoneMode = (int)ESPPrefsFloat(@"BoneColorMode", (float)boneColorMode);
-                s_liveFovMode  = (int)ESPPrefsFloat(@"FovColorMode",  (float)fovColorMode);
-                s_liveBoxR = ESPPrefsFloat(@"BoxColorR", boxR);
-                s_liveBoxG = ESPPrefsFloat(@"BoxColorG", boxG);
-                s_liveBoxB = ESPPrefsFloat(@"BoxColorB", boxB);
-                s_liveLineR = ESPPrefsFloat(@"LineColorR", lineR);
-                s_liveLineG = ESPPrefsFloat(@"LineColorG", lineG);
-                s_liveLineB = ESPPrefsFloat(@"LineColorB", lineB);
-                s_liveBoneR = ESPPrefsFloat(@"BoneColorR", boneR);
-                s_liveBoneG = ESPPrefsFloat(@"BoneColorG", boneG);
-                s_liveBoneB = ESPPrefsFloat(@"BoneColorB", boneB);
-                s_liveFovR = ESPPrefsFloat(@"FovColorR", fovR);
-                s_liveFovG = ESPPrefsFloat(@"FovColorG", fovG);
-                s_liveFovB = ESPPrefsFloat(@"FovColorB", fovB);
+                s_liveBoxMode  = (int)ESPPrefsFloat(MD_OBF_STR("BoxColorMode"),  (float)boxColorMode);
+                s_liveLineMode = (int)ESPPrefsFloat(MD_OBF_STR("LineColorMode"), (float)lineColorMode);
+                s_liveBoneMode = (int)ESPPrefsFloat(MD_OBF_STR("BoneColorMode"), (float)boneColorMode);
+                s_liveFovMode  = (int)ESPPrefsFloat(MD_OBF_STR("FovColorMode"),  (float)fovColorMode);
+                s_liveBoxR = ESPPrefsFloat(MD_OBF_STR("BoxColorR"), boxR);
+                s_liveBoxG = ESPPrefsFloat(MD_OBF_STR("BoxColorG"), boxG);
+                s_liveBoxB = ESPPrefsFloat(MD_OBF_STR("BoxColorB"), boxB);
+                s_liveLineR = ESPPrefsFloat(MD_OBF_STR("LineColorR"), lineR);
+                s_liveLineG = ESPPrefsFloat(MD_OBF_STR("LineColorG"), lineG);
+                s_liveLineB = ESPPrefsFloat(MD_OBF_STR("LineColorB"), lineB);
+                s_liveBoneR = ESPPrefsFloat(MD_OBF_STR("BoneColorR"), boneR);
+                s_liveBoneG = ESPPrefsFloat(MD_OBF_STR("BoneColorG"), boneG);
+                s_liveBoneB = ESPPrefsFloat(MD_OBF_STR("BoneColorB"), boneB);
+                s_liveFovR = ESPPrefsFloat(MD_OBF_STR("FovColorR"), fovR);
+                s_liveFovG = ESPPrefsFloat(MD_OBF_STR("FovColorG"), fovG);
+                s_liveFovB = ESPPrefsFloat(MD_OBF_STR("FovColorB"), fovB);
             }
 
             float wantBoxR = 1.0f, wantBoxG = 1.0f, wantBoxB = 1.0f, wantBoxW = 0.7f;
@@ -5351,7 +5352,7 @@ static void EspEmitStatusLine(void) {
     if (!buffers || Moudule_Base == 0 || Moudule_Base == (uint64_t)-1) {
         SilentAimClearTarget();
         AimLockClear();
-        DIAG_EARLY(@"no-base");
+        DIAG_EARLY(MD_OBF_STR("no-base"));
         return stats;
     }
 
@@ -5414,7 +5415,7 @@ static void EspEmitStatusLine(void) {
             // exactly what a match ending does. Without this the dark plate stays
             // on screen for the rest of the session.
             SBClearESPNameLayers();
-            NSLog(@"[PUSH-FLUSH] left match 0x%llx — page cache dropped, locks and names cleared",
+            NSLog(MD_OBF_STR("[PUSH-FLUSH] left match 0x%llx — page cache dropped, locks and names cleared"),
                   (unsigned long long)left);
         } else if (live) {
             s_lastLiveMatch = match;
@@ -5428,14 +5429,14 @@ static void EspEmitStatusLine(void) {
         if (++s_lobbyLog % 300 == 1) {
             NSLog(MD_OBF_STR("[ESP] Lobby mode: waiting for match..."));
         }
-        DIAG_EARLY(@"lobby");
+        DIAG_EARLY(MD_OBF_STR("lobby"));
         return stats;
     }
 
     if (!isVaildPtr(camera) || !isVaildPtr(match)) {
         SilentAimClearTarget();
         AimLockClear();
-        DIAG_EARLY(@"loading-match");
+        DIAG_EARLY(MD_OBF_STR("loading-match"));
         return stats;
     }
 
@@ -5607,7 +5608,7 @@ static void EspEmitStatusLine(void) {
             CFTimeInterval nowD = CACurrentMediaTime();
             if (nowD - s_lastDiag > 5.0) {
                 s_lastDiag = nowD;
-                NSLog(@"[DIAG] pawn=%llu alive=%d",
+                NSLog(MD_OBF_STR("[DIAG] pawn=%llu alive=%d"),
                       (unsigned long long)myPawnObject, (int)(isVaildPtr(myPawnObject) && get_CurHP(myPawnObject) > 0));
 
                 // Is the view matrix actually LIVE? Print the first row and the
@@ -5617,18 +5618,18 @@ static void EspEmitStatusLine(void) {
                 {
                     float m[16];
                     if (GetViewMatrixInto(camera, m)) {
-                        NSLog(@"[DIAG] VP m0=%.4f m1=%.4f m2=%.4f m3=%.4f m12=%.4f m15=%.4f",
+                        NSLog(MD_OBF_STR("[DIAG] VP m0=%.4f m1=%.4f m2=%.4f m3=%.4f m12=%.4f m15=%.4f"),
                               m[0], m[1], m[2], m[3], m[12], m[15]);
                     } else {
-                        NSLog(@"[DIAG] VP FAILED for camera=0x%llx",
+                        NSLog(MD_OBF_STR("[DIAG] VP FAILED for camera=0x%llx"),
                               (unsigned long long)camera);
                     }
                 }
                 kernel_boot_log_fn logFn = kernelBootLog;
                 if (logFn) {
                     NSString *line = [NSString stringWithFormat:
-                        @"[diag] pawn=%@",
-                        isVaildPtr(myPawnObject) ? @"ok" : @"nil"];
+                        MD_OBF_STR("[diag] pawn=%@"),
+                        isVaildPtr(myPawnObject) ? MD_OBF_STR("ok") : MD_OBF_STR("nil")];
                     dispatch_async(dispatch_get_main_queue(), ^{ logFn(line); });
                 }
             }
@@ -6852,8 +6853,7 @@ static void EspEmitStatusLine(void) {
                 CGPathAddArc(tempArc, NULL, edgeX, edgeY, radius, startAngle, endAngle, false);
                 CGPathAddPath(targetArc, NULL, tempArc);
                 CGPathRelease(tempArc);
-                NSData *distTextBytes = [@"[%dM]" dataUsingEncoding:NSUTF8StringEncoding];
-                NSString *distTextFormat = [[NSString alloc] initWithData:distTextBytes encoding:NSUTF8StringEncoding];
+                NSString *distTextFormat = MD_OBF_STR("[%dM]");
                 NSString *distText = [NSString stringWithFormat:distTextFormat, (int)s.dis];
                 CGRect textFrame = CGRectMake(edgeX - radius, edgeY - 4.5f, radius * 2.0f, 10.0f);
                 ESPViewAddTextCallback((__bridge void *)self, distText, textFrame, [UIColor whiteColor], 8.0f, NO);
