@@ -1415,19 +1415,77 @@ void SBoardMenuBuildLocked(uint64_t windowScene, const double bounds[4]) {
         g_portH = MAX(bounds[2], bounds[3]);
     }
 
+    uint64_t app = r_msg2_main(r_class("UIApplication"), "sharedApplication", 0, 0, 0, 0);
+    if (!r_is_objc_ptr(app)) return;
+
+    // Detach any orphaned SpringBoard menu window left from an earlier crash/rebuild.
+    uint64_t assocKey = r_sel("mdSbMenuWindow");
+    if (assocKey) {
+        uint64_t prevWin = r_dlsym_call(R_TIMEOUT, "objc_getAssociatedObject", app, assocKey, 0,0,0,0,0,0);
+        if (r_is_objc_ptr(prevWin)) {
+            r_msg2_main(prevWin, "setHidden:", 1, 0, 0, 0);
+            r_msg2_main(prevWin, "setUserInteractionEnabled:", 0, 0, 0, 0);
+            if (r_responds_main(prevWin, "setWindowScene:")) {
+                r_msg2_main(prevWin, "setWindowScene:", 0, 0, 0, 0);
+            }
+            r_dlsym_call(R_TIMEOUT, "objc_setAssociatedObject", app, assocKey, 0, 1, 0,0,0,0);
+        }
+    }
+
+    // Ensure a valid UIWindowScene before initializing SBFTouchPassThroughWindow:
+    // on iOS 27.2, -[SBFTouchPassThroughWindow initWithFrame:] throws NSException.
+    if (!r_is_objc_ptr(windowScene)) {
+        uint64_t keyWin = r_msg2_main(app, "keyWindow", 0, 0, 0, 0);
+        if (r_is_objc_ptr(keyWin)) {
+            windowScene = r_msg2_main(keyWin, "windowScene", 0, 0, 0, 0);
+        }
+        if (!r_is_objc_ptr(windowScene)) {
+            uint64_t scenes = r_msg2_main(app, "connectedScenes", 0, 0, 0, 0);
+            uint64_t arr = r_is_objc_ptr(scenes) ? r_msg2_main(scenes, "allObjects", 0, 0, 0, 0) : 0;
+            uint64_t cnt = r_is_objc_ptr(arr) ? r_msg2_main(arr, "count", 0, 0, 0, 0) : 0;
+            uint64_t clsWS = r_class("UIWindowScene");
+            for (uint64_t si = 0; si < cnt && si < 16; si++) {
+                uint64_t cand = r_msg2_main(arr, "objectAtIndex:", si, 0, 0, 0);
+                if (!r_is_objc_ptr(cand)) continue;
+                if (r_is_objc_ptr(clsWS) && !r_msg2_main(cand, "isKindOfClass:", clsWS, 0, 0, 0)) continue;
+                if (!r_is_objc_ptr(windowScene)) windowScene = cand;
+                if (r_msg2_main(cand, "activationState", 0, 0, 0, 0) == 0) {
+                    windowScene = cand;
+                    break;
+                }
+            }
+        }
+    }
+
     uint64_t clsPassWin = r_class("SBFTouchPassThroughWindow");
     uint64_t clsPassView = r_class("SBFTouchPassThroughView");
     g_canFullPassThrough = (r_is_objc_ptr(clsPassWin) && r_is_objc_ptr(clsPassView));
 
-    const char *winClass = r_is_objc_ptr(clsPassWin) ? "SBFTouchPassThroughWindow" : "UIWindow";
     const char *viewClass = r_is_objc_ptr(clsPassView) ? "SBFTouchPassThroughView" : "UIView";
 
-    uint64_t win = sbm_alloc_init_frame(winClass, CGRectMake(0, 0, g_portW, g_portH));
+    uint64_t win = 0;
+    if (r_is_objc_ptr(clsPassWin) && r_is_objc_ptr(windowScene)) {
+        uint64_t passAlloc = r_msg2_main(clsPassWin, "alloc", 0, 0, 0, 0);
+        if (r_is_objc_ptr(passAlloc)) {
+            win = r_msg2_main(passAlloc, "initWithWindowScene:", windowScene, 0, 0, 0);
+        }
+    }
+    if (!r_is_objc_ptr(win)) {
+        uint64_t uiWinCls = r_class("UIWindow");
+        if (r_is_objc_ptr(uiWinCls) && r_is_objc_ptr(windowScene)) {
+            uint64_t wAlloc = r_msg2_main(uiWinCls, "alloc", 0, 0, 0, 0);
+            if (r_is_objc_ptr(wAlloc)) {
+                win = r_msg2_main(wAlloc, "initWithWindowScene:", windowScene, 0, 0, 0);
+            }
+        }
+        if (!r_is_objc_ptr(win)) {
+            win = sbm_alloc_init_frame("UIWindow", CGRectMake(0, 0, g_portW, g_portH));
+            g_canFullPassThrough = NO;
+        }
+    }
     if (!r_is_objc_ptr(win)) return;
 
-    if (r_is_objc_ptr(windowScene) && r_responds_main(win, "setWindowScene:")) {
-        r_msg2_main(win, "setWindowScene:", windowScene, 0, 0, 0);
-    }
+    sbm_set_frame(win, CGRectMake(0, 0, g_portW, g_portH));
     double lvl = 10000010.0;
     r_msg2_main_raw(win, "setWindowLevel:", &lvl, sizeof(lvl), NULL, 0, NULL, 0, NULL, 0);
     r_msg2_main(win, "setUserInteractionEnabled:", 1, 0, 0, 0);
@@ -1443,9 +1501,7 @@ void SBoardMenuBuildLocked(uint64_t windowScene, const double bounds[4]) {
         r_msg2_main(winLayer, "setAllowsHitTesting:", 1, 0, 0, 0);
     }
 
-    uint64_t app = r_msg2_main(r_class("UIApplication"), "sharedApplication", 0, 0, 0, 0);
-    uint64_t assocKey = r_sel("mdSbMenuWindow");
-    if (r_is_objc_ptr(app) && assocKey) {
+    if (assocKey) {
         r_dlsym_call(R_TIMEOUT, "objc_setAssociatedObject", app, assocKey, win, 1, 0,0,0,0);
     }
 

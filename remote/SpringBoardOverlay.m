@@ -2591,6 +2591,16 @@ int SBoardStartOverlay(void) {
             if (g_sbAppliedStreamer != wantStreamer) {
                 sb_apply_capture_exclusion_locked(wantStreamer != 0);
             }
+            {
+                uint64_t reuseScene = (r_is_objc_ptr(g_sbWin) && r_responds_main(g_sbWin, "windowScene"))
+                                    ? r_msg2_main(g_sbWin, "windowScene", 0,0,0,0) : 0;
+                double reuseBounds[4] = { 0.0, 0.0, 0.0, 0.0 };
+                uint64_t scr = r_msg2_main(r_class("UIScreen"), "mainScreen", 0,0,0,0);
+                if (r_is_objc_ptr(scr)) {
+                    r_msg2_main_struct_ret(scr, "bounds", reuseBounds, sizeof(reuseBounds), NULL,0,NULL,0,NULL,0,NULL,0);
+                }
+                SBoardMenuBuildLocked(reuseScene, reuseBounds);
+            }
             pthread_mutex_lock(&g_sbLock);
             g_sbConsecFail = 0;
             g_sbLastPublishUS = now_us();
@@ -2599,6 +2609,7 @@ int SBoardStartOverlay(void) {
             g_sbBuilding = 0;
             pthread_mutex_unlock(&g_sbLock);
             pthread_mutex_unlock(&g_sbIoLock);
+            SBoardMenuStartLoop();
             NSLog(@"[SBOverlay] Reused existing SpringBoard overlay win=0x%llx shape=0x%llx",
                   (unsigned long long)g_sbWin, (unsigned long long)g_sbShape);
             return 0;
@@ -3331,14 +3342,11 @@ int SBoardStartOverlay(void) {
     (void)sb_ensure_setpath_invocation();
     sb_apply_capture_exclusion_locked(ESPPrefsStreamerEnabled());
     {
-        uint64_t menuScene = (r_is_objc_ptr(g_sbWin) && r_responds_main(g_sbWin, "windowScene"))
-                           ? r_msg2_main(g_sbWin, "windowScene", 0,0,0,0) : 0;
-        double menuBounds[4] = { 0.0, 0.0, 0.0, 0.0 };
-        uint64_t scr = r_msg2_main(r_class("UIScreen"), "mainScreen", 0,0,0,0);
-        if (r_is_objc_ptr(scr)) {
-            r_msg2_main_struct_ret(scr, "bounds", menuBounds, sizeof(menuBounds), NULL,0,NULL,0,NULL,0,NULL,0);
+        uint64_t menuScene = scene;
+        if (!r_is_objc_ptr(menuScene) && r_is_objc_ptr(g_sbWin) && r_responds_main(g_sbWin, "windowScene")) {
+            menuScene = r_msg2_main(g_sbWin, "windowScene", 0,0,0,0);
         }
-        SBoardMenuBuildLocked(menuScene, menuBounds);
+        SBoardMenuBuildLocked(menuScene, bounds);
     }
     pthread_mutex_unlock(&g_sbIoLock);
     SBoardMenuStartLoop();
