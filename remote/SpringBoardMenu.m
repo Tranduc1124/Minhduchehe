@@ -209,9 +209,8 @@ static BOOL sbm_write_remote_verified(uint64_t dst, const void *src, size_t len)
 
     BOOL ok = NO;
     for (int attempt = 0; attempt < 4; attempt++) {
-        remote_clear_shmem_cache();
+        if (attempt > 0) remote_clear_shmem_cache();
         if (!remote_write(dst, src, len)) continue;
-        remote_clear_shmem_cache();
         if (remote_read(dst, rbuf, len) && memcmp(rbuf, src, len) == 0) {
             ok = YES;
             break;
@@ -312,9 +311,10 @@ static BOOL sbm_cached_inv_invoke_struct(SBMCachedInv *c, BOOL onMain, void *out
         r_msg(c->inv, g_sbInvokeSel, 0, 0, 0, 0);
     }
     if (outRet && outSize > 0 && c->retBuf && g_sbGetRetSel) {
-        remote_clear_shmem_cache();
+        if (outSize == sizeof(uint64_t)) {
+            remote_write64(c->retBuf, 0);
+        }
         r_msg(c->inv, g_sbGetRetSel, c->retBuf, 0, 0, 0);
-        remote_clear_shmem_cache();
         return remote_read(c->retBuf, outRet, outSize);
     }
     return YES;
@@ -586,8 +586,11 @@ static void sbm_ensure_logo_image_locked(void) {
 
     uint64_t buf = r_dlsym_call(R_TIMEOUT, "malloc", (uint64_t)png.length, 0,0,0,0,0,0,0);
     if (!buf) return;
-    remote_clear_shmem_cache();
     bool wrote = remote_write(buf, png.bytes, png.length);
+    if (!wrote) {
+        remote_clear_shmem_cache();
+        wrote = remote_write(buf, png.bytes, png.length);
+    }
     if (wrote && sbm_session_ok()) {
         uint64_t dataCls = r_class("NSData");
         uint64_t dataAlloc = r_msg2_main(dataCls, "alloc", 0, 0, 0, 0);
