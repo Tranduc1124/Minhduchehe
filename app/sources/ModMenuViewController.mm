@@ -1265,7 +1265,6 @@ typedef NS_ENUM(NSInteger, MenuTab) {
         addSwitchRow([self localized:@(oxorany("Hide Hack")) viText:@(oxorany("Ẩn Menu khi Quay Video"))], @(oxorany("StreamerMode")), NO);
 
         addSectionHeader(@(oxorany("Function")));
-        addSwitchRow([self localized:@(oxorany("No Recoil / Straight")) viText:@(oxorany("Không giật & Đạn thẳng"))], @(oxorany("WeaponNoRecoil")), NO);
         addSwitchRow([self localized:@(oxorany("Brutal")) viText:@(oxorany("Brutal"))], @(oxorany("Norecoil")), NO);
         // Menu Speed OFF while Brutal. Brutal has its own run-scale slider (Lite + Pro).
         BOOL brutalOn = ESPPrefsBool(@(oxorany("Norecoil")), NO);

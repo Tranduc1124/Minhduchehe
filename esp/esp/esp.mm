@@ -1033,15 +1033,6 @@ static inline Vector3 ResolveSilentAimWorldPos(uint64_t pawn, int posMode) {
     return Vector3{0, 0, 0};
 }
 
-extern bool isWeaponNoRecoil;
-extern bool Norecoil;
-
-static inline void ZeroWeaponScatterForAim(uint64_t localPawn) {
-    if ((isWeaponNoRecoil || Norecoil) && isVaildPtr(localPawn)) {
-        ApplyNoRecoilAndNoSpread(0, localPawn, true);
-    }
-}
-
 static Vector3 g_silentLastLiveOrigin{0, 0, 0};
 static std::mutex g_silentWeaponMtx;
 static uint64_t g_silentCachedLocal = 0;
@@ -2484,7 +2475,6 @@ bool isEspBot = NO; bool isWeapon = NO; bool isCount = YES;
 bool isAlert360 = NO; 
 bool isAlertNum = NO; 
 bool Norecoil = NO;
-bool isWeaponNoRecoil = NO;
 bool isSpeed = NO;           // PlayerAttributes.RunSpeedUpScale boost
 float speedvalue = 1.0f;     // Brutal run scale when Norecoil ON (pref BrutalSpeed)
 float moveSpeedScale = 1.0f; // Speed multiplier (1.0 = off/normal)
@@ -4065,7 +4055,6 @@ void ESPSyncFromPrefs(void) {
 
     isStreamerMode = ESPPrefsBool(MD_OBF_STR("StreamerMode"), NO);
 
-    isWeaponNoRecoil = ESPPrefsBool(MD_OBF_STR("WeaponNoRecoil"), NO);
     Norecoil   = ESPPrefsBool(MD_OBF_STR("Norecoil"), NO);
     // Brutal run scale (slider). Default 0.16 = old crawl; adjustable Lite+Pro.
     {
@@ -4911,7 +4900,7 @@ static inline uint64_t ESPPhaseNowUS(void) {
 
         // Keep frame alive when Brutal needs work (ON, still patched, or has saved addrs to restore).
         // Critical: user turns Brutal OFF after leave → must NOT early-return before restore.
-        const bool brutalNeedsFrame = isWeaponNoRecoil || Norecoil || g_brutalPatched.load() || g_brutalHasAddrs.load();
+        const bool brutalNeedsFrame = Norecoil || g_brutalPatched.load() || g_brutalHasAddrs.load();
         if (!isESP && !isESP2 && !isAimbot && !isAimAssist && !isAimSilent && !isSpeed && !brutalNeedsFrame) {
             [self clearAllContent];
             if (!self.hidden) self.hidden = YES;
@@ -5703,11 +5692,6 @@ static void EspEmitStatusLine(void) {
         pid_t pid = (pid_t)GameTargetProcessPid();
         if (pid > 0) task_for_pid(mach_task_self(), pid, &g_target_task);
     }
-    
-    const bool wantNoRecoil = (isWeaponNoRecoil || Norecoil);
-    if (!wantNoRecoil) {
-        ApplyNoRecoilAndNoSpread(matchGame, myPawnObject, false);
-    }
 
     if (iAmAlive) {
         static uint64_t rainbowPtrs[7] = {0};
@@ -5742,9 +5726,6 @@ static void EspEmitStatusLine(void) {
 
         bool actualFastReload = isFastReload && (fastReloadSpeed > 1.0f);
         EnableFastReload(myPawnObject, actualFastReload, fastReloadSpeed);
-        if (wantNoRecoil) {
-            ApplyNoRecoilAndNoSpread(matchGame, myPawnObject, true);
-        }
         const bool anyCustomAimOn = (isAimbot || isAimAssist || isAimLegit);
         DisableGameDefaultAimAssist(myPawnObject, isKillGameAA && anyCustomAimOn);
 
@@ -8035,12 +8016,6 @@ static void EspEmitStatusLine(void) {
     const bool fireWindow = isFiring;
     const bool silentFireWindow = isFiring || bulletJustFired;
 
-    if (isVaildPtr(myPawnObject) &&
-        ((silentActive && (silentFireWindow || ((g_cacheFrameCounter & 3) == 0))) ||
-         (cameraAimActive && (isFiring || isScoping)))) {
-        ZeroWeaponScatterForAim(myPawnObject);
-    }
-
     // ============================================================
     // [SILENT-BURST-FIX] Silent target apply — tăng burst khi firing,
     // refresh bone + origin mỗi 4 burst để viên trúng viên.
@@ -8226,7 +8201,6 @@ static void EspEmitStatusLine(void) {
                 //   Wall-ON  → allow dir rewrite on real shot.
                 //   Wall-OFF → no spoof (camera LookAt still works).
                 if (!useSilent && fireWindow && didLook && bestTarget != 0) {
-                    ZeroWeaponScatterForAim(myPawnObject);
                     Vector3 fromNow = AimCameraOrigin(myPawnObject, myLocation);
                     // Fire-dir spoof follows AimPos (Head/Neck/Body) — do not force skull.
                     Vector3 hit = ResolveSilentAimWorldPos(bestTarget, aimPosition);

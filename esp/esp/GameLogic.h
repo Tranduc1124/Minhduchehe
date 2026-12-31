@@ -54,7 +54,6 @@ bool isSamePlayerAsLocal(uint64_t localPlayer, uint64_t player);
 // CÁC HÀM TÍNH NĂNG MOD
 // ==========================================
 void EnableFastReload(uint64_t localPlayerPawn, bool isEnabled, float speedMult);
-void ApplyNoRecoilAndNoSpread(uint64_t matchGame, uint64_t localPlayerPawn, bool enable);
 
 // Kill vanilla game aim-assist (chest magnet) while custom aimbot/assist is active.
 void DisableGameDefaultAimAssist(uint64_t localPlayerPawn, bool disable);

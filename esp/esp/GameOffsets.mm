@@ -170,8 +170,6 @@ static const GameOffsets kOffsetsFF = {
     .RepScatterMove = 0x27C, // 1.135.1: UGCWeaponRepItem.<ScatterMove>k__BackingField
     .AttrsBuffWeaponScatterScale = 0x118, // 1.135.1: PlayerAttributes.BuffWeaponScatterScale
     .AttrsBuffEcaWeaponScatterScale = 0x120, // 1.135.1: PlayerAttributes.BuffEcaWeaponScatterScale
-    .AttrsBuffEcaScatterNumScale = 0x128, // 1.135.1: PlayerAttributes.BuffEcaScatterNumScale
-    .AttrsBuffEcaScatterMaxScale = 0x130, // 1.135.1: PlayerAttributes.BuffEcaScatterMaxScale
     .AttrsBuffEcaIgnoreWeaponScatter = 0x358, // 1.135.1: PlayerAttributes.BuffEcaIgnoreWeaponScatter
     .AttrsReloadNoConsumeAmmo = 0x110, // 1.135.1: PlayerAttributes.ReloadNoConsumeAmmoclip
     .AttrsShootNoReload = 0x111,       // 1.135.1: PlayerAttributes.ShootNoReload
@@ -211,9 +209,6 @@ static const GameOffsets kOffsetsFF = {
     .CapsuleCollider = 0xBD8,    // 1.135.1: Player.BNEBOGAOHLN
     .VehicleAimingCameraPos = 0x348, // 1.135.1: Vehicle.AimingCameraPos
     .PlayerMatchByteDict = 0x148, // 1.135.1: Match.MIFJEJHFJHE
-    .MatchGameModeSetting = 0x98, // 1.135.1: MatchGame.m_GameModeSetting
-    .WeaponGunFeelProfile = 0x328, // 1.135.1: LLKBKJNHFAO.LFAHJNMAECL (WeaponGunFeelProfileData)
-    .HolderWeaponArray = 0x88, // 1.135.1: AACOHFNEAJJ.DNGAGPIMOCL
 };
 
 // Free Fire MAX — values from offsetmax.h (clone of FF until user patches)
@@ -376,8 +371,6 @@ static const GameOffsets kOffsetsFFMax = {
     .RepScatterMove = MAX_kRepScatterMove,
     .AttrsBuffWeaponScatterScale = MAX_kAttrsBuffWeaponScatterScale,
     .AttrsBuffEcaWeaponScatterScale = MAX_kAttrsBuffEcaWeaponScatterScale,
-    .AttrsBuffEcaScatterNumScale = 0x128,
-    .AttrsBuffEcaScatterMaxScale = 0x130,
     .AttrsBuffEcaIgnoreWeaponScatter = MAX_kAttrsBuffEcaIgnoreWeaponScatter,
     .AttrsReloadNoConsumeAmmo = MAX_kAttrsReloadNoConsumeAmmo,
     .AttrsShootNoReload = MAX_kAttrsShootNoReload,
@@ -417,9 +410,6 @@ static const GameOffsets kOffsetsFFMax = {
     .CapsuleCollider = 0xBD8,
     .VehicleAimingCameraPos = 0x348,
     .PlayerMatchByteDict = 0x148,
-    .MatchGameModeSetting = 0x98,
-    .WeaponGunFeelProfile = 0x328,
-    .HolderWeaponArray = 0x88,
 };
 
 static GameOffsets gRuntimeOffsets = kOffsetsFF;
@@ -564,7 +554,6 @@ void GameOffsetsResolveRuntime(uint64_t matchGame, uint64_t match, uint64_t loca
         if (il2cppPtrOk(mgKlass)) {
             Il2CppWalkClassFields(mgKlass, 6, [&](const char *name, uint64_t off) -> bool {
                 if (strcmp(name, "m_Match") == 0) { updated.Match = off; resolvedCount++; }
-                else if (strcmp(name, "m_GameModeSetting") == 0) { updated.MatchGameModeSetting = off; resolvedCount++; }
                 else if (strcmp(name, "m_CameraControllerManager") == 0) { updated.CameraControllerManager = off; resolvedCount++; }
                 else if (strcmp(name, "m_SceneLoaded") == 0) { updated.MatchGameSceneLoaded = off; resolvedCount++; }
                 return true;
@@ -653,26 +642,7 @@ void GameOffsetsResolveRuntime(uint64_t matchGame, uint64_t match, uint64_t loca
             if (followCamOff) updated.FollowCameraObj = followCamOff;
 
             uint64_t attrsOff = Il2CppFindPointerFieldByTargetClass(localPlayer, "PlayerAttributes", updated.PlayerAttributes, 0x760, 0x860);
-            if (attrsOff) {
-                updated.PlayerAttributes = attrsOff;
-                uint64_t attrsObj = ds_read64(localPlayer + attrsOff);
-                uint64_t attrsKlass = ds_read64(attrsObj);
-                if (il2cppPtrOk(attrsKlass)) {
-                    Il2CppWalkClassFields(attrsKlass, 3, [&](const char *name, uint64_t off) -> bool {
-                        if (strcmp(name, "BuffWeaponScatterScale") == 0) { updated.AttrsBuffWeaponScatterScale = off; resolvedCount++; }
-                        else if (strcmp(name, "BuffEcaWeaponScatterScale") == 0) { updated.AttrsBuffEcaWeaponScatterScale = off; resolvedCount++; }
-                        else if (strcmp(name, "BuffEcaScatterNumScale") == 0) { updated.AttrsBuffEcaScatterNumScale = off; resolvedCount++; }
-                        else if (strcmp(name, "BuffEcaScatterMaxScale") == 0) { updated.AttrsBuffEcaScatterMaxScale = off; resolvedCount++; }
-                        else if (strcmp(name, "ReloadNoConsumeAmmoclip") == 0) { updated.AttrsReloadNoConsumeAmmo = off; resolvedCount++; }
-                        else if (strcmp(name, "ShootNoReload") == 0) { updated.AttrsShootNoReload = off; resolvedCount++; }
-                        else if (strcmp(name, "RunSpeedUpScale") == 0) { updated.RunSpeedUpScale = off; resolvedCount++; }
-                        return true;
-                    });
-                }
-            }
-
-            uint64_t holderOff = Il2CppFindPointerFieldByTargetClass(localPlayer, "AACOHFNEAJJ", updated.WeaponHolder, 0x740, 0x860);
-            if (holderOff) updated.WeaponHolder = holderOff;
+            if (attrsOff) updated.PlayerAttributes = attrsOff;
 
             uint64_t ucOff = Il2CppFindPointerFieldByTargetClass(localPlayer, "UserControlHandler", updated.UserControlHandler, 0x4C0, 0x5A0);
             if (ucOff) {
@@ -770,55 +740,6 @@ uint64_t Il2CppFindHandlerInfoOffset(uint64_t handlerObj) {
         pthread_mutex_unlock(&s_cacheMtx);
     }
     return foundOff;
-}
-
-bool GameOffsetsCheckObjectClass(uint64_t obj, const char *expectedClassName) {
-    if (!il2cppPtrOk(obj) || !expectedClassName) return false;
-    uint64_t klass = ds_read64(obj);
-    if (!il2cppPtrOk(klass)) return false;
-
-    // Cache up to 128 verified (klass, name) checks so hot loops pay 1 pointer read.
-    static struct { uint64_t klass; char name[48]; } s_clsCache[128];
-    static int s_clsN = 0;
-    static pthread_mutex_t s_clsMtx = PTHREAD_MUTEX_INITIALIZER;
-
-    pthread_mutex_lock(&s_clsMtx);
-    for (int i = 0; i < s_clsN; i++) {
-        if (s_clsCache[i].klass == klass) {
-            bool eq = (strcmp(s_clsCache[i].name, expectedClassName) == 0);
-            pthread_mutex_unlock(&s_clsMtx);
-            return eq;
-        }
-    }
-    pthread_mutex_unlock(&s_clsMtx);
-
-    char cname[48]{};
-    if (!Il2CppReadClassName(klass, cname, sizeof(cname))) return false;
-    pthread_mutex_lock(&s_clsMtx);
-    bool exists = false;
-    for (int i = 0; i < s_clsN; i++) {
-        if (s_clsCache[i].klass == klass) { exists = true; break; }
-    }
-    if (!exists && s_clsN < 128) {
-        s_clsCache[s_clsN].klass = klass;
-        strncpy(s_clsCache[s_clsN].name, cname, sizeof(s_clsCache[s_clsN].name) - 1);
-        s_clsCache[s_clsN].name[sizeof(s_clsCache[s_clsN].name) - 1] = '\0';
-        s_clsN++;
-    }
-    pthread_mutex_unlock(&s_clsMtx);
-    return strcmp(cname, expectedClassName) == 0;
-}
-
-uint64_t GameOffsetsFindFieldOffset(uint64_t obj, const char *fieldName) {
-    if (!il2cppPtrOk(obj) || !fieldName) return 0;
-    uint64_t klass = ds_read64(obj);
-    if (!il2cppPtrOk(klass)) return 0;
-    uint64_t found = 0;
-    Il2CppWalkClassFields(klass, 4, [&](const char *name, uint64_t off) -> bool {
-        if (strcmp(name, fieldName) == 0) { found = off; return false; }
-        return true;
-    });
-    return found;
 }
 
 bool GameTargetIsMax(void) {
