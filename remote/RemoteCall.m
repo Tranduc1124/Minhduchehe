@@ -146,6 +146,7 @@ bool remote_write_internal(uint64_t dst, const void *src, uint64_t size);
 int destroy_remote_call_internal(void);
 void abandon_remote_call_internal(void);
 static NSArray<NSNumber *> *collect_all_task_threads(uint64_t taskAddr);
+static NSArray<NSNumber *> *collect_all_task_threads_checked(uint64_t taskAddr, bool *outCleanComplete);
 
 static __thread RemoteCallInitFailure g_RC_lastInitFailure = RemoteCallInitFailureNone;
 static __thread uint32_t g_RC_lastInitFailurePid = 0;
@@ -2209,6 +2210,8 @@ uint64_t do_remote_call_stable_addr_internal(int timeout, uint64_t pcAddr, const
                      name ?: "?", (unsigned long long)g_RC_callThreadAddr, (int)g_RC_borrowedCallThread);
         RC_DIAG("stable/%s wait1 TIMEOUT (new thread didn't hit 0x301 park?)", name ?: "(addr-call)");
         printf("[%s:%d] Don't receive first exception on new thread\n", __FUNCTION__, __LINE__);
+        g_RC_crossingPoisoned = true;
+        g_RC_wedgeKeepPorts = true;
         g_RC_success = false;
         return 0;
     }
@@ -2229,6 +2232,8 @@ uint64_t do_remote_call_stable_addr_internal(int timeout, uint64_t pcAddr, const
                 (unsigned long long)native_strip(exc.threadState.__pc),
                 (unsigned long long)native_strip(exc.threadState.__sp),
                 (unsigned)exc.flavor);
+        g_RC_crossingPoisoned = true;
+        g_RC_wedgeKeepPorts = true;
         g_RC_success = false;
         return 0;
     }
@@ -2582,8 +2587,9 @@ void abandon_remote_call_internal(void) {
     // Before abandoning a call thread parked on 0x301/0x401 inside target,
     // restore it (if borrowed) or ask synthetic thread to exit cleanly.
     if (g_RC_creatingExtraThread && g_RC_callThreadAddr && g_RC_taskAddr &&
-        MACH_PORT_VALID(g_RC_secondExceptionPort) && g_RC_trojanThreadAddr) {
-        if (rc_release_parked_call_thread(150, 10)) {
+        MACH_PORT_VALID(g_RC_secondExceptionPort) && g_RC_trojanThreadAddr &&
+        !g_RC_crossingPoisoned) {
+        if (rc_release_parked_call_thread(400, 25)) {
             g_RC_callThreadAddr = 0;
         }
     }
@@ -2591,15 +2597,18 @@ void abandon_remote_call_internal(void) {
     // If the synthetic call thread is still in target, keep both exception
     // ports alive in this process rather than dropping receive rights while it
     // sits on 0x401.
-    if (g_RC_callThreadAddr && g_RC_taskAddr) {
+    if (g_RC_callThreadAddr && g_RC_taskAddr &&
+        rc_synthetic_thread_still_in_target(g_RC_taskAddr, g_RC_callThreadAddr, 5)) {
         g_RC_wedgeKeepPorts = true;
-        NSLog(@"[PUSH-KEEP] abandon: synthetic call thread 0x%llx may still be inside the target — keeping both exception ports armed",
+        NSLog(@"[PUSH-KEEP] abandon: synthetic call thread 0x%llx still in target — keeping both exception ports armed",
               (unsigned long long)g_RC_callThreadAddr);
     }
     if (g_RC_wedgeKeepPorts) {
         printf("[%s:%d] wedged trojan — keeping both exception ports alive and armed\n",
                __FUNCTION__, __LINE__);
         NSLog(@"[PUSH-KEEP] abandon: keeping both exception ports alive and armed (wedged trojan)");
+        g_RC_firstExceptionPort = MACH_PORT_NULL;
+        g_RC_secondExceptionPort = MACH_PORT_NULL;
     } else {
         destroy_exception_port(g_RC_firstExceptionPort);
         destroy_exception_port(g_RC_secondExceptionPort);
@@ -2665,10 +2674,14 @@ static bool rc_synthetic_thread_still_in_target(uint64_t taskAddr, uint64_t thre
     if (!taskAddr || !threadAddr) return false;
     if (maxAttempts <= 0) maxAttempts = 25;
 
+    int cleanMisses = 0;
     for (int attempt = 0; attempt < maxAttempts; attempt++) {
-        clear_remote_shmem_cache();
-        NSArray<NSNumber *> *threads = collect_all_task_threads(taskAddr);
-        if (threads.count == 0) {
+        bool cleanComplete = false;
+        NSArray<NSNumber *> *threads = collect_all_task_threads_checked(taskAddr, &cleanComplete);
+        if (threads.count == 0 || !cleanComplete) {
+            // Never believe an empty or truncated thread-list walk; retry instead
+            // of falsely declaring the target thread gone.
+            cleanMisses = 0;
             usleep(20000);
             continue;
         }
@@ -2677,11 +2690,15 @@ static bool rc_synthetic_thread_still_in_target(uint64_t taskAddr, uint64_t thre
             if (n.unsignedLongLongValue == threadAddr) { found = true; break; }
         }
         if (!found) {
-            // One clean scan is not proof on its own. If the next scan agrees,
-            // the thread is really gone.
-            if (attempt == 0) { usleep(20000); continue; }
-            return false;
+            cleanMisses++;
+            if (cleanMisses >= 2 &&
+                (!is_kaddr_valid(threadAddr) || thread_get_task(threadAddr) != taskAddr)) {
+                return false;
+            }
+            usleep(20000);
+            continue;
         }
+        cleanMisses = 0;
         // Still there. The unwind that pthread_exit started needs a moment to
         // finish before it leaves the task's thread list.
         usleep(20000);
@@ -2744,17 +2761,19 @@ int destroy_remote_call_internal(void) {
     g_RC_stableExceptionTimeoutFloorMS = 1000;
 
     if (g_RC_trojanMem && !g_RC_crossingPoisoned) {
-        do_remote_call_stable(RC_TIMEOUT_NORET, "munmap", g_RC_trojanMem, PAGE_SIZE, 0, 0, 0, 0, 0, 0);
+        do_remote_call_stable(500, "munmap", g_RC_trojanMem, PAGE_SIZE, 0, 0, 0, 0, 0, 0);
         g_RC_trojanMem = 0;
     }
     if (g_RC_creatingExtraThread) {
-        if (!rc_release_parked_call_thread(1000, 25)) {
+        if (g_RC_crossingPoisoned || !rc_release_parked_call_thread(1500, 35)) {
             if (g_RC_callThreadAddr && g_RC_taskAddr &&
                 rc_synthetic_thread_still_in_target(g_RC_taskAddr, g_RC_callThreadAddr, 15)) {
                 g_RC_wedgeKeepPorts = true;
                 NSLog(@"[PUSH-KEEP] destroy: call thread 0x%llx is still parked — keeping both exception ports armed",
                       (unsigned long long)g_RC_callThreadAddr);
             }
+        } else {
+            g_RC_callThreadAddr = 0;
         }
     }
     else {
@@ -3090,17 +3109,26 @@ uint64_t retry_first_thread(bool useMigFilterBypass) {
     return kread64(g_RC_taskAddr + off_task_threads_next);
 }
 
-static NSArray<NSNumber *> *collect_all_task_threads(uint64_t taskAddr) {
+static NSArray<NSNumber *> *collect_all_task_threads_checked(uint64_t taskAddr, bool *outCleanComplete) {
+    if (outCleanComplete) *outCleanComplete = false;
     NSMutableArray<NSNumber *> *list = [NSMutableArray new];
     if (!taskAddr || !is_kaddr_valid(taskAddr)) return list;
-    uint64_t curr = kread64(taskAddr + off_task_threads_next);
+    const uint64_t head = taskAddr + off_task_threads_next;
+    uint64_t curr = kread64(head);
     int count = 0;
-    while (curr && is_kaddr_valid(curr) && count < 512) {
+    while (curr && curr != head && curr != taskAddr && is_kaddr_valid(curr) && count < 512) {
         [list addObject:@(curr)];
         curr = kread64(curr + off_thread_task_threads_next);
         count++;
     }
+    if (outCleanComplete && (curr == head || curr == taskAddr)) {
+        *outCleanComplete = true;
+    }
     return list;
+}
+
+static NSArray<NSNumber *> *collect_all_task_threads(uint64_t taskAddr) {
+    return collect_all_task_threads_checked(taskAddr, NULL);
 }
 
 static uint64_t rc_temp_alloc_str_table(const char *const *strs, int count, uint64_t *outPtrs)

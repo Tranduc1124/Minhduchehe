@@ -101,6 +101,7 @@
 #define SB_IOS_BUFFERS      4
 
 static BOOL g_sbOverlayOn = NO;
+static volatile int32_t g_sbExiting = 0;
 #if SB_IOSURFACE_RENDER
 typedef struct {
     CGPathRef boxPaths[3];
@@ -2558,6 +2559,7 @@ static void sb_apply_capture_exclusion_locked(BOOL hide) {
 }
 
 int SBoardStartOverlay(void) {
+    __atomic_store_n(&g_sbExiting, 0, __ATOMIC_RELEASE);
     pthread_mutex_lock(&g_sbLock);
     if (g_sbBuilding) { pthread_mutex_unlock(&g_sbLock); return 0; }
     if (g_sbOverlayOn) {
@@ -3720,7 +3722,11 @@ void SBRemotePushESPFrame(UIView *espView) {
                     @autoreleasepool {
                         SbIosFrameSnapshot work;
                         pthread_mutex_lock(&g_iosMailMtx);
-                        if (!g_iosHasPendingSnap) {
+                        if (!g_iosHasPendingSnap || __atomic_load_n(&g_sbExiting, __ATOMIC_ACQUIRE)) {
+                            if (g_iosHasPendingSnap) {
+                                sb_ios_release_snapshot(&g_iosPendingSnap);
+                                g_iosHasPendingSnap = 0;
+                            }
                             g_iosWorkerRunning = 0;
                             pthread_mutex_unlock(&g_iosMailMtx);
                             break;
@@ -5206,26 +5212,21 @@ void SBoardStopOverlay(void) {
 }
 
 void SBoardTeardownOverlayForExit(void) {
+    __atomic_store_n(&g_sbExiting, 1, __ATOMIC_RELEASE);
     SBoardMenuStopLoop();
     pthread_mutex_lock(&g_sbLock);
-    const BOOL wasOn = g_sbOverlayOn;
     uint64_t win = g_sbWin;
-    pthread_mutex_unlock(&g_sbLock);
-
-    if (wasOn) {
-        SBoardStopOverlay();
-    }
-
-    pthread_mutex_lock(&g_sbLock);
-    if (!win) win = g_sbWin;
     g_sbOverlayOn = NO;
     g_sbWin = 0;
     g_sbShape = 0;
     g_sbCanvas = 0;
     pthread_mutex_unlock(&g_sbLock);
 
+    // Wait up to 2.5s for any active frame publish to bail out cleanly via g_sbExiting
+    // rather than skipping destroy_remote_call() and leaving a parked thread in the
+    // compositor process when this app exits.
     bool gotLock = false;
-    for (int i = 0; i < 16; i++) {
+    for (int i = 0; i < 50; i++) {
         if (pthread_mutex_trylock(&g_sbIoLock) == 0) {
             gotLock = true;
             break;
@@ -5233,33 +5234,21 @@ void SBoardTeardownOverlayForExit(void) {
         usleep(50000);
     }
     if (!gotLock) {
-        NSLog(@"[SBOverlay] teardown skipped: g_sbIoLock busy during app exit");
+        NSLog(@"[SBOverlay] teardown: g_sbIoLock busy during app exit — attempting direct IPC teardown");
         sb_forget_local_paint_state_ex(false);
+        SBoardMenuForgetLocalStateEx(NO);
+        destroy_remote_call();
         return;
     }
     @try {
         if (remote_call_has_local_state()) {
             if (remote_call_current_success()) {
-                if (!wasOn && r_is_objc_ptr(win)) {
+                if (r_is_objc_ptr(win)) {
                     r_msg2_main(win, "setHidden:", 1, 0,0,0);
                 }
-                if (r_responds_main(win, "setWindowScene:")) {
-                    r_msg2_main(win, "setWindowScene:", 0, 0,0,0);
-                }
-                uint64_t app = r_msg2_main(r_class("UIApplication"), "sharedApplication", 0,0,0,0);
-                uint64_t key = r_sel("fl0rkffESPMenuWindow");
-                if (r_is_objc_ptr(app) && r_is_objc_ptr(key)) {
-                    dlsym_remote("objc_setAssociatedObject", app, key, 0, 1, 0,0,0,0);
-                }
-                if (g_sbPersistentPath) dlsym_remote("CGPathRelease", g_sbPersistentPath, 0,0,0,0,0,0,0);
-                for (int k = 0; k < SB_PATH_HOLD_FRAMES; k++) {
-                    if (g_sbPathRing[k] && g_sbPathRing[k] != g_sbPersistentPath) {
-                        dlsym_remote("CGPathRelease", g_sbPathRing[k], 0,0,0,0,0,0,0);
-                    }
-                    g_sbPathRing[k] = 0;
-                }
+                for (int k = 0; k < SB_PATH_HOLD_FRAMES; k++) g_sbPathRing[k] = 0;
                 g_sbPathRingAt = 0;
-                sb_forget_local_paint_state();
+                sb_forget_local_paint_state_ex(false);
             } else {
                 for (int k = 0; k < SB_PATH_HOLD_FRAMES; k++) g_sbPathRing[k] = 0;
                 g_sbPathRingAt = 0;
