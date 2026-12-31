@@ -309,8 +309,8 @@ static bool remote_call_verbose_logging(void)
 
 static char g_RC_lastDiag[512] = {0};
 static char g_RC_bridgeDiag[160] = {0};
-static char g_RC_failDiag[256] = {0};
-static char g_RC_combinedDiag[768] = {0};
+static char g_RC_failDiag[512] = {0};
+static char g_RC_combinedDiag[896] = {0};
 static remote_call_log_fn g_RC_diagLogCb = NULL;
 
 void remote_call_set_diag_log_cb(remote_call_log_fn cb) {
@@ -1902,6 +1902,8 @@ uint64_t do_remote_call_temp_internal(int timeout, const char *name,
         return 0;
     }
 
+    const uint32_t w1Fl = (uint32_t)exc.threadState.__flags;
+    const uint32_t w1Cpsr = (uint32_t)exc.threadState.__cpsr;
     exc.threadState.__x[0] = x0;
     exc.threadState.__x[1] = x1;
     exc.threadState.__x[2] = x2;
@@ -2183,6 +2185,8 @@ uint64_t do_remote_call_stable_addr_internal(int timeout, uint64_t pcAddr, const
         }
     }
 
+    const uint32_t w1Fl = (uint32_t)exc.threadState.__flags;
+    const uint32_t w1Cpsr = (uint32_t)exc.threadState.__cpsr;
     exc.threadState.__x[0] = x0;
     exc.threadState.__x[1] = x1;
     exc.threadState.__x[2] = x2;
@@ -2290,17 +2294,34 @@ uint64_t do_remote_call_stable_addr_internal(int timeout, uint64_t pcAddr, const
     uint64_t retValue = exc2.threadState.__x[0];
     uint64_t retPC = native_strip(exc2.threadState.__pc);
     if (retPC != FAKE_LR_TROJAN || (name && strcmp(name, "getpid") == 0 && retValue == 0)) {
-        RC_FAIL_DIAG("stable/%s wait2 anomaly pc=0x%llx lr=0x%llx x0=0x%llx exc=%u code=0x%llx/0x%llx call=0x%llx bor=%d f=%x->%x/%x",
+        char thDiff[200];
+        size_t tdPos = 0;
+        thDiff[0] = '\0';
+        if (is_kaddr_valid(g_RC_trojanThreadAddr) && is_kaddr_valid(g_RC_callThreadAddr)) {
+            for (uint32_t off = 0x40U; off < 0x280U && tdPos + 24 < sizeof(thDiff); off += 4U) {
+                if (rc_is_known_thread_slot(off)) continue;
+                uint64_t tq = kread64(g_RC_trojanThreadAddr + (off & ~7ULL));
+                uint64_t cq = kread64(g_RC_callThreadAddr + (off & ~7ULL));
+                if (is_kaddr_valid(tq) || is_kaddr_valid(cq)) continue;
+                uint32_t tv = kread32(g_RC_trojanThreadAddr + off);
+                uint32_t cv = kread32(g_RC_callThreadAddr + off);
+                if (tv != cv && tv < 0x10000U && cv < 0x10000U) {
+                    int m = snprintf(thDiff + tdPos, sizeof(thDiff) - tdPos,
+                                     "%s%x:%x/%x", tdPos ? " " : "", off, tv, cv);
+                    if (m > 0) tdPos += (size_t)m;
+                }
+            }
+        }
+        RC_FAIL_DIAG("stable/%s wait2 anomaly pc=0x%llx code=0x%llx/0x%llx call=0x%llx bor=%d f=%x->%x/%x w=%x/%x->%x/%x td=[%s]",
                      name ?: "?",
                      (unsigned long long)retPC,
-                     (unsigned long long)native_strip(exc2.threadState.__lr),
-                     (unsigned long long)retValue,
-                     (unsigned)exc2.exception,
                      (unsigned long long)exc2.codeFirst,
                      (unsigned long long)exc2.codeSecond,
                      (unsigned long long)g_RC_callThreadAddr,
                      (int)g_RC_borrowedCallThread,
-                     preCallFlags, postCallFlags, troFlags);
+                     preCallFlags, postCallFlags, troFlags,
+                     w1Fl, w1Cpsr, (uint32_t)exc2.threadState.__flags, (uint32_t)exc2.threadState.__cpsr,
+                     thDiff);
         RC_DIAG("stable/%s wait2 anomaly pc=0x%llx lr=0x%llx x0=0x%llx exc=%u",
                 name ?: "?",
                 (unsigned long long)retPC,
