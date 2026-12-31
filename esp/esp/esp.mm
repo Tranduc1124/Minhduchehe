@@ -1736,7 +1736,7 @@ static void SilentAimThread(uint64_t localPlayer) {
                         unpinInfo();
                         pinnedHandlerVA = 0;
                         pinnedWeaponVA = 0;
-                        if (spanH.pin(curH, wantHSpan)) {
+                        if (spanH.pin(curH, wantHSpan) || (wantHSpan > 0x40 && spanH.pin(curH, 0x40))) {
                             pinnedHandlerVA = curH;
                             pinnedWeaponVA  = curW;
                         }
@@ -1913,7 +1913,8 @@ static void SilentAimThread(uint64_t localPlayer) {
                     continue;
                 }
 
-                usleep(250);
+                // Cooperative yield without XNU timer-coalesced sleep latency when target is active.
+                sched_yield();
                 continue;
             }
 
@@ -1922,7 +1923,7 @@ static void SilentAimThread(uint64_t localPlayer) {
                 SilentForcePrimary(lp, cachedFromNow, targetPos, /*verifyActiveWeapon=*/true);
             }
             forceResolveNow = true;
-            usleep(250);
+            sched_yield();
             continue;
         } else {
             unpinAll();
