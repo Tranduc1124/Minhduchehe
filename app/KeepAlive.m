@@ -20,6 +20,8 @@
     BOOL _running;
     id _interruptObs;
     id _resetObs;
+    id _routeObs;
+    dispatch_source_t _watchdogTimer;
 }
 
 + (instancetype)shared {
@@ -89,6 +91,15 @@
     [session setActive:YES error:&err];
     if (err) NSLog(@"[KeepAlive] setActive: %@", err);
 
+    if (_player) {
+        if (_player.isPlaying) return;
+        if ([_player prepareToPlay] && [_player play]) {
+            return;
+        }
+        [_player stop];
+        _player = nil;
+    }
+
     NSData *wav = [self silentWavData];
     _player = [[AVAudioPlayer alloc] initWithData:wav error:&err];
     if (!_player) {
@@ -101,22 +112,58 @@
     }
 }
 
+- (void)startWatchdogOnMain {
+    if (_watchdogTimer) return;
+    dispatch_source_t t = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
+    if (!t) return;
+    __weak KeepAlive *weakSelf = self;
+    dispatch_source_set_timer(t,
+                              dispatch_time(DISPATCH_TIME_NOW, (int64_t)(8.0 * NSEC_PER_SEC)),
+                              (uint64_t)(8.0 * NSEC_PER_SEC),
+                              (uint64_t)(2.0 * NSEC_PER_SEC));
+    dispatch_source_set_event_handler(t, ^{
+        KeepAlive *s = weakSelf;
+        if (!s || !s->_running) return;
+        if (!s->_player || !s->_player.isPlaying) {
+            [s startPlayerOnMain];
+        }
+        UIApplication *app = [UIApplication sharedApplication];
+        if (s->_bgTask == UIBackgroundTaskInvalid ||
+            (app.applicationState == UIApplicationStateBackground &&
+             app.backgroundTimeRemaining < 20.0)) {
+            [s renewBackgroundTask];
+        }
+    });
+    _watchdogTimer = t;
+    dispatch_resume(t);
+}
+
+- (void)stopWatchdogOnMain {
+    if (!_watchdogTimer) return;
+    dispatch_source_cancel(_watchdogTimer);
+    _watchdogTimer = nil;
+}
+
 - (void)renewBackgroundTask {
     UIApplication *app = [UIApplication sharedApplication];
     UIBackgroundTaskIdentifier old = _bgTask;
+    __weak KeepAlive *weakSelf = self;
     _bgTask = [app beginBackgroundTaskWithName:@"ESPKeepAlive"
                              expirationHandler:^{
         NSLog(@"[KeepAlive] bgTask expiring — renew");
-        UIBackgroundTaskIdentifier expiring = self->_bgTask;
-        self->_bgTask = UIBackgroundTaskInvalid;
+        KeepAlive *s = weakSelf;
+        if (!s) return;
+        UIBackgroundTaskIdentifier expiring = s->_bgTask;
+        s->_bgTask = UIBackgroundTaskInvalid;
         if (expiring != UIBackgroundTaskInvalid) {
             [app endBackgroundTask:expiring];
         }
-        if (self->_running) {
-            // Renew + ensure audio still playing
+        if (s->_running) {
+            // Re-arm category, player, and background task before suspension.
             dispatch_async(dispatch_get_main_queue(), ^{
-                if (!self->_player.isPlaying) [self->_player play];
-                [self renewBackgroundTask];
+                if (!s->_running) return;
+                if (!s->_player || !s->_player.isPlaying) [s startPlayerOnMain];
+                [s renewBackgroundTask];
             });
         }
     }];
@@ -133,12 +180,19 @@
                                     object:nil queue:nil
                                 usingBlock:^(NSNotification *note) {
         NSNumber *type = note.userInfo[AVAudioSessionInterruptionTypeKey];
-        if (type.unsignedIntegerValue != AVAudioSessionInterruptionTypeEnded) return;
         KeepAlive *s = weakSelf;
         if (!s || !s->_running) return;
+        if (type.unsignedIntegerValue == AVAudioSessionInterruptionTypeBegan) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (s->_running) [s renewBackgroundTask];
+            });
+            return;
+        }
+        if (type.unsignedIntegerValue != AVAudioSessionInterruptionTypeEnded) return;
         dispatch_async(dispatch_get_main_queue(), ^{
-            [[AVAudioSession sharedInstance] setActive:YES error:nil];
-            [s->_player play];
+            if (!s->_running) return;
+            [s startPlayerOnMain];
+            [s renewBackgroundTask];
         });
     }];
     _resetObs = [nc addObserverForName:AVAudioSessionMediaServicesWereResetNotification
@@ -148,7 +202,23 @@
         KeepAlive *s = weakSelf;
         if (!s || !s->_running) return;
         dispatch_async(dispatch_get_main_queue(), ^{
+            if (!s->_running) return;
+            s->_player = nil;
             [s startPlayerOnMain];
+            [s renewBackgroundTask];
+        });
+    }];
+    _routeObs = [nc addObserverForName:AVAudioSessionRouteChangeNotification
+                                object:nil queue:nil
+                            usingBlock:^(NSNotification *note) {
+        (void)note;
+        KeepAlive *s = weakSelf;
+        if (!s || !s->_running) return;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (!s->_running) return;
+            if (!s->_player || !s->_player.isPlaying) {
+                [s startPlayerOnMain];
+            }
         });
     }];
 }
@@ -165,35 +235,40 @@
     extern BOOL ESPPrefsBool(NSString *key, BOOL defaultValue);
     if (!ESPPrefsBool(@"KeepAliveOn", YES)) return;
 
+    BOOL wasRunning = _running;
+    _running = YES;
+
     dispatch_semaphore_t sem = (timeoutSeconds > 0.0 && ![NSThread isMainThread])
         ? dispatch_semaphore_create(0)
         : nil;
 
-    if (_running) {
-        // Already marked running — still ensure player alive (idempotent).
-        dispatch_async(dispatch_get_main_queue(), ^{
-            if (!self->_player.isPlaying) [self startPlayerOnMain];
-            if (self->_bgTask == UIBackgroundTaskInvalid) [self renewBackgroundTask];
+    void (^armBlock)(void) = ^{
+        if (!self->_running) {
             if (sem) dispatch_semaphore_signal(sem);
-        });
+            return;
+        }
+        if (!wasRunning || !self->_player || !self->_player.isPlaying) {
+            [self startPlayerOnMain];
+        }
+        if (!wasRunning || self->_bgTask == UIBackgroundTaskInvalid) {
+            [self renewBackgroundTask];
+        }
+        [self installAudioObservers];
+        [self startWatchdogOnMain];
+        if (!wasRunning) {
+            NSLog(@"[KeepAlive] started (valid WAV + bgTask)");
+        }
+        if (sem) dispatch_semaphore_signal(sem);
+    };
+
+    if ([NSThread isMainThread]) {
+        armBlock();
+    } else {
+        dispatch_async(dispatch_get_main_queue(), armBlock);
         if (sem) {
             dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW,
                                                        (int64_t)(timeoutSeconds * NSEC_PER_SEC)));
         }
-        return;
-    }
-    _running = YES;
-
-    dispatch_async(dispatch_get_main_queue(), ^{
-        [self startPlayerOnMain];
-        [self renewBackgroundTask];
-        [self installAudioObservers];
-        NSLog(@"[KeepAlive] started (valid WAV + bgTask)");
-        if (sem) dispatch_semaphore_signal(sem);
-    });
-    if (sem) {
-        dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW,
-                                                   (int64_t)(timeoutSeconds * NSEC_PER_SEC)));
     }
 }
 
@@ -202,6 +277,7 @@
     _running = NO;
 
     dispatch_async(dispatch_get_main_queue(), ^{
+        [self stopWatchdogOnMain];
         [self->_player stop];
         self->_player = nil;
         [[AVAudioSession sharedInstance] setActive:NO
@@ -219,6 +295,10 @@
         if (self->_resetObs) {
             [[NSNotificationCenter defaultCenter] removeObserver:self->_resetObs];
             self->_resetObs = nil;
+        }
+        if (self->_routeObs) {
+            [[NSNotificationCenter defaultCenter] removeObserver:self->_routeObs];
+            self->_routeObs = nil;
         }
         NSLog(@"[KeepAlive] stopped");
     });
