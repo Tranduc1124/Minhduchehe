@@ -69,10 +69,8 @@ int StartESPHost(void) {
         espView.userInteractionEnabled = NO;
         [vc.view addSubview:espView];
 
-        // Menu stays local for toggles; not an all-apps overlay.
-        MenuView *menuView = [[MenuView alloc] initWithFrame:screen];
-        menuView.userInteractionEnabled = YES;
-        [vc.view addSubview:menuView];
+        // Interactive menu UI runs natively inside SpringBoard (SpringBoardMenu.m).
+        // g_espHostWindow remains hidden offscreen purely for ESP_View frame cadence.
 
         g_espHostWindow = [[UIWindow alloc] initWithFrame:screen];
         g_espHostWindow.rootViewController = vc;

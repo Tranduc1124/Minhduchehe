@@ -57,7 +57,7 @@ $(APPLICATION_NAME)_FILES += app/KernelBoot.mm app/BootLogPopup.m
 $(APPLICATION_NAME)_FILES += kexploit/kexploit_opa334.m kexploit/terminus_bridge.m kexploit/krw.m kexploit/kutils.m kexploit/offsets.m kexploit/vnode.m
 $(APPLICATION_NAME)_FILES += $(wildcard kexploit/terminus/krw/*.m kexploit/terminus/kaslr/*.c)
 $(APPLICATION_NAME)_FILES += $(wildcard kexploit/terminus/libgrabkernel2/src/*.m kexploit/terminus/partial/src/*.m)
-$(APPLICATION_NAME)_FILES += remote/RemoteCall.m remote/Thread.m remote/VM.m remote/PAC.m remote/MigFilterBypassThread.m remote/Exception.m remote/remote_objc.m remote/SpringBoardOverlay.m
+$(APPLICATION_NAME)_FILES += remote/RemoteCall.m remote/Thread.m remote/VM.m remote/PAC.m remote/MigFilterBypassThread.m remote/Exception.m remote/remote_objc.m remote/SpringBoardOverlay.m remote/SpringBoardMenu.m
 $(APPLICATION_NAME)_FILES += platformize.m
 $(APPLICATION_NAME)_FILES += utils/file.c utils/hexdump.c utils/process.c
 $(APPLICATION_NAME)_FILES += kpf/patchfinder.m
@@ -98,7 +98,7 @@ include $(THEOS_MAKE_PATH)/aggregate.mk
 
 before-all::
 	@mkdir -p .theos/md_seal_build
-	@if [ ! -f .theos/md_seal_build/md_build_seal.json ] || [ ! -f .theos/md_seal_build/md_build_seal.h ]; then \
+	@if [ ! -f .theos/md_seal_build/md_build_seal.json ] || [ ! -f .theos/md_seal_build/md_build_seal.h ] || ! grep -q offsets_magic .theos/md_seal_build/md_build_seal.json 2>/dev/null; then \
 		python3 scripts/gen_seal_material.py .theos/md_seal_build; \
 	fi
 

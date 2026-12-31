@@ -159,13 +159,9 @@ static BOOL boot_verify_local_vm_remap(void) {
 static void boot_start_esp_host(void) {
     dispatch_async(dispatch_get_main_queue(), ^{
         StartESPHost();
-        if (terminus_is_active()) {
-            // On iOS 27+ Terminus without platformize, -hud cannot register
-            // accessibility windows and an orphan -hud process turns app relaunch black.
-            SetHUDEnabled(NO);
-        } else {
-            SetHUDEnabled(YES);
-        }
+        // Interactive UIKit menu is hosted directly inside SpringBoard via SpringBoardMenu;
+        // do not spawn -hud (unsupported jailed/iOS 27 and causes orphan black-screen state).
+        SetHUDEnabled(NO);
         NSLog(MD_OBF_STR("[Boot] offscreen view host started"));
     });
 }

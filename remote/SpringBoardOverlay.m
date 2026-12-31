@@ -365,6 +365,13 @@ static uint64_t g_sbNextSignalUS = 0;
 // drawing them.
 static pthread_mutex_t g_sbIoLock = PTHREAD_MUTEX_INITIALIZER;
 
+#import "SpringBoardMenu.h"
+static void sb_set_layer_capture_hidden(uint64_t layer, BOOL hide);
+void SBoardIoLock(void) { pthread_mutex_lock(&g_sbIoLock); }
+BOOL SBoardTryIoLock(void) { return pthread_mutex_trylock(&g_sbIoLock) == 0; }
+void SBoardUnlockIoLock(void) { pthread_mutex_unlock(&g_sbIoLock); }
+void SBoardSetLayerCaptureHiddenLocked(uint64_t layer, BOOL hide) { sb_set_layer_capture_hidden(layer, hide); }
+
 // The hand-off from the app's thread, which is the only thread allowed to read
 // the app's CATextLayer, to the text thread.
 //
@@ -1262,6 +1269,7 @@ static void sb_forget_local_paint_state(void) {
     // than left for the next SBoardStartOverlay to overwrite.
     for (int k = 0; k < SB_PATH_HOLD_FRAMES; k++) g_sbPathRing[k] = 0;
     g_sbPathRingAt = 0;
+    SBoardMenuForgetLocalState();
 }
 
 /// Drops local overlay/IOSurface handles and tears down the broken RemoteCall session
@@ -3322,7 +3330,18 @@ int SBoardStartOverlay(void) {
     (void)ptsBuffer();
     (void)sb_ensure_setpath_invocation();
     sb_apply_capture_exclusion_locked(ESPPrefsStreamerEnabled());
+    {
+        uint64_t menuScene = (r_is_objc_ptr(g_sbWin) && r_responds_main(g_sbWin, "windowScene"))
+                           ? r_msg2_main(g_sbWin, "windowScene", 0,0,0,0) : 0;
+        double menuBounds[4] = { 0.0, 0.0, 0.0, 0.0 };
+        uint64_t scr = r_msg2_main(r_class("UIScreen"), "mainScreen", 0,0,0,0);
+        if (r_is_objc_ptr(scr)) {
+            r_msg2_main_struct_ret(scr, "bounds", menuBounds, sizeof(menuBounds), NULL,0,NULL,0,NULL,0,NULL,0);
+        }
+        SBoardMenuBuildLocked(menuScene, menuBounds);
+    }
     pthread_mutex_unlock(&g_sbIoLock);
+    SBoardMenuStartLoop();
     pthread_mutex_lock(&g_sbLock);
     g_sbOverlayOn = YES;
     g_sbBuilding = 0;
@@ -3541,6 +3560,7 @@ void SBRemotePushESPFrame(UIView *espView) {
             @try {
                 if (g_sbOverlayOn && remote_call_has_local_state() && remote_call_current_success()) {
                     sb_apply_capture_exclusion_locked(wantStreamer != 0);
+                    SBoardMenuSyncCaptureHiddenLocked(wantStreamer != 0);
                 }
             } @finally {
                 pthread_mutex_unlock(&g_sbIoLock);
@@ -5098,6 +5118,7 @@ void SBClearESPNameLayers(void) {
 }
 
 void SBoardStopOverlay(void) {
+    SBoardMenuStopLoop();
     pthread_mutex_lock(&g_sbLock);
     if (!g_sbOverlayOn) { pthread_mutex_unlock(&g_sbLock); return; }
     uint64_t win = g_sbWin;
@@ -5160,6 +5181,7 @@ void SBoardStopOverlay(void) {
                 }
 #endif
                 if (r_is_objc_ptr(win)) r_msg2_main(win, "setHidden:", 1, 0,0,0);
+                SBoardMenuTeardownLocked();
             } else {
                 sb_reset_broken_session_locked(0);
             }
@@ -5170,6 +5192,7 @@ void SBoardStopOverlay(void) {
 }
 
 void SBoardTeardownOverlayForExit(void) {
+    SBoardMenuStopLoop();
     pthread_mutex_lock(&g_sbLock);
     const BOOL wasOn = g_sbOverlayOn;
     uint64_t win = g_sbWin;
@@ -5231,6 +5254,7 @@ void SBoardTeardownOverlayForExit(void) {
             // Always try destroy_remote_call() rather than abandon_remote_call()
             // on exit/stop so a still-parked synthetic thread executes pthread_exit
             // before this process drops g_RC_secondExceptionPort.
+            SBoardMenuTeardownLocked();
             destroy_remote_call();
         } else {
             sb_forget_local_paint_state();
