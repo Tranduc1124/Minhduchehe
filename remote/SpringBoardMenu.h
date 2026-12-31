@@ -18,7 +18,9 @@ void SBoardMenuBuildLocked(uint64_t windowScene, const double bounds[4]);
 void SBoardMenuTeardownLocked(void);
 
 // Called by SpringBoardOverlay.m whenever local paint/session state is discarded.
+// Pass allowRemote=YES only when g_sbIoLock is held and the session is healthy.
 void SBoardMenuForgetLocalState(void);
+void SBoardMenuForgetLocalStateEx(BOOL allowRemote);
 
 // Updates capture-exclusion mask on the SpringBoard menu window (while holding g_sbIoLock).
 void SBoardMenuSyncCaptureHiddenLocked(BOOL hide);

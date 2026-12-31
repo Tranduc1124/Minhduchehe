@@ -1167,10 +1167,10 @@ static BOOL mergePaths(UIView *espView, CGPathRef textPath, NSMutableData *d) {
     return YES;
 }
 
-static void sb_forget_local_paint_state(void) {
-    // Only invoke remote release/free when the remote session is healthy; calling
-    // into a dead/poisoned session burns 10s timeouts per object.
-    const bool canCallRemote = remote_call_has_local_state() && remote_call_current_success();
+static void sb_forget_local_paint_state_ex(bool allowRemote) {
+    // Only invoke remote release/free when g_sbIoLock is held and the remote session is healthy;
+    // calling into a dead/poisoned or concurrent session causes hangs or 0x401 races.
+    const bool canCallRemote = allowRemote && remote_call_has_local_state() && remote_call_current_success();
     // Fl0rk: release_all_cached_main_invocations / forget_remote_state (local side)
     if (r_is_objc_ptr(g_sbSetPathInv) && canCallRemote) {
         r_msg2(g_sbSetPathInv, "release", 0,0,0,0);
@@ -1269,7 +1269,11 @@ static void sb_forget_local_paint_state(void) {
     // than left for the next SBoardStartOverlay to overwrite.
     for (int k = 0; k < SB_PATH_HOLD_FRAMES; k++) g_sbPathRing[k] = 0;
     g_sbPathRingAt = 0;
-    SBoardMenuForgetLocalState();
+    SBoardMenuForgetLocalStateEx(allowRemote ? YES : NO);
+}
+
+static void sb_forget_local_paint_state(void) {
+    sb_forget_local_paint_state_ex(true);
 }
 
 /// Drops local overlay/IOSurface handles and tears down the broken RemoteCall session
@@ -2575,9 +2579,11 @@ int SBoardStartOverlay(void) {
         usleep(50000);
     }
     if (!gotLock) {
-        NSLog(@"[SBOverlay] teardown skipped: g_sbIoLock busy during app exit");
-        sb_forget_local_paint_state();
-        return;
+        NSLog(@"[SBOverlay] start skipped: g_sbIoLock busy");
+        pthread_mutex_lock(&g_sbLock);
+        g_sbBuilding = 0;
+        pthread_mutex_unlock(&g_sbLock);
+        return -1;
     }
     if (!g_kexploit_ready) return sb_fail_start_overlay(false);
 
@@ -5146,8 +5152,8 @@ void SBoardStopOverlay(void) {
         usleep(50000);
     }
     if (!gotLock) {
-        NSLog(@"[SBOverlay] teardown skipped: g_sbIoLock busy during app exit");
-        sb_forget_local_paint_state();
+        NSLog(@"[SBOverlay] stop skipped: g_sbIoLock busy");
+        sb_forget_local_paint_state_ex(false);
         return;
     }
     @try {
@@ -5228,7 +5234,7 @@ void SBoardTeardownOverlayForExit(void) {
     }
     if (!gotLock) {
         NSLog(@"[SBOverlay] teardown skipped: g_sbIoLock busy during app exit");
-        sb_forget_local_paint_state();
+        sb_forget_local_paint_state_ex(false);
         return;
     }
     @try {
