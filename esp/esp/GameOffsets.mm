@@ -7,6 +7,8 @@
 #import "MDShield.h"
 
 #include <string.h>
+#include <pthread.h>
+#import "../DSMemory.h"
 
 // Obfuscated target identifiers (zero plaintext __cstring)
 static const GameOffsets kOffsetsFF = {
@@ -29,11 +31,11 @@ static const GameOffsets kOffsetsFF = {
     .RightAnkleNode = 0x760, // 1.135.1: Player.EEFKPLNIDLN
     .RightToeNode = 0x770, // 1.135.1: Player.EFHCJPCCEHA
     .LeftToeNode = 0x768, // 1.135.1: Player.OFOPKIODGPG
-    .LeftShoulderNode = 0x740, // 1.135.1: Player.EECJAPHIMMI
-    .RightShoulderNode = 0x748, // 1.135.1: Player.AAPGFKBKNCI
-    .NeckNode = 0x730,    // 1.135.1: Player.KNJOKBDGPMN — Hip->Shoulder slot
-    .ChestNode = 0x738,   // 1.135.1: Player.KADGPAFBOAC — Hip->Shoulder slot
-    .SpineNode = 0x750,   // 1.135.1: Player.DPLNKFDAHPP — after shoulders
+    .LeftShoulderNode = 0x788, // 1.135.1: Player.MICENIOIEPG (bone_LeftArm)
+    .RightShoulderNode = 0x790, // 1.135.1: Player.DIDMKIFFHKD (bone_RightArm)
+    .NeckNode = 0x730,    // 1.135.1: Player.KNJOKBDGPMN (bone_Neck)
+    .ChestNode = 0xA88,   // 1.135.1: Player.CNLGKDEADPG (bone_Spine1)
+    .SpineNode = 0xA80,   // 1.135.1: Player.LJIGGAOOHDF (bone_Spine)
     .LeftHandNode = 0x7A0, // 1.135.1: Player.CFHOCGBOEEH
     .RightHandNode = 0x798, // 1.135.1: Player.FOGNMODFNDO
     .LeftElbowNode = 0x7B0, // 1.135.1: Player.AFPCCHJCJHB
@@ -199,6 +201,13 @@ static const GameOffsets kOffsetsFF = {
     .FppCameraMaxfireRotateAngle = 0xA84, // 1.135.1: GameModeSetting.FPPCameraMaxfireRotateAngle
     .FppCameraFireRotateTime = 0xA88, // 1.135.1: GameModeSetting.FPPCameraFireRotateTime
     .RuntimeWeapon = 0x1970, // 1.135.1: Player.CEMHJOIHAHH
+    .AvatarManager = 0x7F0,  // 1.135.1: Player.BOMCDKLAAPD
+    .AvatarMgrIsRecycled = 0xB8, // 1.135.1: AvatarManager.IsRecycled
+    .AvatarMgrAvatar = 0x138,    // 1.135.1: AvatarManager.HCKAJAKHCNJ
+    .CapsuleHuman = 0xBD0,       // 1.135.1: Player.BFOPFGBNIKN
+    .CapsuleCollider = 0xBD8,    // 1.135.1: Player.BNEBOGAOHLN
+    .VehicleAimingCameraPos = 0x348, // 1.135.1: Vehicle.AimingCameraPos
+    .PlayerMatchByteDict = 0x148, // 1.135.1: Match.MIFJEJHFJHE
 };
 
 // Free Fire MAX — values from offsetmax.h (clone of FF until user patches)
@@ -392,9 +401,20 @@ static const GameOffsets kOffsetsFFMax = {
     .FppCameraMaxfireRotateAngle = MAX_kFppCameraMaxfireRotateAngle,
     .FppCameraFireRotateTime = MAX_kFppCameraFireRotateTime,
     .RuntimeWeapon = MAX_kRuntimeWeapon,
+    .AvatarManager = 0x770,
+    .AvatarMgrIsRecycled = 0xB8,
+    .AvatarMgrAvatar = 0x138,
+    .CapsuleHuman = 0xBD0,
+    .CapsuleCollider = 0xBD8,
+    .VehicleAimingCameraPos = 0x348,
+    .PlayerMatchByteDict = 0x148,
 };
 
-static const GameOffsets *gActiveOffsets = &kOffsetsFF;
+static GameOffsets gRuntimeOffsets = kOffsetsFF;
+static const GameOffsets *gActiveOffsets = &gRuntimeOffsets;
+static pthread_mutex_t gOffsetsMtx = PTHREAD_MUTEX_INITIALIZER;
+static uint64_t gLastResolvedMatchGame = 0;
+static uint64_t gLastResolvedLocalPlayer = 0;
 static bool gIsMax = false;
 
 static bool GameIdIsMax(NSString *gameId) {
@@ -417,8 +437,13 @@ void GameTargetSetSelectedId(NSString *gameId) {
 }
 
 void GameOffsetsReload(void) {
+    pthread_mutex_lock(&gOffsetsMtx);
     gIsMax = GameIdIsMax(GameTargetSelectedId());
-    gActiveOffsets = gIsMax ? &kOffsetsFFMax : &kOffsetsFF;
+    gRuntimeOffsets = gIsMax ? kOffsetsFFMax : kOffsetsFF;
+    gActiveOffsets = &gRuntimeOffsets;
+    gLastResolvedMatchGame = 0;
+    gLastResolvedLocalPlayer = 0;
+    pthread_mutex_unlock(&gOffsetsMtx);
 }
 
 const GameOffsets *GameOffsetsCurrent(void) {
@@ -427,9 +452,284 @@ const GameOffsets *GameOffsetsCurrent(void) {
         GameOffsetsReload();
     });
     if (!gActiveOffsets) {
-        gActiveOffsets = &kOffsetsFF;
+        gActiveOffsets = &gRuntimeOffsets;
     }
     return gActiveOffsets;
+}
+
+static inline bool il2cppPtrOk(uint64_t p) {
+    return p > 0x100000000ULL && p < 0x0000800000000000ULL && (p & 0xFFFF000000000000ULL) == 0;
+}
+
+static bool Il2CppReadClassName(uint64_t klass, char *out, size_t maxLen) {
+    if (!il2cppPtrOk(klass) || !out || maxLen == 0) return false;
+    uint64_t namePtr = ds_read64(klass + 0x10);
+    if (!il2cppPtrOk(namePtr)) return false;
+    if (!ds_read_str(namePtr, out, maxLen)) return false;
+    return out[0] >= 0x20 && out[0] < 0x7F;
+}
+
+typedef struct {
+    uint64_t namePtr;
+    uint64_t typePtr;
+    uint64_t parentPtr;
+    int32_t  offset;
+    uint32_t token;
+} DSFieldInfoRaw;
+
+// Walks klass and up to `maxDepth` parents, invoking callback(name, offset) for every
+// verified instance/static field. Validates FieldInfo[0].parent == curKlass before reading.
+template <typename Fn>
+static void Il2CppWalkClassFields(uint64_t rootKlass, int maxDepth, Fn &&cb) {
+    uint64_t cur = rootKlass;
+    for (int depth = 0; depth < maxDepth && il2cppPtrOk(cur); depth++) {
+        uint64_t fieldsPtr = ds_read64(cur + 0x80);
+        uint16_t fcount = ds_read16(cur + 0x120);
+        if (il2cppPtrOk(fieldsPtr) && fcount > 0 && fcount <= 4096) {
+            DSFieldInfoRaw first{};
+            if (ds_read(fieldsPtr, &first, sizeof(first)) && first.parentPtr == cur) {
+                DSFieldInfoRaw batch[64];
+                for (uint16_t idx = 0; idx < fcount; idx += 64) {
+                    uint16_t n = (uint16_t)((fcount - idx > 64) ? 64 : (fcount - idx));
+                    if (!ds_read(fieldsPtr + (uint64_t)idx * sizeof(DSFieldInfoRaw),
+                                 batch, (size_t)n * sizeof(DSFieldInfoRaw))) {
+                        break;
+                    }
+                    for (uint16_t k = 0; k < n; k++) {
+                        if (batch[k].parentPtr != cur || batch[k].offset < 0 || !il2cppPtrOk(batch[k].namePtr)) {
+                            continue;
+                        }
+                        char fname[96]{};
+                        if (ds_read_str(batch[k].namePtr, fname, sizeof(fname)) && fname[0] != '\0') {
+                            if (!cb(fname, (uint64_t)(uint32_t)batch[k].offset)) return;
+                        }
+                    }
+                }
+            }
+        }
+        uint64_t parent = ds_read64(cur + 0x58);
+        if (parent == cur) break;
+        cur = parent;
+    }
+}
+
+static uint64_t Il2CppFindPointerFieldByTargetClass(uint64_t obj, const char *targetClassName,
+                                                    uint64_t hintOff, uint64_t scanStart, uint64_t scanEnd) {
+    if (!il2cppPtrOk(obj) || !targetClassName) return 0;
+    auto matchesClass = [&](uint64_t fieldOff) -> bool {
+        uint64_t ptr = ds_read64(obj + fieldOff);
+        if (!il2cppPtrOk(ptr)) return false;
+        uint64_t klass = ds_read64(ptr);
+        char cname[64]{};
+        return Il2CppReadClassName(klass, cname, sizeof(cname)) && strcmp(cname, targetClassName) == 0;
+    };
+    if (hintOff != 0 && matchesClass(hintOff)) return hintOff;
+    for (uint64_t off = scanStart; off <= scanEnd; off += 8) {
+        if (off == hintOff) continue;
+        if (matchesClass(off)) return off;
+    }
+    return 0;
+}
+
+void GameOffsetsResolveRuntime(uint64_t matchGame, uint64_t match, uint64_t localPlayer) {
+    if (!ds_attached()) return;
+    if (!il2cppPtrOk(matchGame) && !il2cppPtrOk(localPlayer)) return;
+
+    pthread_mutex_lock(&gOffsetsMtx);
+    const bool needMatchGame = il2cppPtrOk(matchGame) && matchGame != gLastResolvedMatchGame;
+    const bool needPlayer    = il2cppPtrOk(localPlayer) && localPlayer != gLastResolvedLocalPlayer;
+    if (!needMatchGame && !needPlayer) {
+        pthread_mutex_unlock(&gOffsetsMtx);
+        return;
+    }
+    GameOffsets updated = gRuntimeOffsets;
+    pthread_mutex_unlock(&gOffsetsMtx);
+
+    int resolvedCount = 0;
+
+    if (needMatchGame) {
+        uint64_t mgKlass = ds_read64(matchGame);
+        if (il2cppPtrOk(mgKlass)) {
+            Il2CppWalkClassFields(mgKlass, 6, [&](const char *name, uint64_t off) -> bool {
+                if (strcmp(name, "m_Match") == 0) { updated.Match = off; resolvedCount++; }
+                else if (strcmp(name, "m_CameraControllerManager") == 0) { updated.CameraControllerManager = off; resolvedCount++; }
+                else if (strcmp(name, "m_SceneLoaded") == 0) { updated.MatchGameSceneLoaded = off; resolvedCount++; }
+                return true;
+            });
+        }
+    }
+
+    if (needPlayer) {
+        uint64_t playerKlass = ds_read64(localPlayer);
+        if (il2cppPtrOk(playerKlass)) {
+            uint64_t lastHitEffectOff = 0;
+            uint64_t lastBulletTrackOff = 0;
+            uint64_t lastFireBtnOff = 0;
+            Il2CppWalkClassFields(playerKlass, 6, [&](const char *name, uint64_t off) -> bool {
+                if (strcmp(name, "m_Recycle") == 0) { updated.EntityRecycled = off; resolvedCount++; }
+                else if (strcmp(name, "NeedUpdate") == 0) { updated.EntityNeedUpdate = off; resolvedCount++; }
+                else if (strcmp(name, "MainCameraTransform") == 0) { updated.MainCameraTransform = off; resolvedCount++; }
+                else if (strcmp(name, "OriginalNickName") == 0) { updated.NicknameDisplay = off; resolvedCount++; }
+                else if (strcmp(name, "IsClientBot") == 0) { updated.IsClientBot = off; resolvedCount++; }
+                else if (strcmp(name, "ActiveUISightingWeapon") == 0) { updated.ActiveWeapon = off; resolvedCount++; }
+                else if (strcmp(name, "m_AimAssist") == 0) { updated.AimAssistPtr = off; resolvedCount++; }
+                else if (strcmp(name, "m_AimAssistForIceWall") == 0) { updated.AimAssistIceWallPtr = off; resolvedCount++; }
+                else if (strcmp(name, "CallSetAimRotationCount") == 0) { updated.CallSetAimRotationCount = off; resolvedCount++; }
+                else if (strcmp(name, "LastSmartFireTime") == 0) { updated.LastSmartFireTime = off; resolvedCount++; }
+                else if (strcmp(name, "LastPlayBulletTrackEffectTime") == 0) {
+                    updated.LastPlayBulletTrackEffectTime = off;
+                    lastBulletTrackOff = off;
+                    resolvedCount++;
+                }
+                else if (strcmp(name, "IsKnockedDownBleed") == 0) { updated.Knocked = off; resolvedCount++; }
+                else if (strcmp(name, "LastFireBtnDownTime") == 0) {
+                    updated.LastFireBtnDownTime = off;
+                    lastFireBtnOff = off;
+                    resolvedCount++;
+                }
+                else if (strcmp(name, "m_CurrentAimRotation") == 0) { updated.CurrentAimRotation = off; resolvedCount++; }
+                else if (strcmp(name, "LastHitEffectTime") == 0) { lastHitEffectOff = off; resolvedCount++; }
+                return true;
+            });
+
+            // Anchor-relative derivation for obfuscated Player fields when region shifts (+/-8 between iOS/ADR/hotfix)
+            if (lastBulletTrackOff >= 0x40) {
+                updated.HitObjectInfo = lastBulletTrackOff - 0x34ULL;
+                updated.HitObjectInfoAlt = lastBulletTrackOff - 0x2CULL;
+                updated.LastAimingTargetFromWeapon = lastBulletTrackOff - 0x1CULL;
+            }
+            if (lastFireBtnOff >= 0x80) {
+                updated.RuntimeWeapon = lastFireBtnOff - 0x7CULL;
+            }
+            if (lastHitEffectOff >= 0x20) {
+                updated.IsFiring = lastHitEffectOff - 0x14ULL;
+            }
+
+            // Verify/resolve key sub-object pointers by runtime Il2CppClass name
+            uint64_t avMgrOff = Il2CppFindPointerFieldByTargetClass(localPlayer, "AvatarManager", updated.AvatarManager, 0x760, 0x880);
+            if (avMgrOff) {
+                updated.AvatarManager = avMgrOff;
+                uint64_t mgr = ds_read64(localPlayer + avMgrOff);
+                uint64_t mgrKlass = ds_read64(mgr);
+                if (il2cppPtrOk(mgrKlass)) {
+                    uint64_t clothOff = 0;
+                    Il2CppWalkClassFields(mgrKlass, 3, [&](const char *name, uint64_t off) -> bool {
+                        if (strcmp(name, "IsRecycled") == 0) { updated.AvatarMgrIsRecycled = off; resolvedCount++; }
+                        else if (strcmp(name, "m_ClothEffectComponent") == 0) { clothOff = off; resolvedCount++; }
+                        return true;
+                    });
+                    if (clothOff >= 8) updated.AvatarMgrAvatar = clothOff - 8ULL;
+                }
+            }
+
+            uint64_t capHumanOff = Il2CppFindPointerFieldByTargetClass(localPlayer, "CapsuleHuman", updated.CapsuleHuman, 0xB80, 0xC40);
+            if (capHumanOff) updated.CapsuleHuman = capHumanOff;
+
+            uint64_t capColOff = Il2CppFindPointerFieldByTargetClass(localPlayer, "CapsuleCollider", updated.CapsuleCollider, 0xB80, 0xC40);
+            if (capColOff) updated.CapsuleCollider = capColOff;
+
+            uint64_t followCamOff = Il2CppFindPointerFieldByTargetClass(localPlayer, "FollowCamera", updated.FollowCameraObj, 0x6D0, 0x760);
+            if (followCamOff) updated.FollowCameraObj = followCamOff;
+
+            uint64_t attrsOff = Il2CppFindPointerFieldByTargetClass(localPlayer, "PlayerAttributes", updated.PlayerAttributes, 0x760, 0x860);
+            if (attrsOff) updated.PlayerAttributes = attrsOff;
+
+            uint64_t ucOff = Il2CppFindPointerFieldByTargetClass(localPlayer, "UserControlHandler", updated.UserControlHandler, 0x4C0, 0x5A0);
+            if (ucOff) {
+                updated.UserControlHandler = ucOff;
+                uint64_t uc = ds_read64(localPlayer + ucOff);
+                uint64_t ucKlass = ds_read64(uc);
+                if (il2cppPtrOk(ucKlass)) {
+                    Il2CppWalkClassFields(ucKlass, 3, [&](const char *name, uint64_t off) -> bool {
+                        if (strcmp(name, "m_aimInputSampleX") == 0) { updated.AimSampleX = off; resolvedCount++; }
+                        else if (strcmp(name, "m_aimInputSampleY") == 0) { updated.AimSampleY = off; resolvedCount++; }
+                        else if (strcmp(name, "m_aimInputSampleHead") == 0) { updated.AimSampleHead = off; resolvedCount++; }
+                        else if (strcmp(name, "m_aimInputSampleFilled") == 0) { updated.AimSampleFilled = off; resolvedCount++; }
+                        else if (strcmp(name, "m_aimInputSampleTickCounter") == 0) { updated.AimSampleTickCounter = off; resolvedCount++; }
+                        return true;
+                    });
+                }
+            }
+        }
+    }
+
+    (void)match;
+    pthread_mutex_lock(&gOffsetsMtx);
+    gRuntimeOffsets = updated;
+    if (needMatchGame) gLastResolvedMatchGame = matchGame;
+    if (needPlayer) gLastResolvedLocalPlayer = localPlayer;
+    pthread_mutex_unlock(&gOffsetsMtx);
+
+    if (resolvedCount > 0) {
+        NSLog(@"[GameOffsets] Runtime iOS IL2CPP resolve ok (%d fields): AvatarMgr=0x%llx Hit=0x%llx/0x%llx Knock=0x%llx AimRot=0x%llx Cap=0x%llx",
+              resolvedCount,
+              (unsigned long long)updated.AvatarManager,
+              (unsigned long long)updated.HitObjectInfo,
+              (unsigned long long)updated.HitObjectInfoAlt,
+              (unsigned long long)updated.Knocked,
+              (unsigned long long)updated.CurrentAimRotation,
+              (unsigned long long)updated.CapsuleHuman);
+    }
+}
+
+uint64_t Il2CppFindHandlerInfoOffset(uint64_t handlerObj) {
+    if (!il2cppPtrOk(handlerObj)) return 0;
+    uint64_t klass = ds_read64(handlerObj);
+    if (!il2cppPtrOk(klass)) return 0;
+
+    static struct { uint64_t klass; uint64_t off; } s_cache[32];
+    static int s_cacheN = 0;
+    static pthread_mutex_t s_cacheMtx = PTHREAD_MUTEX_INITIALIZER;
+
+    pthread_mutex_lock(&s_cacheMtx);
+    for (int i = 0; i < s_cacheN; i++) {
+        if (s_cache[i].klass == klass) {
+            uint64_t cached = s_cache[i].off;
+            pthread_mutex_unlock(&s_cacheMtx);
+            if (cached != 0) {
+                uint64_t cand = ds_read64(handlerObj + cached);
+                uint64_t ck = ds_read64(cand);
+                char cname[32]{};
+                if (Il2CppReadClassName(ck, cname, sizeof(cname)) && strcmp(cname, "JNHPMNJDKEN") == 0) {
+                    return cached;
+                }
+            }
+            return cached;
+        }
+    }
+    pthread_mutex_unlock(&s_cacheMtx);
+
+    uint64_t foundOff = 0;
+    Il2CppWalkClassFields(klass, 4, [&](const char *, uint64_t off) -> bool {
+        if (off < 0x18 || off > 0x400 || (off & 7) != 0) return true;
+        uint64_t ptr = ds_read64(handlerObj + off);
+        if (!il2cppPtrOk(ptr)) return true;
+        uint64_t pk = ds_read64(ptr);
+        char cname[32]{};
+        if (Il2CppReadClassName(pk, cname, sizeof(cname)) && strcmp(cname, "JNHPMNJDKEN") == 0) {
+            foundOff = off;
+            return false;
+        }
+        return true;
+    });
+
+    if (foundOff == 0) {
+        foundOff = Il2CppFindPointerFieldByTargetClass(handlerObj, "JNHPMNJDKEN", 0x28, 0x18, 0x2C0);
+    }
+    if (foundOff != 0) {
+        pthread_mutex_lock(&s_cacheMtx);
+        bool exists = false;
+        for (int i = 0; i < s_cacheN; i++) {
+            if (s_cache[i].klass == klass) { s_cache[i].off = foundOff; exists = true; break; }
+        }
+        if (!exists && s_cacheN < 32) {
+            s_cache[s_cacheN].klass = klass;
+            s_cache[s_cacheN].off = foundOff;
+            s_cacheN++;
+        }
+        pthread_mutex_unlock(&s_cacheMtx);
+    }
+    return foundOff;
 }
 
 bool GameTargetIsMax(void) {

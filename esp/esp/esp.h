@@ -120,7 +120,8 @@ typedef struct {
 typedef struct { 
     int realCount; 
     int botCount;  
-    bool inMatch; 
+    bool inMatch;
+    bool readErrorHold;
     CGMutablePathRef aimAssistPath; 
 } ESPFrameStats;
 

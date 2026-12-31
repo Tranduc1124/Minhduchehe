@@ -205,6 +205,24 @@ Vector3 getHeadWorld(uint64_t player) {
     return v;
 }
 
+Vector3 getNeckWorld(uint64_t player) {
+    Vector3 v{0, 0, 0};
+    getBoneTrans(player, kNeckNode, &v);
+    return v;
+}
+
+Vector3 getChestWorld(uint64_t player) {
+    Vector3 v{0, 0, 0};
+    getBoneTrans(player, kChestNode, &v);
+    return v;
+}
+
+Vector3 getSpineWorld(uint64_t player) {
+    Vector3 v{0, 0, 0};
+    getBoneTrans(player, kSpineNode, &v);
+    return v;
+}
+
 Vector3 getHipWorld(uint64_t player) {
     Vector3 v{0, 0, 0};
     getBoneTrans(player, kHipNode, &v);
@@ -212,9 +230,21 @@ Vector3 getHipWorld(uint64_t player) {
 }
 
 uint64_t getHead(uint64_t player) {
-    // FF dump: HeadNode 0x638, next slot 0x640 is HIP (kHipNode).
+    // FF dump: HeadNode 0x720, next slot 0x728 is HIP (kHipNode).
     // NEVER fall back to +0x8 — that made aim snap head→hip→head (chest jitter while firing).
     return getBoneTrans(player, kHeadNode, nullptr);
+}
+
+uint64_t getNeck(uint64_t player) {
+    return getBoneTrans(player, kNeckNode, nullptr);
+}
+
+uint64_t getChest(uint64_t player) {
+    return getBoneTrans(player, kChestNode, nullptr);
+}
+
+uint64_t getSpine(uint64_t player) {
+    return getBoneTrans(player, kSpineNode, nullptr);
 }
 
 uint64_t getHip(uint64_t player) {

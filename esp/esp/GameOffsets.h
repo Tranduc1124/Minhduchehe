@@ -239,6 +239,14 @@ typedef struct GameOffsets {
     uint64_t FppCameraFireRotateTime;     // +0x830 — thời gian xoay cam khi bắn
     // Runtime firing weapon: Player.GFKMKMIPOPI (dump-verified FDAEPHMIEPC)
     uint64_t RuntimeWeapon;          // +0x1718
+    // Verified Player/Avatar/Vehicle/Match fields (resolved & verified at runtime via Il2CppClass)
+    uint64_t AvatarManager;          // Player.BOMCDKLAAPD (iOS 1.135.1: 0x7F0)
+    uint64_t AvatarMgrIsRecycled;    // AvatarManager.IsRecycled (0xB8)
+    uint64_t AvatarMgrAvatar;        // AvatarManager.HCKAJAKHCNJ (0x138)
+    uint64_t CapsuleHuman;           // Player.BFOPFGBNIKN (iOS 1.135.1: 0xBD0)
+    uint64_t CapsuleCollider;        // Player.BNEBOGAOHLN (iOS 1.135.1: 0xBD8)
+    uint64_t VehicleAimingCameraPos; // Vehicle.AimingCameraPos (iOS 1.135.1: 0x348)
+    uint64_t PlayerMatchByteDict;    // Match.MIFJEJHFJHE Dictionary<byte,Player> (0x148)
 } GameOffsets;
 
 /** Active offset table for selected game (never NULL). */
@@ -246,6 +254,10 @@ const GameOffsets *GameOffsetsCurrent(void);
 
 /** Re-read SelectedGameId prefs and switch table + process name. Call on Home select and HUD/ESP start. */
 void GameOffsetsReload(void);
+
+/** Runtime IL2CPP field/object resolver for iOS: verifies and auto-adjusts offsets from live metadata. */
+void GameOffsetsResolveRuntime(uint64_t matchGame, uint64_t match, uint64_t localPlayer);
+uint64_t Il2CppFindHandlerInfoOffset(uint64_t handlerObj);
 
 /** "ff" or "ffmax" (default "ff"). */
 #ifdef __OBJC__
@@ -456,6 +468,13 @@ uintptr_t GameTargetModuleBase(void);
 #define kFppCameraMaxfireRotateAngle  (GameOffsetsCurrent()->FppCameraMaxfireRotateAngle)
 #define kFppCameraFireRotateTime      (GameOffsetsCurrent()->FppCameraFireRotateTime)
 #define kRuntimeWeapon                (GameOffsetsCurrent()->RuntimeWeapon)
+#define kAvatarManager                (GameOffsetsCurrent()->AvatarManager)
+#define kAvatarMgrIsRecycled          (GameOffsetsCurrent()->AvatarMgrIsRecycled)
+#define kAvatarMgrAvatar              (GameOffsetsCurrent()->AvatarMgrAvatar)
+#define kCapsuleHuman                 (GameOffsetsCurrent()->CapsuleHuman)
+#define kCapsuleCollider              (GameOffsetsCurrent()->CapsuleCollider)
+#define kVehicleAimingCameraPos       (GameOffsetsCurrent()->VehicleAimingCameraPos)
+#define kPlayerMatchByteDict          (GameOffsetsCurrent()->PlayerMatchByteDict)
 
 // Layout inside Vehicle / LevelStrop (stable MonoBehaviour-ish fields from dump).
 // Vehicle: Rigidbody @ 0x128, cached pos candidates @ 0x178/0x184/0x190, LevelVehicle @ 0x120

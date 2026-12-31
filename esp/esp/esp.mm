@@ -489,8 +489,10 @@ static inline Vector3 ResolveVehicleWorldPos(uint64_t vehicle) {
     if (looksLikeWorldPos(p)) return p;
     p = tryTransformPos(ReadAddr<uint64_t>(vehicle + 0x168)); // ExplodePoint1
     if (looksLikeWorldPos(p)) return p;
-    p = tryTransformPos(ReadAddr<uint64_t>(vehicle + 0x330)); // AimingCameraPos
-    if (looksLikeWorldPos(p)) return p;
+    if (kVehicleAimingCameraPos) {
+        p = tryTransformPos(ReadAddr<uint64_t>(vehicle + kVehicleAimingCameraPos)); // AimingCameraPos (iOS 0x348)
+        if (looksLikeWorldPos(p)) return p;
+    }
 
     // 4) Probe common Component/GameObject slots on Vehicle entity itself.
     const uint64_t tfProbe[] = { 0x10, 0x30, 0x38, 0x60, 0x70, 0x98, 0xB8, 0xC0 };
@@ -707,15 +709,17 @@ static inline Vector3 ResolvePawnWorldPosAny(uint64_t pawn) {
     if (mounted && looksLikeWorldPos(mountPos)) return mountPos;
 
     // 2) CapsuleHuman / CapsuleCollider
-    {
-        uint64_t capHuman = ReadAddr<uint64_t>(pawn + 0xAA8);
+    if (kCapsuleHuman) {
+        uint64_t capHuman = ReadAddr<uint64_t>(pawn + kCapsuleHuman);
         p = tryComponentOrGoPos(capHuman);
         if (looksLikeWorldPos(p)) return p;
         if (isVaildPtr(capHuman)) {
             p = tryComponentOrGoPos(ReadAddr<uint64_t>(capHuman + 0x28));
             if (looksLikeWorldPos(p)) return p;
         }
-        uint64_t capCol = ReadAddr<uint64_t>(pawn + 0xAB0);
+    }
+    if (kCapsuleCollider) {
+        uint64_t capCol = ReadAddr<uint64_t>(pawn + kCapsuleCollider);
         p = tryComponentOrGoPos(capCol);
         if (looksLikeWorldPos(p)) return p;
     }
@@ -728,8 +732,8 @@ static inline Vector3 ResolvePawnWorldPosAny(uint64_t pawn) {
     }
 
     // 4) Camera last
-    {
-        uint64_t followCam = ReadAddr<uint64_t>(pawn + 0x628);
+    if (kFollowCameraObj) {
+        uint64_t followCam = ReadAddr<uint64_t>(pawn + kFollowCameraObj);
         p = tryComponentOrGoPos(followCam);
         if (looksLikeWorldPos(p)) return p;
     }
@@ -880,22 +884,26 @@ static inline void SilentFillPrimaryOnly(uint64_t *out, int *outCount) {
     *outCount = 2;
 }
 
+static inline Vector3 SilentReadUncachedBoneWorldPos(uint64_t node) {
+    if (!isVaildPtr(node)) return Vector3{0, 0, 0};
+    return getPositionExtUncached(node);
+}
+
 static inline Vector3 ResolveSilentHeadWorldPos(uint64_t pawn) {
     if (!isVaildPtr(pawn)) return Vector3{0, 0, 0};
-    Vector3 head = getPositionExtUncached(getHead(pawn));
+    Vector3 head = SilentReadUncachedBoneWorldPos(getHead(pawn));
     if (looksLikeWorldPos(head) && !IsZeroVec(head)) {
-        Vector3 hip = getPositionExtUncached(getHip(pawn));
-        if (looksLikeWorldPos(hip)) {
-            float dx = head.x - hip.x, dy = head.y - hip.y, dz = head.z - hip.z;
-            float d2 = dx*dx + dy*dy + dz*dz;
-            if (d2 < 6.0f * 6.0f && head.y >= hip.y - 0.5f)
-                return head;
+        Vector3 hip = SilentReadUncachedBoneWorldPos(getHip(pawn));
+        if (looksLikeWorldPos(hip) && !IsZeroVec(hip)) {
+            const float dx = head.x - hip.x, dy = head.y - hip.y, dz = head.z - hip.z;
+            const float d2 = dx * dx + dy * dy + dz * dz;
+            if (d2 < 9.0f && head.y >= hip.y - 0.85f) return head;
         } else {
             return head;
         }
     }
-    head = ResolveAimHeadWorldPos(pawn);
-    if (looksLikeWorldPos(head) && !IsZeroVec(head)) return head;
+    Vector3 liveHead = getHeadWorld(pawn);
+    if (looksLikeWorldPos(liveHead) && !IsZeroVec(liveHead)) return liveHead;
     return Vector3{0, 0, 0};
 }
 
@@ -945,6 +953,13 @@ static inline bool SilentIsCGKJLKPMGDJ(uint64_t obj) {
     return SilentTextEquals(klass + 0x10, oxorany("CGKJLKPMGDJ"));
 }
 
+static inline bool SilentBoneNearAnchor(const Vector3 &pt, const Vector3 &anchor, float maxDistSq) {
+    if (!looksLikeWorldPos(pt) || IsZeroVec(pt)) return false;
+    if (!looksLikeWorldPos(anchor) || IsZeroVec(anchor)) return true;
+    const float dx = pt.x - anchor.x, dy = pt.y - anchor.y, dz = pt.z - anchor.z;
+    return (dx * dx + dy * dy + dz * dz) <= maxDistSq;
+}
+
 static inline Vector3 ResolveSilentAimWorldPos(uint64_t pawn, int posMode) {
     if (!isVaildPtr(pawn)) return Vector3{0, 0, 0};
     if (posMode < 0) posMode = 0;
@@ -954,26 +969,68 @@ static inline Vector3 ResolveSilentAimWorldPos(uint64_t pawn, int posMode) {
     if (posMode == 0) {
         return head;
     }
-    Vector3 hip = getPositionExtUncached(getHip(pawn));
-    if (looksLikeWorldPos(head) && !IsZeroVec(head) &&
-        looksLikeWorldPos(hip) && !IsZeroVec(hip)) {
-        if (posMode == 1) {
-            // MINDOKERNEL AimPoint::Neck: exact upper-body clamp (max 10cm below head)
-            Vector3 neck = AimPoint::Neck(head, hip);
-            if (AimPoint::Valid(neck) && looksLikeWorldPos(neck)) return neck;
-        } else {
-            // MINDOKERNEL SilentAimPolicy::Chest: hip + (head - hip) * 0.4f
-            SilentAimDirection::Point chest = SilentAimPolicy::Chest(
-                {head.x, head.y, head.z}, {hip.x, hip.y, hip.z});
-            Vector3 bodyPos(chest.x, chest.y, chest.z);
-            if (SilentAimDirection::Finite(chest) && looksLikeWorldPos(bodyPos)) return bodyPos;
+
+    Vector3 hip = SilentReadUncachedBoneWorldPos(getHip(pawn));
+    const Vector3 anchor = (looksLikeWorldPos(head) && !IsZeroVec(head)) ? head : hip;
+
+    if (posMode == 1) {
+        // Prefer actual NeckNode (0x730) first, matching PANELPC Aimbot::ResolveTargetBoneWorld.
+        Vector3 neck = SilentReadUncachedBoneWorldPos(getNeck(pawn));
+        if (SilentBoneNearAnchor(neck, anchor, 1.44f)) return neck;
+        if (looksLikeWorldPos(head) && !IsZeroVec(head) &&
+            looksLikeWorldPos(hip) && !IsZeroVec(hip)) {
+            Vector3 interp = AimPoint::Neck(head, hip);
+            if (AimPoint::Valid(interp) && looksLikeWorldPos(interp)) return interp;
         }
+        if (looksLikeWorldPos(head) && !IsZeroVec(head)) {
+            head.y -= 0.14f;
+            return head;
+        }
+        return Vector3{0, 0, 0};
     }
-    Vector3 bone = GetAimTargetPosMode(pawn, posMode, 0.0f);
-    if (!IsZeroVec(bone) && looksLikeWorldPos(bone)) return bone;
-    if (IsZeroVec(head) || !looksLikeWorldPos(head)) return Vector3{0, 0, 0};
-    head.y -= (posMode == 1) ? 0.10f : 0.32f;
-    return head;
+
+    // Chest / Body: mirror PANELPC ReadTargetBodyPoint (ChestNode 0xA88 -> SpineNode 0xA80 ->
+    // Hip+0.62*(Neck-Hip) -> Shoulders midpoint -> synthetic chest/neck/hip fallback).
+    Vector3 chest = SilentReadUncachedBoneWorldPos(getChest(pawn));
+    if (SilentBoneNearAnchor(chest, anchor, 2.56f)) return chest;
+
+    Vector3 spine = SilentReadUncachedBoneWorldPos(getSpine(pawn));
+    if (SilentBoneNearAnchor(spine, anchor, 2.56f)) return spine;
+
+    Vector3 neck = SilentReadUncachedBoneWorldPos(getNeck(pawn));
+    const bool hasNeck = SilentBoneNearAnchor(neck, anchor, 1.96f);
+    const bool hasHip  = looksLikeWorldPos(hip) && !IsZeroVec(hip);
+    if (hasHip && hasNeck) {
+        Vector3 body = hip + (neck - hip) * 0.62f;
+        if (looksLikeWorldPos(body) && !IsZeroVec(body)) return body;
+    }
+
+    Vector3 lSh = SilentReadUncachedBoneWorldPos(getLeftShoulder(pawn));
+    Vector3 rSh = SilentReadUncachedBoneWorldPos(getRightShoulder(pawn));
+    if (SilentBoneNearAnchor(lSh, anchor, 2.56f) && SilentBoneNearAnchor(rSh, anchor, 2.56f)) {
+        Vector3 mid = (lSh + rSh) * 0.5f;
+        if (looksLikeWorldPos(mid) && !IsZeroVec(mid)) return mid;
+    }
+
+    if (looksLikeWorldPos(head) && !IsZeroVec(head) && hasHip) {
+        SilentAimDirection::Point interp = SilentAimPolicy::Chest(
+            {head.x, head.y, head.z}, {hip.x, hip.y, hip.z});
+        Vector3 bodyPos(interp.x, interp.y, interp.z);
+        if (SilentAimDirection::Finite(interp) && looksLikeWorldPos(bodyPos)) return bodyPos;
+    }
+    if (hasNeck) {
+        neck.y -= 0.18f;
+        return neck;
+    }
+    if (hasHip) {
+        hip.y += 0.30f;
+        return hip;
+    }
+    if (looksLikeWorldPos(head) && !IsZeroVec(head)) {
+        head.y -= 0.34f;
+        return head;
+    }
+    return Vector3{0, 0, 0};
 }
 
 static inline void ZeroWeaponScatterForAim(uint64_t localPawn) {
@@ -989,6 +1046,7 @@ static std::mutex g_silentWeaponMtx;
 static uint64_t g_silentCachedLocal = 0;
 static uint64_t g_silentCachedWeapon = 0;
 static uint64_t g_silentCachedHandler = 0;
+static uint64_t g_silentCachedInfoOff = 0;
 static std::atomic<uint64_t> g_verifiedCGKJLKPMGDJKlass{0};
 static std::atomic<uint64_t> g_lastProbedInfoKlass{0};
 static std::atomic<uint64_t> g_lastProbedInfoKlassMs{0};
@@ -1053,10 +1111,13 @@ static inline bool SilentWriteAimingDir(uint64_t aimingInfo,
     Vector3 startPos = ReadAddr<Vector3>(aimingInfo + SilentAimWeapon::InfoOrigin);
     if (IsZeroVec(startPos) || !SilentAimDirection::Finite({startPos.x, startPos.y, startPos.z}) ||
         !looksLikeWorldPos(startPos)) {
-        return false;
-    }
-    if (!strictSkip && looksLikeWorldPos(fromFallback) &&
-        Vector3::Distance(startPos, fromFallback) > (ownershipProven ? 80.0f : 35.0f)) {
+        if (!(ownershipProven || strictSkip) ||
+            !looksLikeWorldPos(fromFallback) || IsZeroVec(fromFallback)) {
+            return false;
+        }
+        startPos = fromFallback;
+    } else if (!strictSkip && looksLikeWorldPos(fromFallback) &&
+               Vector3::Distance(startPos, fromFallback) > (ownershipProven ? 80.0f : 35.0f)) {
         return false;
     }
 
@@ -1225,17 +1286,27 @@ struct DSDirectGuard {
 // Returns false only if expectedKlass no longer matches (GC-recycled object).
 static inline bool SilentRewriteInfoSpan(const DSDirectSpan &spanI,
                                          uint64_t expectedInfoKlass,
-                                         const SilentAimDirection::Point &targetPt) {
+                                         const SilentAimDirection::Point &targetPt,
+                                         const SilentAimDirection::Point &fallbackOrigin) {
     if (!spanI.valid() || !expectedInfoKlass) return false;
     const uint64_t curKlass = spanI.read<uint64_t>(0);
     if (curKlass != expectedInfoKlass) return false;
 
-    const float ox = spanI.read<float>(SilentAimWeapon::InfoOrigin + 0);
-    const float oy = spanI.read<float>(SilentAimWeapon::InfoOrigin + 4);
-    const float oz = spanI.read<float>(SilentAimWeapon::InfoOrigin + 8);
-    if (!std::isfinite(ox) || !std::isfinite(oy) || !std::isfinite(oz)) return true;
-    if (fabsf(ox) < 0.001f && fabsf(oy) < 0.001f && fabsf(oz) < 0.001f) return true;
-    if (fabsf(ox) > 20000.0f || fabsf(oy) > 20000.0f || fabsf(oz) > 20000.0f) return true;
+    float ox = spanI.read<float>(SilentAimWeapon::InfoOrigin + 0);
+    float oy = spanI.read<float>(SilentAimWeapon::InfoOrigin + 4);
+    float oz = spanI.read<float>(SilentAimWeapon::InfoOrigin + 8);
+    const bool originLive = std::isfinite(ox) && std::isfinite(oy) && std::isfinite(oz) &&
+                            (fabsf(ox) >= 0.001f || fabsf(oy) >= 0.001f || fabsf(oz) >= 0.001f) &&
+                            fabsf(ox) <= 20000.0f && fabsf(oy) <= 20000.0f && fabsf(oz) <= 20000.0f;
+    if (!originLive) {
+        if (!SilentAimDirection::Finite(fallbackOrigin) ||
+            (fabsf(fallbackOrigin.x) < 0.001f && fabsf(fallbackOrigin.y) < 0.001f && fabsf(fallbackOrigin.z) < 0.001f)) {
+            return true;
+        }
+        ox = fallbackOrigin.x;
+        oy = fallbackOrigin.y;
+        oz = fallbackOrigin.z;
+    }
 
     const float dx = spanI.read<float>(SilentAimWeapon::InfoDirection + 0);
     const float dy = spanI.read<float>(SilentAimWeapon::InfoDirection + 4);
@@ -1261,14 +1332,19 @@ static inline bool SilentRewriteInfoSpan(const DSDirectSpan &spanI,
 static inline bool SilentDirectRewritePinned(const DSDirectSpan &spanH,
                                              uint64_t expectedWeapon,
                                              uint64_t expectedInfoVA,
+                                             uint64_t infoFieldOff,
                                              const DSDirectSpan &spanI,
                                              uint64_t expectedInfoKlass,
-                                             const SilentAimDirection::Point &targetPt) {
+                                             const SilentAimDirection::Point &targetPt,
+                                             const SilentAimDirection::Point &fallbackOrigin) {
     if (!spanH.valid() || !spanI.valid() || !expectedInfoKlass) return false;
     const uint64_t curWeapon = spanH.read<uint64_t>(SilentAimWeapon::HandlerWeapon);
-    const uint64_t curInfo   = spanH.read<uint64_t>(SilentAimWeapon::HandlerInfo);
-    if (curWeapon != expectedWeapon || curInfo != expectedInfoVA) return false;
-    return SilentRewriteInfoSpan(spanI, expectedInfoKlass, targetPt);
+    if (curWeapon != expectedWeapon) return false;
+    if (infoFieldOff <= 0x38) {
+        const uint64_t curInfo = spanH.read<uint64_t>(infoFieldOff);
+        if (curInfo != expectedInfoVA) return false;
+    }
+    return SilentRewriteInfoSpan(spanI, expectedInfoKlass, targetPt, fallbackOrigin);
 }
 
 static inline int SilentForcePrimary(uint64_t localPawn,
@@ -1282,15 +1358,16 @@ static inline int SilentForcePrimary(uint64_t localPawn,
     //    -> HandlerInfo (+0x28, CGKJLKPMGDJ).
     // Verify active weapon against OnHand when switching weapons so switching from
     // holstered gun A (still owned by localPawn) to gun B never leaves gun A cached.
-    uint64_t cLocal = 0, cWeapon = 0, cHandler = 0;
+    uint64_t cLocal = 0, cWeapon = 0, cHandler = 0, cInfoOff = 0;
     {
         std::lock_guard<std::mutex> lk(g_silentWeaponMtx);
         cLocal   = g_silentCachedLocal;
         cWeapon  = g_silentCachedWeapon;
         cHandler = g_silentCachedHandler;
+        cInfoOff = g_silentCachedInfoOff;
     }
 
-    uint64_t weapon = 0, handler = 0, handlerInfo = 0;
+    uint64_t weapon = 0, handler = 0, handlerInfo = 0, infoOff = 0;
     if (cLocal == localPawn && isVaildPtr(cWeapon) && isVaildPtr(cHandler)) {
         bool sameActiveWeapon = true;
         if (verifyActiveWeapon) {
@@ -1311,10 +1388,32 @@ static inline int SilentForcePrimary(uint64_t localPawn,
             if (wHandler == cHandler) {
                 weapon = cWeapon;
                 handler = cHandler;
-                uint64_t info = ReadAddr<uint64_t>(handler + SilentAimWeapon::HandlerInfo);
-                uint64_t infoKlass = 0;
-                if (isVaildPtr(info) && isVaildPtr((infoKlass = ReadAddr<uint64_t>(info)))) {
-                    handlerInfo = info;
+                uint64_t tryOffs[4] = {
+                    cInfoOff,
+                    SilentAimWeapon::HandlerInfo,
+                    SilentAimWeapon::HandlerShotgunInfo,
+                    0
+                };
+                for (int ti = 0; ti < 3; ti++) {
+                    if (tryOffs[ti] == 0) continue;
+                    uint64_t info = ReadAddr<uint64_t>(handler + tryOffs[ti]);
+                    uint64_t infoKlass = 0;
+                    if (isVaildPtr(info) && isVaildPtr((infoKlass = ReadAddr<uint64_t>(info)))) {
+                        handlerInfo = info;
+                        infoOff = tryOffs[ti];
+                        break;
+                    }
+                }
+                if (!isVaildPtr(handlerInfo)) {
+                    uint64_t dynOff = Il2CppFindHandlerInfoOffset(handler);
+                    if (dynOff != 0) {
+                        uint64_t info = ReadAddr<uint64_t>(handler + dynOff);
+                        uint64_t infoKlass = 0;
+                        if (isVaildPtr(info) && isVaildPtr((infoKlass = ReadAddr<uint64_t>(info)))) {
+                            handlerInfo = info;
+                            infoOff = dynOff;
+                        }
+                    }
                 }
             }
         }
@@ -1325,7 +1424,7 @@ static inline int SilentForcePrimary(uint64_t localPawn,
             [](uint64_t a, auto &v) { return SilentReadAny(a, v); },
             SilentTextEquals,
             [](uint64_t a) { return isVaildPtr(a); },
-            &weapon, &handler);
+            &weapon, &handler, &infoOff);
     }
     if (isVaildPtr(weapon) && isVaildPtr(handler)) {
         std::lock_guard<std::mutex> lk(g_silentWeaponMtx);
@@ -1333,11 +1432,13 @@ static inline int SilentForcePrimary(uint64_t localPawn,
         g_silentCachedWeapon  = weapon;
         g_silentCachedHandler = handler;
         g_silentCachedInfo    = isVaildPtr(handlerInfo) ? handlerInfo : 0;
+        if (infoOff != 0) g_silentCachedInfoOff = infoOff;
     } else {
         std::lock_guard<std::mutex> lk(g_silentWeaponMtx);
         g_silentCachedWeapon  = 0;
         g_silentCachedHandler = 0;
         g_silentCachedInfo    = 0;
+        g_silentCachedInfoOff = 0;
     }
     if (isVaildPtr(handlerInfo)) {
         g_lastAimingInfo = handlerInfo;
@@ -1388,6 +1489,7 @@ static void SilentAimThread(uint64_t localPlayer) {
     uint64_t pinnedWeaponVA  = 0;
     uint64_t pinnedInfoVA    = 0;
     uint64_t pinnedInfoKlass = 0;
+    uint64_t pinnedInfoOff   = SilentAimWeapon::HandlerInfo;
     DSDirectSpan spanH;
     DSDirectSpan spanI;
 
@@ -1409,6 +1511,7 @@ static void SilentAimThread(uint64_t localPlayer) {
         spanI.unpin();
         pinnedInfoVA = 0;
         pinnedInfoKlass = 0;
+        pinnedInfoOff = SilentAimWeapon::HandlerInfo;
     };
 
     auto unpinAll = [&]() {
@@ -1425,9 +1528,7 @@ static void SilentAimThread(uint64_t localPlayer) {
     while (g_silentKeepRunning.load(std::memory_order_relaxed)) {
         bool hasTarget = false;
         Vector3 targetPos{0, 0, 0};
-        Vector3 targetVel{0, 0, 0};
         Vector3 fromLoc{0, 0, 0};
-        uint64_t posUpdateUS = 0;
         uint64_t lp = 0;
         uint64_t enemy = 0;
         int posMode = 0;
@@ -1435,9 +1536,7 @@ static void SilentAimThread(uint64_t localPlayer) {
             std::lock_guard<std::mutex> lk(g_silentMtx);
             hasTarget = g_silentHasTarget;
             targetPos = g_silentTargetPos;
-            targetVel = g_silentTargetVel;
             fromLoc = g_silentFromLoc;
-            posUpdateUS = g_silentPosUpdateUS;
             lp = g_silentLocalPlayer ? g_silentLocalPlayer : localPlayer;
             enemy = g_silentLockedEnemy;
             posMode = g_silentAimPosMode;
@@ -1447,22 +1546,9 @@ static void SilentAimThread(uint64_t localPlayer) {
             const uint64_t nowUS = SilentMonotonicMs() * 1000ULL;
             if (IsZeroVec(cachedFromNow)) cachedFromNow = fromLoc;
 
-            // Only re-walk enemy bone transforms here if the 120Hz main loop has stalled (>22ms),
-            // otherwise project lock-free using updateFrame's velocity estimate (0 g_pageCacheLock contention).
-            if (posUpdateUS > 0 && nowUS > posUpdateUS && (nowUS - posUpdateUS) <= 22000ULL) {
-                const float dt = fminf((float)(nowUS - posUpdateUS) * 1e-6f, 0.016f);
-                float ox = targetVel.x * dt;
-                float oy = targetVel.y * dt;
-                float oz = targetVel.z * dt;
-                const float omag = sqrtf(ox * ox + oy * oy + oz * oz);
-                if (omag > 0.15f && omag > 1e-5f) {
-                    const float inv = 0.15f / omag;
-                    ox *= inv; oy *= inv; oz *= inv;
-                }
-                targetPos.x += ox;
-                targetPos.y += oy;
-                targetPos.z += oz;
-            } else if (nowUS - lastFallbackRefreshUS >= 12000ULL) {
+            // Match PANELPC SilentWorkerLoop: refresh live target bone and local origin
+            // directly every 2.5ms without velocity extrapolation overshoot.
+            if (nowUS - lastFallbackRefreshUS >= 2500ULL) {
                 lastFallbackRefreshUS = nowUS;
                 if (isVaildPtr(enemy)) {
                     Vector3 live = ResolveSilentAimWorldPos(enemy, posMode);
@@ -1473,8 +1559,13 @@ static void SilentAimThread(uint64_t localPlayer) {
                         g_silentPosUpdateUS = nowUS;
                     }
                 }
-                Vector3 f = AimCameraOrigin(lp, fromLoc);
-                cachedFromNow = looksLikeWorldPos(f) ? f : fromLoc;
+                Vector3 localHead = SilentReadUncachedBoneWorldPos(getHead(lp));
+                if (looksLikeWorldPos(localHead) && !IsZeroVec(localHead)) {
+                    cachedFromNow = localHead;
+                } else {
+                    Vector3 f = AimCameraOrigin(lp, fromLoc);
+                    cachedFromNow = looksLikeWorldPos(f) ? f : fromLoc;
+                }
             }
 
             // If DSMemory detached or flushed page slots, drop stale pin metadata right away.
@@ -1492,11 +1583,9 @@ static void SilentAimThread(uint64_t localPlayer) {
             // Fast path: only HandlerInfo changed while WeaponHandler stayed pinned.
             if (forceRebindInfoOnly && spanH.valid()) {
                 forceRebindInfoOnly = false;
-                if (isVaildPtr(pendingInfoVA)) {
-                    uint64_t curK = 0;
-                    bool unusedNameOk = false;
-                    if (SilentInspectInfoClass(pendingInfoVA, curK, unusedNameOk) &&
-                        spanI.pin(pendingInfoVA, 0x60)) {
+                if (isVaildPtr(pendingInfoVA) && spanI.pin(pendingInfoVA, 0x60)) {
+                    const uint64_t curK = spanI.read<uint64_t>(0);
+                    if (isVaildPtr(curK)) {
                         pinnedInfoVA = pendingInfoVA;
                         pinnedInfoKlass = curK;
                     } else {
@@ -1529,12 +1618,13 @@ static void SilentAimThread(uint64_t localPlayer) {
                 forceResolveNow = false;
                 SilentForcePrimary(lp, cachedFromNow, targetPos, /*verifyActiveWeapon=*/true);
 
-                uint64_t curW = 0, curH = 0, curI = 0;
+                uint64_t curW = 0, curH = 0, curI = 0, curIOff = 0;
                 {
                     std::lock_guard<std::mutex> lk(g_silentWeaponMtx);
                     curW = g_silentCachedWeapon;
                     curH = g_silentCachedHandler;
                     curI = g_silentCachedInfo;
+                    curIOff = g_silentCachedInfoOff;
                 }
 
                 if (isVaildPtr(curW) && isVaildPtr(curH)) {
@@ -1556,9 +1646,12 @@ static void SilentAimThread(uint64_t localPlayer) {
                                 spanI.pin(curI, 0x60)) {
                                 pinnedInfoVA    = curI;
                                 pinnedInfoKlass = curK;
+                                pinnedInfoOff   = (curIOff != 0) ? curIOff : SilentAimWeapon::HandlerInfo;
                             } else {
                                 unpinInfo();
                             }
+                        } else if (curIOff != 0) {
+                            pinnedInfoOff = curIOff;
                         }
                     } else if (!isVaildPtr(curI)) {
                         unpinInfo();
@@ -1602,6 +1695,7 @@ static void SilentAimThread(uint64_t localPlayer) {
             //    Catches WeaponHandler +0x28 AND Player +0xF18/0xF20 simultaneously without locks.
             if ((spanH.valid() || spanPHits.valid()) && !IsZeroVec(targetPos)) {
                 const SilentAimDirection::Point targetPt{targetPos.x, targetPos.y, targetPos.z};
+                const SilentAimDirection::Point fallbackPt{cachedFromNow.x, cachedFromNow.y, cachedFromNow.z};
                 bool handlerLost = false;
                 bool epochBroken = false;
                 bool needOffPageInfoPin = false;
@@ -1629,26 +1723,34 @@ static void SilentAimThread(uint64_t localPlayer) {
                                 handlerLost = true;
                                 break;
                             }
-                            const uint64_t liveInfo = spanH.read<uint64_t>(SilentAimWeapon::HandlerInfo);
-                            if (liveInfo != pinnedInfoVA) {
-                                if (!isVaildPtr(liveInfo)) {
-                                    // Cleared between shots; don't unpin while in guard, let fallback handle.
-                                } else if (spanI.rebindSamePage(liveInfo, 0x60)) {
-                                    const uint64_t newKlass = spanI.read<uint64_t>(0);
-                                    if (isVaildPtr(newKlass)) {
-                                        pinnedInfoVA = liveInfo;
-                                        pinnedInfoKlass = newKlass;
+                            if (pinnedInfoOff <= 0x38) {
+                                const uint64_t liveInfo = spanH.read<uint64_t>(pinnedInfoOff);
+                                if (liveInfo != pinnedInfoVA) {
+                                    if (!isVaildPtr(liveInfo)) {
+                                        // Cleared between shots; keep existing pin intact.
+                                    } else if (spanI.rebindSamePage(liveInfo, 0x60)) {
+                                        const uint64_t newKlass = spanI.read<uint64_t>(0);
+                                        if (isVaildPtr(newKlass)) {
+                                            pinnedInfoVA = liveInfo;
+                                            pinnedInfoKlass = newKlass;
+                                        }
+                                    } else {
+                                        needOffPageInfoPin = true;
+                                        offPageInfoTarget = liveInfo;
+                                        break;
                                     }
-                                } else {
-                                    needOffPageInfoPin = true;
-                                    offPageInfoTarget = liveInfo;
-                                    break;
                                 }
-                            }
-                            if (spanI.valid() && liveInfo == pinnedInfoVA && pinnedInfoKlass != 0) {
-                                if (!SilentRewriteInfoSpan(spanI, pinnedInfoKlass, targetPt)) {
+                                if (spanI.valid() && liveInfo == pinnedInfoVA && pinnedInfoKlass != 0) {
+                                    if (!SilentRewriteInfoSpan(spanI, pinnedInfoKlass, targetPt, fallbackPt)) {
+                                        needOffPageInfoPin = true;
+                                        offPageInfoTarget = liveInfo;
+                                        break;
+                                    }
+                                }
+                            } else if (spanI.valid() && pinnedInfoKlass != 0) {
+                                if (!SilentRewriteInfoSpan(spanI, pinnedInfoKlass, targetPt, fallbackPt)) {
                                     needOffPageInfoPin = true;
-                                    offPageInfoTarget = liveInfo;
+                                    offPageInfoTarget = pinnedInfoVA;
                                     break;
                                 }
                             }
@@ -1663,14 +1765,14 @@ static void SilentAimThread(uint64_t localPlayer) {
                                 }
                                 const uint64_t liveSlotVA = spanPHits.read<uint64_t>((size_t)si * 8u);
                                 if (liveSlotVA == hitSlots[si].va) {
-                                    SilentRewriteInfoSpan(hitSlots[si].span, hitSlots[si].klass, targetPt);
+                                    SilentRewriteInfoSpan(hitSlots[si].span, hitSlots[si].klass, targetPt, fallbackPt);
                                 } else if (isVaildPtr(liveSlotVA) && liveSlotVA != pinnedInfoVA &&
                                            hitSlots[si].span.rebindSamePage(liveSlotVA, 0x60)) {
                                     const uint64_t newKlass = hitSlots[si].span.read<uint64_t>(0);
                                     if (isVaildPtr(newKlass)) {
                                         hitSlots[si].va = liveSlotVA;
                                         hitSlots[si].klass = newKlass;
-                                        SilentRewriteInfoSpan(hitSlots[si].span, hitSlots[si].klass, targetPt);
+                                        SilentRewriteInfoSpan(hitSlots[si].span, hitSlots[si].klass, targetPt, fallbackPt);
                                     }
                                 }
                             }
@@ -2172,6 +2274,53 @@ static Vector3 AimTrackAndLead(uint64_t pawn, Vector3 bodyPos, float distanceMet
     return AimTrackAndLeadEx(pawn, bodyPos, distanceMeters, lockYToBody, /*bulletLead=*/false);
 }
 
+static inline Vector3 ResolveCachedAimBoneWorld(uint64_t pawn, int posMode,
+                                                const Vector3 &head, const Vector3 &hip) {
+    if (posMode <= 0) return head;
+    const Vector3 anchor = (looksLikeWorldPos(head) && !IsZeroVec(head)) ? head : hip;
+    if (posMode == 1) {
+        Vector3 neck = getNeckWorld(pawn);
+        if (SilentBoneNearAnchor(neck, anchor, 1.44f)) return neck;
+        if (looksLikeWorldPos(head) && !IsZeroVec(head) &&
+            looksLikeWorldPos(hip) && !IsZeroVec(hip)) {
+            Vector3 interp = AimPoint::Neck(head, hip);
+            if (AimPoint::Valid(interp) && looksLikeWorldPos(interp)) return interp;
+        }
+        if (looksLikeWorldPos(head) && !IsZeroVec(head)) {
+            Vector3 out = head;
+            out.y -= 0.14f;
+            return out;
+        }
+        return Vector3{0, 0, 0};
+    }
+
+    Vector3 chest = getChestWorld(pawn);
+    if (SilentBoneNearAnchor(chest, anchor, 2.56f)) return chest;
+    Vector3 spine = getSpineWorld(pawn);
+    if (SilentBoneNearAnchor(spine, anchor, 2.56f)) return spine;
+    Vector3 neck = getNeckWorld(pawn);
+    const bool hasNeck = SilentBoneNearAnchor(neck, anchor, 1.96f);
+    const bool hasHip  = looksLikeWorldPos(hip) && !IsZeroVec(hip);
+    if (hasHip && hasNeck) {
+        Vector3 body = hip + (neck - hip) * 0.62f;
+        if (looksLikeWorldPos(body) && !IsZeroVec(body)) return body;
+    }
+    if (looksLikeWorldPos(head) && !IsZeroVec(head) && hasHip) {
+        SilentAimDirection::Point interp = SilentAimPolicy::Chest(
+            {head.x, head.y, head.z}, {hip.x, hip.y, hip.z});
+        Vector3 bodyPos(interp.x, interp.y, interp.z);
+        if (SilentAimDirection::Finite(interp) && looksLikeWorldPos(bodyPos)) return bodyPos;
+    }
+    if (hasNeck) { neck.y -= 0.18f; return neck; }
+    if (hasHip)  { Vector3 out = hip; out.y += 0.30f; return out; }
+    if (looksLikeWorldPos(head) && !IsZeroVec(head)) {
+        Vector3 out = head;
+        out.y -= 0.34f;
+        return out;
+    }
+    return Vector3{0, 0, 0};
+}
+
 // Shared by Aimbot + Aim Assist: Head / Neck / Chest (AimPos).
 // Head mode: pure skinned head first (best headshot), not ESP root-hybrid.
 Vector3 GetAimTargetPosMode(uint64_t pawn, int posMode, float distance) {
@@ -2217,45 +2366,13 @@ Vector3 GetAimTargetPosMode(uint64_t pawn, int posMode, float distance) {
         return head; // pure Head
     }
 
-    Vector3 hipPos = looksLikeWorldPos(hip) ? hip : Vector3{0, 0, 0};
-    if (IsZeroVec(hipPos) || !looksLikeWorldPos(hipPos)) {
-        if (looksLikeWorldPos(root)) {
-            hipPos = root;
-        } else {
-            // No hip: drop Y enough that Neck/Body are visibly not skull. Held at
-            // the same 0.14 as the neck fraction above and as the silent path's
-            // no-hip drop, so a pawn without a readable hip aims at the same
-            // place whichever path resolves it.
-            head.y -= (posMode == 1) ? 0.14f : 0.34f;
-            return head;
-        }
+    Vector3 hipPos = looksLikeWorldPos(hip) ? hip : (looksLikeWorldPos(root) ? root : Vector3{0, 0, 0});
+    Vector3 resolved = ResolveCachedAimBoneWorld(pawn, posMode, head, hipPos);
+    if (looksLikeWorldPos(resolved) && !IsZeroVec(resolved)) {
+        return resolved;
     }
-
-    const float dx = hipPos.x - head.x;
-    const float dy = hipPos.y - head.y;
-    const float dz = hipPos.z - head.z;
-
-    if (posMode == 1) {
-        // Neck: ~14% head→hip, up from 22%. Higher on the body, which is what
-        // makes the drag easier -- the target sits nearer the head, so the stick
-        // travels less to put it there.
-        //
-        // 0.22 was not a value anyone chose against 0.10; it was chosen against
-        // it. 0.10 read as a headshot, so 0.22 was the step away from that. 0.14
-        // is a step back towards it on purpose, and deliberately not further:
-        // the same note that rejected 0.10 is the reason to stop short of it.
-        //
-        // Matched by ResolveSilentAimWorldPos's fallback and by both no-hip
-        // fallbacks below, so the visible aim and the silent one cannot land on
-        // different points. They were already 0.14 and 0.12 there, i.e. already
-        // disagreeing with each other and with this 0.22.
-        const float t = 0.14f;
-        return Vector3(head.x + dx * t, head.y + dy * t, head.z + dz * t);
-    }
-
-    // Chest / Body ("thân"): mid-torso ~52% head→hip (old 0.40 still upper-chest/head).
-    const float t = 0.52f;
-    return Vector3(head.x + dx * t, head.y + dy * t, head.z + dz * t);
+    head.y -= (posMode == 1) ? 0.14f : 0.34f;
+    return head;
 }
 
 // Camera LookAt — SMOOTH, once per frame. Hit accuracy = silent / fire-dir path.
@@ -4911,7 +5028,10 @@ static inline uint64_t ESPPhaseNowUS(void) {
         // goes where the time actually is rather than where it is assumed to
         // be. Sampled once a second so the log stays readable.
         const uint64_t tPhase0 = ESPPhaseNowUS();
-        [self resetReusableLayers];
+        const NSUInteger prevTextCount  = self.activeTextLayerCount;
+        const NSUInteger prevImageCount = self.activeImageLayerCount;
+        self.activeTextLayerCount  = 0;
+        self.activeImageLayerCount = 0;
 
         // Free Fire renders landscape. This process never rotates, because it
         // is a background app while the game owns the screen, so self.bounds is
@@ -4958,6 +5078,29 @@ static inline uint64_t ESPPhaseNowUS(void) {
         const uint64_t tDsEnd1 = ESPPhaseNowUS();
         g_hbLastReal = stats.realCount;
         g_hbLastBot  = stats.botCount;
+
+        static int s_readErrorHoldCount = 0;
+        if (stats.readErrorHold && s_readErrorHoldCount < 8) {
+            s_readErrorHoldCount++;
+            self.activeTextLayerCount  = prevTextCount;
+            self.activeImageLayerCount = prevImageCount;
+            if (stats.aimAssistPath) {
+                CGPathRelease(stats.aimAssistPath);
+                stats.aimAssistPath = NULL;
+            }
+            ESPGeometryBuffersRelease(&buffers);
+            [CATransaction commit];
+            return;
+        }
+        s_readErrorHoldCount = 0;
+        for (NSUInteger i = self.activeTextLayerCount; i < prevTextCount; i++) {
+            CALayer *layer = self.textLayerPool[i];
+            if (!layer.hidden) layer.hidden = YES;
+        }
+        for (NSUInteger i = self.activeImageLayerCount; i < prevImageCount; i++) {
+            CALayer *layer = self.imageLayerPool[i];
+            if (!layer.hidden) layer.hidden = YES;
+        }
 
         bool showVisuals = (isESP || isESP2);
         
@@ -5318,7 +5461,7 @@ static void EspEmitStatusLine(void) {
                        matrixVpHeight:(CGFloat)matrixVpHeight
                          screenCenter:(CGPoint)screenCenter
 {
-    ESPFrameStats stats = {0, 0, false, NULL};
+    ESPFrameStats stats = {0, 0, false, false, NULL};
     stats.aimAssistPath = CGPathCreateMutable();
     // Before anything can return. The reject paths below are precisely the ones worth
     // watching -- they are why a match sometimes is not picked up -- and a reporter
@@ -5327,29 +5470,15 @@ static void EspEmitStatusLine(void) {
 
     g_cacheFrameCounter++;          // Tăng frame counter mỗi lần render (dùng cho cache)
 
-    // The grey name card that outlives the match it belongs to.
-    //
-    // These four layers are the only geometry whose path is assigned at the end
-    // of this function and nowhere else. updateFrame nils the other layers
-    // through MenuViewApplyPath whenever their dirty flag is false, but these
-    // four are not in that list, so every early return below -- lobby, loading,
-    // an unreadable dictionary, no live entries -- left them holding the last
-    // in-match paths. The push then re-serialised the stale plate out of
-    // alertNumBGLayer by KVC on every frame: on the way out of a match,
-    // SBClearESPNameLayers cleared the SpringBoard half once, and the next
-    // frame's push put it straight back. That is the report -- the grey card
-    // stays on screen after the match, with no name on it.
-    //
-    // Cleared here rather than in updateFrame because this is the frame's own
-    // boundary: anything this function does not rebuild for the frame must not
-    // be left over from the previous one. The end of the function still assigns
-    // whatever the frame actually built.
-    self.alertNumBGLayer.path = nil;
-    self.alertNumGreenLayer.path = nil;
-    self.alertNumOrangeLayer.path = nil;
-    self.alertNumRedLayer.path = nil;
+    auto clearAlertNumLayers = [&]() {
+        self.alertNumBGLayer.path = nil;
+        self.alertNumGreenLayer.path = nil;
+        self.alertNumOrangeLayer.path = nil;
+        self.alertNumRedLayer.path = nil;
+    };
 
     if (!buffers || Moudule_Base == 0 || Moudule_Base == (uint64_t)-1) {
+        clearAlertNumLayers();
         SilentAimClearTarget();
         AimLockClear();
         DIAG_EARLY(MD_OBF_STR("no-base"));
@@ -5360,22 +5489,21 @@ static void EspEmitStatusLine(void) {
     uint64_t camera = isVaildPtr(matchGame) ? CameraMain(matchGame) : 0;
     uint64_t match  = isVaildPtr(matchGame) ? getMatch(matchGame) : 0;
 
-    // The end of a match is the mirror image of the start of one, and it was the
-    // one the cache never saw.
-    //
-    // On the way in there is a flush, further down, keyed on `match` becoming
-    // valid. On the way out the function returns at the lobby check above, before
-    // reaching it, so every page mapping stayed alive across the teardown: the
-    // game destroys the scene's vm_objects and DSMemory keeps handing those
-    // mappings back on a bare VA match, with no re-validation (ds_page_local).
-    // Reading a freed vm_object through a shmem mapping is what gets the process
-    // killed on the way out of a match.
-    //
-    // Once per transition, never per frame — DSMemory.m records that a per-frame
-    // flush caused "Taking non-sleepable RW lock" panics.
+    // Require 6 consecutive !live frames before declaring a match exit so a
+    // single transient external read miss does not flush the entire page cache
+    // or blink the overlay off mid-match.
+    static int s_matchMissingFrames = 0;
     {
         const bool live = isVaildPtr(match);
-        if (s_lastLiveMatch != 0 && !live) {
+        if (live) {
+            s_matchMissingFrames = 0;
+            s_lastLiveMatch = match;
+        } else if (s_lastLiveMatch != 0) {
+            if (++s_matchMissingFrames < 6) {
+                stats.readErrorHold = true;
+                return stats;
+            }
+            s_matchMissingFrames = 0;
             const uint64_t left = s_lastLiveMatch;
             // Stop SilentAimThread / AimLock FIRST before match teardown and cache flush
             // so background threads never write into freed pawn/weapon objects at match end!
@@ -5417,12 +5545,13 @@ static void EspEmitStatusLine(void) {
             SBClearESPNameLayers();
             NSLog(MD_OBF_STR("[PUSH-FLUSH] left match 0x%llx — page cache dropped, locks and names cleared"),
                   (unsigned long long)left);
-        } else if (live) {
-            s_lastLiveMatch = match;
+        } else {
+            s_matchMissingFrames = 0;
         }
     }
 
     if (!isVaildPtr(matchGame)) {
+        clearAlertNumLayers();
         SilentAimClearTarget();
         AimLockClear();
         static int s_lobbyLog = 0;
@@ -5434,6 +5563,11 @@ static void EspEmitStatusLine(void) {
     }
 
     if (!isVaildPtr(camera) || !isVaildPtr(match)) {
+        if (s_lastLiveMatch != 0) {
+            stats.readErrorHold = true;
+            return stats;
+        }
+        clearAlertNumLayers();
         SilentAimClearTarget();
         AimLockClear();
         DIAG_EARLY(MD_OBF_STR("loading-match"));
@@ -5493,6 +5627,7 @@ static void EspEmitStatusLine(void) {
     uint64_t myPawnObject = getLocalPlayer(match);
     if (isVaildPtr(myPawnObject)) {
         s_locPawn = myPawnObject;
+        GameOffsetsResolveRuntime(matchGame, match, myPawnObject);
     }
 
     int curHp = isVaildPtr(myPawnObject) ? get_CurHP(myPawnObject) : 0;
@@ -5689,7 +5824,8 @@ static void EspEmitStatusLine(void) {
     // with fallback to Match+kMatchPlayerDict (0x128, stride 0x28, value @ 0x20).
     uint64_t usedEntryStride = kDictEntryStrideBytePlayer ? kDictEntryStrideBytePlayer : 0x28;
     uint64_t usedEntryValueOff = kDictEntryValueOffByte ? kDictEntryValueOffByte : 0x20;
-    uint64_t playerDict = ReadAddr<uint64_t>(match + 0x148);
+    const uint64_t byteDictOff = kPlayerMatchByteDict ? kPlayerMatchByteDict : 0x148ULL;
+    uint64_t playerDict = ReadAddr<uint64_t>(match + byteDictOff);
     int dictCount = isVaildPtr(playerDict) ? ReadAddr<int>(playerDict + kDictCount) : 0;
     uint64_t entriesArr = isVaildPtr(playerDict) ? ReadAddr<uint64_t>(playerDict + kDictEntries) : 0;
     int byteDictCap = isVaildPtr(entriesArr) ? ReadAddr<int>(entriesArr + kIl2CppArrayMaxLength) : 0;
@@ -5700,11 +5836,13 @@ static void EspEmitStatusLine(void) {
     } else {
         playerDict = ReadAddr<uint64_t>(match + kMatchPlayerDict);
         if (!isVaildPtr(playerDict)) {
+            stats.readErrorHold = true;
             return stats;
         }
         dictCount = ReadAddr<int>(playerDict + kDictCount);
         entriesArr = ReadAddr<uint64_t>(playerDict + kDictEntries);
         if (!isVaildPtr(entriesArr)) {
+            stats.readErrorHold = true;
             return stats;
         }
     }
@@ -5778,6 +5916,7 @@ static void EspEmitStatusLine(void) {
             g_st.slotCap   = slotCap;
             g_st.dictCount = dictCount;
         }
+        stats.readErrorHold = true;
         return stats;
     }
     // dictCount is the number of live entries. When it is zero the backing array is
@@ -5786,6 +5925,7 @@ static void EspEmitStatusLine(void) {
     // left the match. Guard here rather than clamp the loop, because the loop is
     // also what finds the players that are live.
     if (dictCount <= 0) {
+        clearAlertNumLayers();
         if (dictCapLogNow) {
             s_dictCapLog = dictCapNow;
             g_st.gate      = 2;
@@ -5900,7 +6040,7 @@ static void EspEmitStatusLine(void) {
         uint64_t ent = entriesBase + entryStride * (uint64_t)i;
         int hc = ReadAddr<int>(ent);
         // Removed free-list slots in C# Dictionary have hashCode < 0 (-1).
-        if (hc < 0 || (usedEntryStride != 24 && hc == 0)) continue;
+        if (hc < 0) continue;
         dictWalkSlots++;
 
         uint64_t PawnObject = ReadAddr<uint64_t>(ent + entryValueOff);
@@ -5924,6 +6064,19 @@ static void EspEmitStatusLine(void) {
         }
         dictLive++;
         if (pawnFromProbe) dictValueProbe++;
+
+        // Explicit real-entity existence check: reject pooled/recycled or dead shells.
+        {
+            uint8_t recycledByte = 0, deadByte = 0;
+            if ((kEntityRecycled != 0 &&
+                 _read((long)(PawnObject + kEntityRecycled), &recycledByte, 1) && recycledByte != 0) ||
+                (kIsDead != 0 &&
+                 _read((long)(PawnObject + kIsDead), &deadByte, 1) && deadByte != 0)) {
+                esp_count_drop(PawnObject);
+                rej.dead++;
+                continue;
+            }
+        }
 
         // Hoisted. The teammate test below needs this pawn's team and the per-pawn
         // cache block further down needs the same slot; declaring it in both places
@@ -6244,11 +6397,11 @@ static void EspEmitStatusLine(void) {
         Vector3 liveHip  = getHipWorld(PawnObject);
         bool hasLiveBone = looksLikeWorldPos(liveHead) || looksLikeWorldPos(liveHip);
         bool pawnRemembered = false;
-        // Brief 4-frame hold prevents single-frame external read misses from
-        // blinking a live player's box, while confirmed dead pawns (CurHP<=0) still
-        // exit immediately.
+        // Brief read-miss hold prevents transient external page-remap misses from
+        // blinking a live player's box, while confirmed dead/recycled pawns
+        // exit immediately (CurHP<=0 && !isKnocked never held).
         const bool canHold = !cacheMiss && c.lastGoodFrame > 0 &&
-            (g_cacheFrameCounter - c.lastGoodFrame) <= 4 &&
+            (g_cacheFrameCounter - c.lastGoodFrame) <= 10 &&
             looksLikeWorldPos(c.lastGoodHead) &&
             (!hpReadOk || CurHP > 0 || isKnocked) &&
             (s_deadPawn[deadSlot] != PawnObject || g_cacheFrameCounter >= s_deadUntilFrame[deadSlot]);
@@ -6330,12 +6483,14 @@ static void EspEmitStatusLine(void) {
         //    Verifies the player's 3D character avatar actually exists and is active
         //    in the scene (eliminating unspawned pool dummies, dead corpses, and
         //    spectator clones). Knocked and vehicle-mounted players are also allowed.
-        const uint64_t avatarMgrOff = (uint64_t)(kPlayerAttributes ? kPlayerAttributes : 0x7E8) + 0x8ULL;
+        const uint64_t avatarMgrOff = kAvatarManager ? kAvatarManager : 0x7F0ULL;
+        const uint64_t avatarRecOff = kAvatarMgrIsRecycled ? kAvatarMgrIsRecycled : 0xB8ULL;
+        const uint64_t avatarObjOff = kAvatarMgrAvatar ? kAvatarMgrAvatar : 0x138ULL;
         bool avatarVis = AvatarVisibility::IsVisible(
             PawnObject,
             [](uint64_t a, void *p, size_t n) { return _read((long)a, p, (int)n); },
             [](uint64_t a) { return isVaildPtr(a); },
-            avatarMgrOff);
+            avatarMgrOff, avatarRecOff, avatarObjOff);
         if (!avatarVis && !isKnocked && !treatAsVehicle) {
             if (canHold && c.avatarVisOk) {
                 avatarVis = true;
@@ -6446,21 +6601,9 @@ static void EspEmitStatusLine(void) {
         Vector3 aimPos = headBonePos;
         bool canAimThisPawn = false;
         if (isAimbot || useAssist || useSilent) {
-            Vector3 bone{};
-            if (aimPosition == 0) {
-                bone = headBonePos;
-            } else if (looksLikeWorldPos(headBonePos) && looksLikeWorldPos(liveHip)) {
-                if (aimPosition == 1) {
-                    Vector3 neck = AimPoint::Neck(headBonePos, liveHip);
-                    if (AimPoint::Valid(neck) && looksLikeWorldPos(neck)) bone = neck;
-                } else {
-                    SilentAimDirection::Point chest = SilentAimPolicy::Chest(
-                        {headBonePos.x, headBonePos.y, headBonePos.z},
-                        {liveHip.x, liveHip.y, liveHip.z});
-                    Vector3 bodyPos(chest.x, chest.y, chest.z);
-                    if (SilentAimDirection::Finite(chest) && looksLikeWorldPos(bodyPos)) bone = bodyPos;
-                }
-            }
+            Vector3 bone = (aimPosition == 0)
+                ? headBonePos
+                : ResolveCachedAimBoneWorld(PawnObject, aimPosition, headBonePos, liveHip);
             if (IsZeroVec(bone) || !looksLikeWorldPos(bone)) {
                 bone = GetAimTargetPosMode(PawnObject, aimPosition, tempDisForAim);
             }
@@ -6589,12 +6732,11 @@ static void EspEmitStatusLine(void) {
     // then project + draw ESP + pick aim. One matrix for the whole project pass.
     // -------------------------------------------------------------------------
     if (!GetViewMatrixInto(camera, matrixData)) {
-        if (stats.aimAssistPath) {
-            CGPathRelease(stats.aimAssistPath);
-            stats.aimAssistPath = NULL;
-        }
+        stats.readErrorHold = true;
         return stats;
     }
+
+    clearAlertNumLayers();
 
     // Detect mid-read Unity camera frame flip: if ViewMatrix changed during the dictionary
     // walk, re-sample live head/hip/ankle transforms for the small drawn set and verify
@@ -6623,18 +6765,9 @@ static void EspEmitStatusLine(void) {
                     if (s.canAim) {
                         if (aimPosition == 0) {
                             s.aimPos = lh;
-                        } else if (looksLikeWorldPos(lp)) {
-                            if (aimPosition == 1) {
-                                Vector3 neck = AimPoint::Neck(lh, lp);
-                                s.aimPos = (AimPoint::Valid(neck) && looksLikeWorldPos(neck)) ? neck : lh;
-                            } else {
-                                SilentAimDirection::Point chest = SilentAimPolicy::Chest(
-                                    {lh.x, lh.y, lh.z}, {lp.x, lp.y, lp.z});
-                                Vector3 bodyPos(chest.x, chest.y, chest.z);
-                                s.aimPos = (SilentAimDirection::Finite(chest) && looksLikeWorldPos(bodyPos)) ? bodyPos : lh;
-                            }
                         } else {
-                            s.aimPos = lh;
+                            Vector3 resolved = ResolveCachedAimBoneWorld(s.pawn, aimPosition, lh, lp);
+                            s.aimPos = (looksLikeWorldPos(resolved) && !IsZeroVec(resolved)) ? resolved : lh;
                         }
                     }
                 }

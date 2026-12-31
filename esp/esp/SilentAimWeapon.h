@@ -8,10 +8,11 @@ namespace SilentAimWeapon {
 // GetWeaponOnHand -> GMOCOOEIFMK getter, from the supplied 1.132.1 / 1.134.1 native image.
 inline constexpr uint64_t WeaponOwner   = 0x60;
 inline constexpr uint64_t WeaponHandler = 0x80;
-inline constexpr uint64_t HandlerWeapon = 0x10;
-inline constexpr uint64_t HandlerInfo   = 0x28;
-inline constexpr uint64_t InfoDirection = 0x40;
-inline constexpr uint64_t InfoOrigin    = 0x4C;
+inline constexpr uint64_t HandlerWeapon      = 0x10;
+inline constexpr uint64_t HandlerInfo        = 0x28;
+inline constexpr uint64_t HandlerShotgunInfo = 0x278;
+inline constexpr uint64_t InfoDirection      = 0x40;
+inline constexpr uint64_t InfoOrigin         = 0x4C;
 
 template <typename Reader, typename Validator>
 uint64_t OnHand(uint64_t local, Reader read, Validator valid) {
@@ -28,9 +29,11 @@ uint64_t OnHand(uint64_t local, Reader read, Validator valid) {
 
 template <typename Reader, typename TextCheck, typename Validator>
 uint64_t ResolveHandlerInfo(uint64_t local, Reader read, TextCheck textEq, Validator valid,
-                            uint64_t *outWeapon = nullptr, uint64_t *outHandler = nullptr) {
+                            uint64_t *outWeapon = nullptr, uint64_t *outHandler = nullptr,
+                            uint64_t *outInfoOff = nullptr) {
     if (outWeapon) *outWeapon = 0;
     if (outHandler) *outHandler = 0;
+    if (outInfoOff) *outInfoOff = 0;
     if (!valid(local)) return 0;
 
     uint64_t weapon = OnHand(local, read, valid);
@@ -58,18 +61,30 @@ uint64_t ResolveHandlerInfo(uint64_t local, Reader read, TextCheck textEq, Valid
         return 0;
     }
     // hWeapon == weapon already proves handler is this weapon's WeaponHandler.
-    // Do NOT require reading C-string class names ("MDPBNKPCGNG" / "CGKJLKPMGDJ")
-    // from read-only global-metadata.dat pages on every SilentAim tick: in external
-    // DSMemory mode, metadata string page remap misses fail ResolveHandlerInfo and
-    // trip DS_FAIL_DEGRADE_THRESHOLD (g_degraded).
     (void)textEq;
     if (outHandler) *outHandler = handler;
 
     uint64_t info = 0, infoKlass = 0;
-    if (!read(handler + HandlerInfo, info) || !valid(info) ||
-        !read(info, infoKlass) || !valid(infoKlass)) {
-        return 0;
+    if (read(handler + HandlerInfo, info) && valid(info) &&
+        read(info, infoKlass) && valid(infoKlass)) {
+        if (outInfoOff) *outInfoOff = HandlerInfo;
+        return info;
     }
-    return info;
+    info = 0; infoKlass = 0;
+    if (read(handler + HandlerShotgunInfo, info) && valid(info) &&
+        read(info, infoKlass) && valid(infoKlass)) {
+        if (outInfoOff) *outInfoOff = HandlerShotgunInfo;
+        return info;
+    }
+    const uint64_t dynOff = Il2CppFindHandlerInfoOffset(handler);
+    if (dynOff != 0 && dynOff != HandlerInfo && dynOff != HandlerShotgunInfo) {
+        info = 0; infoKlass = 0;
+        if (read(handler + dynOff, info) && valid(info) &&
+            read(info, infoKlass) && valid(infoKlass)) {
+            if (outInfoOff) *outInfoOff = dynOff;
+            return info;
+        }
+    }
+    return 0;
 }
 } // namespace SilentAimWeapon
