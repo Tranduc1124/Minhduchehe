@@ -4,6 +4,7 @@
 #import "Il2CppMatch.h"
 #import "../DSMemory.h"
 #import "../../app/KernelBoot.h"
+#import "../../app/sources/MDShield.h"
 #import "../../remote/RemoteCall.h"
 #import <Foundation/Foundation.h>
 #import <math.h>
@@ -454,6 +455,14 @@ static uint64_t ResolveAimAssistStatics(void) {
     if (Moudule_Base == 0 || Moudule_Base == (uint64_t)-1) return 0;
     uint64_t typeInfo = ReadAddr<uint64_t>(Moudule_Base + kAimAssistTypeInfo);
     if (!isVaildPtr(typeInfo)) return 0;
+    uint64_t namePtr = ReadAddr<uint64_t>(typeInfo + 0x10);
+    if (!isVaildPtr(namePtr)) return 0;
+    char cname[32]{};
+    char expected[32]{};
+    MD_OBF_CSTR("OJEPLDGCFEF", expected);
+    if (!ds_read_str(namePtr, cname, sizeof(cname)) || strcmp(cname, expected) != 0) {
+        return 0;
+    }
     uint64_t statics = ReadAddr<uint64_t>(typeInfo + kTypeInfoStatics);
     if (!isVaildPtr(statics)) {
         const uint64_t offs[] = {0xB8, 0xB0, 0xC0, 0xA8};

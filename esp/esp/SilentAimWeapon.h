@@ -29,6 +29,7 @@ uint64_t OnHand(uint64_t local, Reader read, Validator valid) {
 
 template <typename Reader, typename TextCheck, typename Validator>
 uint64_t ResolveHandlerInfo(uint64_t local, Reader read, TextCheck textEq, Validator valid,
+                            const char *expectedInfoClass,
                             uint64_t *outWeapon = nullptr, uint64_t *outHandler = nullptr,
                             uint64_t *outInfoOff = nullptr) {
     if (outWeapon) *outWeapon = 0;
@@ -60,19 +61,23 @@ uint64_t ResolveHandlerInfo(uint64_t local, Reader read, TextCheck textEq, Valid
         !read(handler, hKlass) || !valid(hKlass)) {
         return 0;
     }
-    // hWeapon == weapon already proves handler is this weapon's WeaponHandler.
-    (void)textEq;
     if (outHandler) *outHandler = handler;
+
+    auto verifyInfoClass = [&](uint64_t candInfo, uint64_t candKlass) -> bool {
+        if (!valid(candInfo) || !valid(candKlass)) return false;
+        if (!expectedInfoClass || !expectedInfoClass[0]) return true;
+        return textEq(candKlass + 0x10, expectedInfoClass);
+    };
 
     uint64_t info = 0, infoKlass = 0;
     if (read(handler + HandlerInfo, info) && valid(info) &&
-        read(info, infoKlass) && valid(infoKlass)) {
+        read(info, infoKlass) && verifyInfoClass(info, infoKlass)) {
         if (outInfoOff) *outInfoOff = HandlerInfo;
         return info;
     }
     info = 0; infoKlass = 0;
     if (read(handler + HandlerShotgunInfo, info) && valid(info) &&
-        read(info, infoKlass) && valid(infoKlass)) {
+        read(info, infoKlass) && verifyInfoClass(info, infoKlass)) {
         if (outInfoOff) *outInfoOff = HandlerShotgunInfo;
         return info;
     }
@@ -80,7 +85,7 @@ uint64_t ResolveHandlerInfo(uint64_t local, Reader read, TextCheck textEq, Valid
     if (dynOff != 0 && dynOff != HandlerInfo && dynOff != HandlerShotgunInfo) {
         info = 0; infoKlass = 0;
         if (read(handler + dynOff, info) && valid(info) &&
-            read(info, infoKlass) && valid(infoKlass)) {
+            read(info, infoKlass) && verifyInfoClass(info, infoKlass)) {
             if (outInfoOff) *outInfoOff = dynOff;
             return info;
         }

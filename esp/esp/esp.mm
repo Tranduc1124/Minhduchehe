@@ -1050,9 +1050,8 @@ static inline uint64_t SilentMonotonicMs(void) {
     return (mach_absolute_time() * s_tb.numer / s_tb.denom) / 1000000ULL;
 }
 
-// Reads HandlerInfo (+0x00) Il2CppClass* header and opportunistically verifies
-// metadata name "CGKJLKPMGDJ" without hammering unreadable RO metadata pages or
-// hard-vetoing ownership-proven HandlerInfo objects when metadata remap misses.
+// Reads HandlerInfo (+0x00) Il2CppClass* header and strictly verifies
+// metadata name "JNHPMNJDKEN" before permitting any direction vector write.
 static inline bool SilentInspectInfoClass(uint64_t aimingInfo,
                                           uint64_t &outKlass,
                                           bool &outNameVerified) {
@@ -1072,15 +1071,16 @@ static inline bool SilentInspectInfoClass(uint64_t aimingInfo,
     const uint64_t nowMs = SilentMonotonicMs();
     const uint64_t lastKlass = g_lastProbedInfoKlass.load(std::memory_order_relaxed);
     const uint64_t lastMs = g_lastProbedInfoKlassMs.load(std::memory_order_relaxed);
-    if (klass != lastKlass || (nowMs - lastMs) >= 1000ULL) {
+    if (klass != lastKlass || (nowMs - lastMs) >= 250ULL) {
         g_lastProbedInfoKlass.store(klass, std::memory_order_relaxed);
         g_lastProbedInfoKlassMs.store(nowMs, std::memory_order_relaxed);
         if (SilentCheckTextEquals(klass + 0x10, oxorany("JNHPMNJDKEN")) == SilentClassCheckResult::Match) {
             g_verifiedCGKJLKPMGDJKlass.store(klass, std::memory_order_relaxed);
             outNameVerified = true;
+            return true;
         }
     }
-    return true;
+    return false;
 }
 
 // ============================================================
@@ -1094,8 +1094,7 @@ static inline bool SilentWriteAimingDir(uint64_t aimingInfo,
     if (!isVaildPtr(aimingInfo) || IsZeroVec(targetPos)) return false;
     uint64_t klass = 0;
     bool nameVerified = false;
-    if (!SilentInspectInfoClass(aimingInfo, klass, nameVerified)) return false;
-    const bool strictSkip = nameVerified;
+    if (!SilentInspectInfoClass(aimingInfo, klass, nameVerified) || !nameVerified) return false;
 
     const SilentAimDirection::Point targetPt{targetPos.x, targetPos.y, targetPos.z};
     if (!SilentAimDirection::Finite(targetPt)) return false;
@@ -1103,13 +1102,12 @@ static inline bool SilentWriteAimingDir(uint64_t aimingInfo,
     Vector3 startPos = ReadAddr<Vector3>(aimingInfo + SilentAimWeapon::InfoOrigin);
     if (IsZeroVec(startPos) || !SilentAimDirection::Finite({startPos.x, startPos.y, startPos.z}) ||
         !looksLikeWorldPos(startPos)) {
-        if (!(ownershipProven || strictSkip) ||
-            !looksLikeWorldPos(fromFallback) || IsZeroVec(fromFallback)) {
+        if (!ownershipProven || !looksLikeWorldPos(fromFallback) || IsZeroVec(fromFallback)) {
             return false;
         }
         startPos = fromFallback;
-    } else if (!strictSkip && looksLikeWorldPos(fromFallback) &&
-               Vector3::Distance(startPos, fromFallback) > (ownershipProven ? 80.0f : 35.0f)) {
+    } else if (looksLikeWorldPos(fromFallback) &&
+               Vector3::Distance(startPos, fromFallback) > 80.0f) {
         return false;
     }
 
@@ -1117,11 +1115,10 @@ static inline bool SilentWriteAimingDir(uint64_t aimingInfo,
     if (!SilentAimDirection::Finite({curDir.x, curDir.y, curDir.z})) {
         return false;
     }
-    if (!strictSkip) {
-        const float curDirLenSq = curDir.x * curDir.x + curDir.y * curDir.y + curDir.z * curDir.z;
-        if (!std::isfinite(curDirLenSq) || curDirLenSq < 0.70f || curDirLenSq > 1.30f) {
-            return false;
-        }
+    const float curDirLenSq = curDir.x * curDir.x + curDir.y * curDir.y + curDir.z * curDir.z;
+    if (!std::isfinite(curDirLenSq) ||
+        (curDirLenSq > 0.0001f && (curDirLenSq < 0.50f || curDirLenSq > 1.50f))) {
+        return false;
     }
 
     SilentAimDirection::Point originPt{startPos.x, startPos.y, startPos.z};
@@ -1280,7 +1277,8 @@ static inline bool SilentRewriteInfoSpan(const DSDirectSpan &spanI,
                                          uint64_t expectedInfoKlass,
                                          const SilentAimDirection::Point &targetPt,
                                          const SilentAimDirection::Point &fallbackOrigin) {
-    if (!spanI.valid() || !expectedInfoKlass) return false;
+    const uint64_t verified = g_verifiedCGKJLKPMGDJKlass.load(std::memory_order_relaxed);
+    if (!spanI.valid() || !expectedInfoKlass || !verified || expectedInfoKlass != verified) return false;
     const uint64_t curKlass = spanI.read<uint64_t>(0);
     if (curKlass != expectedInfoKlass) return false;
 
@@ -1304,6 +1302,10 @@ static inline bool SilentRewriteInfoSpan(const DSDirectSpan &spanI,
     const float dy = spanI.read<float>(SilentAimWeapon::InfoDirection + 4);
     const float dz = spanI.read<float>(SilentAimWeapon::InfoDirection + 8);
     if (!std::isfinite(dx) || !std::isfinite(dy) || !std::isfinite(dz)) return true;
+    const float dirLenSq = dx * dx + dy * dy + dz * dz;
+    if (!std::isfinite(dirLenSq) || (dirLenSq > 0.0001f && (dirLenSq < 0.50f || dirLenSq > 1.50f))) {
+        return true;
+    }
 
     SilentAimDirection::Point desired{};
     if (!SilentAimDirection::Toward({ox, oy, oz}, targetPt, desired)) return true;
@@ -1390,7 +1392,8 @@ static inline int SilentForcePrimary(uint64_t localPawn,
                     if (tryOffs[ti] == 0) continue;
                     uint64_t info = ReadAddr<uint64_t>(handler + tryOffs[ti]);
                     uint64_t infoKlass = 0;
-                    if (isVaildPtr(info) && isVaildPtr((infoKlass = ReadAddr<uint64_t>(info)))) {
+                    bool nameOk = false;
+                    if (SilentInspectInfoClass(info, infoKlass, nameOk) && nameOk) {
                         handlerInfo = info;
                         infoOff = tryOffs[ti];
                         break;
@@ -1401,7 +1404,8 @@ static inline int SilentForcePrimary(uint64_t localPawn,
                     if (dynOff != 0) {
                         uint64_t info = ReadAddr<uint64_t>(handler + dynOff);
                         uint64_t infoKlass = 0;
-                        if (isVaildPtr(info) && isVaildPtr((infoKlass = ReadAddr<uint64_t>(info)))) {
+                        bool nameOk = false;
+                        if (SilentInspectInfoClass(info, infoKlass, nameOk) && nameOk) {
                             handlerInfo = info;
                             infoOff = dynOff;
                         }
@@ -1416,6 +1420,7 @@ static inline int SilentForcePrimary(uint64_t localPawn,
             [](uint64_t a, auto &v) { return SilentReadAny(a, v); },
             SilentTextEquals,
             [](uint64_t a) { return isVaildPtr(a); },
+            oxorany("JNHPMNJDKEN"),
             &weapon, &handler, &infoOff);
     }
     if (isVaildPtr(weapon) && isVaildPtr(handler)) {
@@ -1575,14 +1580,13 @@ static void SilentAimThread(uint64_t localPlayer) {
             // Fast path: only HandlerInfo changed while WeaponHandler stayed pinned.
             if (forceRebindInfoOnly && spanH.valid()) {
                 forceRebindInfoOnly = false;
-                if (isVaildPtr(pendingInfoVA) && spanI.pin(pendingInfoVA, 0x60)) {
-                    const uint64_t curK = spanI.read<uint64_t>(0);
-                    if (isVaildPtr(curK)) {
-                        pinnedInfoVA = pendingInfoVA;
-                        pinnedInfoKlass = curK;
-                    } else {
-                        unpinInfo();
-                    }
+                uint64_t curK = 0;
+                bool curNameOk = false;
+                if (isVaildPtr(pendingInfoVA) &&
+                    SilentInspectInfoClass(pendingInfoVA, curK, curNameOk) &&
+                    curNameOk && spanI.pin(pendingInfoVA, 0x60)) {
+                    pinnedInfoVA = pendingInfoVA;
+                    pinnedInfoKlass = curK;
                 } else {
                     unpinInfo();
                 }
@@ -1633,8 +1637,8 @@ static void SilentAimThread(uint64_t localPlayer) {
                     if (spanH.valid() && isVaildPtr(curI)) {
                         if (curI != pinnedInfoVA || !spanI.valid()) {
                             uint64_t curK = 0;
-                            bool unusedNameOk = false;
-                            if (SilentInspectInfoClass(curI, curK, unusedNameOk) &&
+                            bool nameOk = false;
+                            if (SilentInspectInfoClass(curI, curK, nameOk) && nameOk &&
                                 spanI.pin(curI, 0x60)) {
                                 pinnedInfoVA    = curI;
                                 pinnedInfoKlass = curK;
@@ -1668,8 +1672,8 @@ static void SilentAimThread(uint64_t localPlayer) {
                         !(si == 1 && slotVA == hitSlots[0].va)) {
                         if (hitSlots[si].va != slotVA || !hitSlots[si].span.valid()) {
                             uint64_t curK = 0;
-                            bool unusedNameOk = false;
-                            if (SilentInspectInfoClass(slotVA, curK, unusedNameOk) &&
+                            bool nameOk = false;
+                            if (SilentInspectInfoClass(slotVA, curK, nameOk) && nameOk &&
                                 hitSlots[si].span.pin(slotVA, 0x60)) {
                                 hitSlots[si].va = slotVA;
                                 hitSlots[si].klass = curK;
@@ -1718,14 +1722,13 @@ static void SilentAimThread(uint64_t localPlayer) {
                             if (pinnedInfoOff <= 0x38) {
                                 const uint64_t liveInfo = spanH.read<uint64_t>(pinnedInfoOff);
                                 if (liveInfo != pinnedInfoVA) {
+                                    const uint64_t verifiedK = g_verifiedCGKJLKPMGDJKlass.load(std::memory_order_relaxed);
                                     if (!isVaildPtr(liveInfo)) {
-                                        // Cleared between shots; keep existing pin intact.
-                                    } else if (spanI.rebindSamePage(liveInfo, 0x60)) {
-                                        const uint64_t newKlass = spanI.read<uint64_t>(0);
-                                        if (isVaildPtr(newKlass)) {
-                                            pinnedInfoVA = liveInfo;
-                                            pinnedInfoKlass = newKlass;
-                                        }
+                                        // Cleared between shots; keep existing verified pin intact.
+                                    } else if (verifiedK != 0 && spanI.rebindSamePage(liveInfo, 0x60) &&
+                                               spanI.read<uint64_t>(0) == verifiedK) {
+                                        pinnedInfoVA = liveInfo;
+                                        pinnedInfoKlass = verifiedK;
                                     } else {
                                         needOffPageInfoPin = true;
                                         offPageInfoTarget = liveInfo;
@@ -1749,6 +1752,7 @@ static void SilentAimThread(uint64_t localPlayer) {
                         }
 
                         if (spanPHits.valid()) {
+                            const uint64_t verifiedK = g_verifiedCGKJLKPMGDJKlass.load(std::memory_order_relaxed);
                             for (int si = 0; si < 2; si++) {
                                 if (!hitSlots[si].span.valid() || hitSlots[si].klass == 0) continue;
                                 if (ds_direct_epoch() != hitSlots[si].span.epoch) {
@@ -1758,14 +1762,12 @@ static void SilentAimThread(uint64_t localPlayer) {
                                 const uint64_t liveSlotVA = spanPHits.read<uint64_t>((size_t)si * 8u);
                                 if (liveSlotVA == hitSlots[si].va) {
                                     SilentRewriteInfoSpan(hitSlots[si].span, hitSlots[si].klass, targetPt, fallbackPt);
-                                } else if (isVaildPtr(liveSlotVA) && liveSlotVA != pinnedInfoVA &&
-                                           hitSlots[si].span.rebindSamePage(liveSlotVA, 0x60)) {
-                                    const uint64_t newKlass = hitSlots[si].span.read<uint64_t>(0);
-                                    if (isVaildPtr(newKlass)) {
-                                        hitSlots[si].va = liveSlotVA;
-                                        hitSlots[si].klass = newKlass;
-                                        SilentRewriteInfoSpan(hitSlots[si].span, hitSlots[si].klass, targetPt, fallbackPt);
-                                    }
+                                } else if (verifiedK != 0 && isVaildPtr(liveSlotVA) && liveSlotVA != pinnedInfoVA &&
+                                           hitSlots[si].span.rebindSamePage(liveSlotVA, 0x60) &&
+                                           hitSlots[si].span.read<uint64_t>(0) == verifiedK) {
+                                    hitSlots[si].va = liveSlotVA;
+                                    hitSlots[si].klass = verifiedK;
+                                    SilentRewriteInfoSpan(hitSlots[si].span, hitSlots[si].klass, targetPt, fallbackPt);
                                 }
                             }
                             if (epochBroken) break;
@@ -3717,6 +3719,13 @@ static uint64_t ResolveGameVarDefStatics(void) {
     if (Moudule_Base == 0 || Moudule_Base == (uint64_t)-1) return 0;
     uint64_t typeInfo = ReadAddr<uint64_t>(Moudule_Base + kGameVarDefTypeInfo);
     if (!isVaildPtr(typeInfo)) return 0;
+    uint64_t namePtr = ReadAddr<uint64_t>(typeInfo + 0x10);
+    if (!isVaildPtr(namePtr)) return 0;
+    char cname[32]{};
+    if (!ds_read_str(namePtr, cname, sizeof(cname)) ||
+        strcmp(cname, oxorany("GameVarDef")) != 0) {
+        return 0;
+    }
     uint64_t statics = ReadAddr<uint64_t>(typeInfo + kTypeInfoStatics);
     if (!isVaildPtr(statics)) {
         const uint64_t offs[] = {0xB8, 0xB0, 0xC0, 0xA8};
