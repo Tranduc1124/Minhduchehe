@@ -83,17 +83,7 @@ typedef struct {
 } SBControlBinding;
 
 typedef struct {
-    uint64_t inv;
-    uint64_t argBuf;
-    uint64_t retBuf;
-} SBMCachedInv;
-
-typedef struct {
-    uint64_t pan;
-    SBMCachedInv stateInv;
-    SBMCachedInv transInv;
     BOOL dragging;
-    CGPoint startCenter;
 } SBMFastPan;
 
 #define SB_MAX_BINDINGS 64
@@ -125,18 +115,11 @@ static uint64_t g_sbTabContents[SBMenuTabCount] = { 0, 0, 0 };
 static BOOL     g_sbTabBuilt[SBMenuTabCount] = { NO, NO, NO };
 static uint64_t g_sbActiveBuildContent = 0;
 
-// Cached NSInvocations for fast queue checks, orientation queries, and smooth drag.
+// Cached NSInvocation for fast 20Hz idle [g_sbEventQueue count] checks.
+static uint64_t g_sbCountInv = 0;
+static uint64_t g_sbCountRetBuf = 0;
 static uint64_t g_sbPerformMainSel = 0;
 static uint64_t g_sbInvokeSel = 0;
-static uint64_t g_sbGetRetSel = 0;
-static SBMCachedInv g_sbCountInv = { 0, 0, 0 };
-static SBMCachedInv g_sbLastObjInv = { 0, 0, 0 };
-static SBMCachedInv g_sbFirstObjInv = { 0, 0, 0 };
-static SBMCachedInv g_sbRemoveAllInv = { 0, 0, 0 };
-static SBMCachedInv g_sbOrientInv = { 0, 0, 0 };
-static SBMCachedInv g_sbSceneOrientInv = { 0, 0, 0 };
-static SBMCachedInv g_sbIconCenterInv = { 0, 0, 0 };
-static SBMCachedInv g_sbPanelCenterInv = { 0, 0, 0 };
 static SBMFastPan g_iconPan = { 0 };
 static SBMFastPan g_headerPan = { 0 };
 static BOOL g_loggedPanOnce = NO;
@@ -193,131 +176,6 @@ static void sbm_release_main(uint64_t obj) {
     if (r_is_objc_ptr(obj) && sbm_session_ok()) {
         r_msg2_main(obj, "release", 0, 0, 0, 0);
     }
-}
-
-static void sbm_ensure_dispatch_sels_locked(void) {
-    if (!g_sbPerformMainSel) g_sbPerformMainSel = r_sel("performSelectorOnMainThread:withObject:waitUntilDone:");
-    if (!g_sbInvokeSel)      g_sbInvokeSel      = r_sel("invoke");
-    if (!g_sbGetRetSel)      g_sbGetRetSel      = r_sel("getReturnValue:");
-}
-
-static BOOL sbm_write_remote_verified(uint64_t dst, const void *src, size_t len) {
-    if (!dst || !src || len == 0) return NO;
-    uint8_t stackRead[64];
-    void *rbuf = (len <= sizeof(stackRead)) ? stackRead : malloc(len);
-    if (!rbuf) return NO;
-
-    BOOL ok = NO;
-    for (int attempt = 0; attempt < 4; attempt++) {
-        if (attempt > 0) remote_clear_shmem_cache();
-        if (!remote_write(dst, src, len)) continue;
-        if (remote_read(dst, rbuf, len) && memcmp(rbuf, src, len) == 0) {
-            ok = YES;
-            break;
-        }
-    }
-    if (rbuf != stackRead) free(rbuf);
-    return ok;
-}
-
-static BOOL sbm_cached_inv_init(SBMCachedInv *c, uint64_t target, const char *selName,
-                                const void *initArg, size_t argSize, size_t retSize) {
-    if (!c || !r_is_objc_ptr(target) || !selName || !sbm_session_ok()) return NO;
-    if (r_is_objc_ptr(c->inv)) return YES;
-
-    uint64_t sel = r_sel(selName);
-    if (!sel) return NO;
-    uint64_t sig = r_msg(target, r_sel("methodSignatureForSelector:"), sel, 0, 0, 0);
-    if (!r_is_objc_ptr(sig)) return NO;
-    sig = sbm_retain(sig);
-
-    uint64_t NSInv = r_class("NSInvocation");
-    if (!r_is_objc_ptr(NSInv)) {
-        sbm_release_main(sig);
-        return NO;
-    }
-    uint64_t inv = r_msg(NSInv, r_sel("invocationWithMethodSignature:"), sig, 0, 0, 0);
-    sbm_release_main(sig);
-    if (!r_is_objc_ptr(inv)) return NO;
-    inv = sbm_retain(inv);
-
-    r_msg2(inv, "setTarget:", target, 0, 0, 0);
-    r_msg2(inv, "setSelector:", sel, 0, 0, 0);
-
-    uint64_t argBuf = 0;
-    if (argSize > 0) {
-        size_t allocLen = (argSize > 8) ? argSize : 8;
-        argBuf = r_dlsym_call(R_TIMEOUT, "malloc", (uint64_t)allocLen, 0,0,0,0,0,0,0);
-        if (!argBuf) {
-            r_msg2(inv, "release", 0, 0, 0, 0);
-            return NO;
-        }
-        uint8_t zero[64];
-        memset(zero, 0, sizeof(zero));
-        if (initArg) {
-            size_t cp = (argSize <= sizeof(zero)) ? argSize : sizeof(zero);
-            memcpy(zero, initArg, cp);
-        }
-        size_t wlen = (allocLen <= sizeof(zero)) ? allocLen : sizeof(zero);
-        if (!sbm_write_remote_verified(argBuf, zero, wlen)) {
-            r_dlsym_call(R_TIMEOUT, "free", argBuf, 0,0,0,0,0,0,0);
-            r_msg2(inv, "release", 0, 0, 0, 0);
-            return NO;
-        }
-        r_msg2(inv, "setArgument:atIndex:", argBuf, 2, 0, 0);
-    }
-
-    r_msg2(inv, "retainArguments", 0, 0, 0, 0);
-
-    uint64_t retBuf = 0;
-    if (retSize > 0) {
-        size_t allocLen = (retSize > 8) ? retSize : 8;
-        retBuf = r_dlsym_call(R_TIMEOUT, "malloc", (uint64_t)allocLen, 0,0,0,0,0,0,0);
-        if (!retBuf) {
-            if (argBuf) r_dlsym_call(R_TIMEOUT, "free", argBuf, 0,0,0,0,0,0,0);
-            r_msg2(inv, "release", 0, 0, 0, 0);
-            return NO;
-        }
-        remote_write64(retBuf, 0);
-    }
-
-    sbm_ensure_dispatch_sels_locked();
-    c->inv = inv;
-    c->argBuf = argBuf;
-    c->retBuf = retBuf;
-    return YES;
-}
-
-static void sbm_cached_inv_free(SBMCachedInv *c, BOOL allowRemote) {
-    if (!c) return;
-    if (allowRemote && sbm_session_ok()) {
-        if (r_is_objc_ptr(c->inv)) r_msg2(c->inv, "release", 0, 0, 0, 0);
-        if (c->argBuf) r_dlsym_call(R_TIMEOUT, "free", c->argBuf, 0,0,0,0,0,0,0);
-        if (c->retBuf) r_dlsym_call(R_TIMEOUT, "free", c->retBuf, 0,0,0,0,0,0,0);
-    }
-    c->inv = 0;
-    c->argBuf = 0;
-    c->retBuf = 0;
-}
-
-static BOOL sbm_cached_inv_invoke_struct(SBMCachedInv *c, BOOL onMain, void *outRet, size_t outSize) {
-    if (!c || !r_is_objc_ptr(c->inv) || !sbm_session_ok()) return NO;
-    sbm_ensure_dispatch_sels_locked();
-    if (onMain) {
-        if (!g_sbPerformMainSel || !g_sbInvokeSel) return NO;
-        r_msg(c->inv, g_sbPerformMainSel, g_sbInvokeSel, 0, 1, 0);
-    } else {
-        if (!g_sbInvokeSel) return NO;
-        r_msg(c->inv, g_sbInvokeSel, 0, 0, 0, 0);
-    }
-    if (outRet && outSize > 0 && c->retBuf && g_sbGetRetSel) {
-        if (outSize == sizeof(uint64_t)) {
-            remote_write64(c->retBuf, 0);
-        }
-        r_msg(c->inv, g_sbGetRetSel, c->retBuf, 0, 0, 0);
-        return remote_read(c->retBuf, outRet, outSize);
-    }
-    return YES;
 }
 
 static uint64_t sbm_alloc_init(const char *clsName) {
@@ -413,25 +271,11 @@ static void sbm_set_center_direct(uint64_t view, CGPoint p) {
 
 static void sbm_set_icon_center_fast(CGPoint p) {
     g_iconCenter = p;
-    if (!r_is_objc_ptr(g_sbIconBtn) || !sbm_session_ok()) return;
-    double pt[2] = { p.x, p.y };
-    if (sbm_cached_inv_init(&g_sbIconCenterInv, g_sbIconBtn, "setCenter:", pt, sizeof(pt), 0) &&
-        sbm_write_remote_verified(g_sbIconCenterInv.argBuf, pt, sizeof(pt))) {
-        sbm_cached_inv_invoke_struct(&g_sbIconCenterInv, YES, NULL, 0);
-        return;
-    }
     sbm_set_center_direct(g_sbIconBtn, p);
 }
 
 static void sbm_set_panel_center_fast(CGPoint p) {
     g_panelCenter = p;
-    if (!r_is_objc_ptr(g_sbPanelShadowWrap) || !sbm_session_ok()) return;
-    double pt[2] = { p.x, p.y };
-    if (sbm_cached_inv_init(&g_sbPanelCenterInv, g_sbPanelShadowWrap, "setCenter:", pt, sizeof(pt), 0) &&
-        sbm_write_remote_verified(g_sbPanelCenterInv.argBuf, pt, sizeof(pt))) {
-        sbm_cached_inv_invoke_struct(&g_sbPanelCenterInv, YES, NULL, 0);
-        return;
-    }
     sbm_set_center_direct(g_sbPanelShadowWrap, p);
 }
 
@@ -516,36 +360,20 @@ static void sbm_hook_target(uint64_t ctrl, UIControlEvents events) {
     r_msg2_main(ctrl, "addTarget:action:forControlEvents:", g_sbEventQueue, sel, (uint64_t)events, 0);
 }
 
-static void sbm_attach_pan(uint64_t view, SBMFastPan *outPan) {
-    if (!r_is_objc_ptr(view) || !r_is_objc_ptr(g_sbEventQueue) || !outPan) return;
-    memset(outPan, 0, sizeof(*outPan));
+static uint64_t sbm_attach_pan(uint64_t view) {
+    if (!r_is_objc_ptr(view) || !r_is_objc_ptr(g_sbEventQueue)) return 0;
     uint64_t clsPan = r_class("UIPanGestureRecognizer");
     uint64_t selAdd = r_sel("addObject:");
-    if (!r_is_objc_ptr(clsPan) || !selAdd) return;
+    if (!r_is_objc_ptr(clsPan) || !selAdd) return 0;
     uint64_t obj = r_msg2_main(clsPan, "alloc", 0, 0, 0, 0);
-    if (!r_is_objc_ptr(obj)) return;
+    if (!r_is_objc_ptr(obj)) return 0;
     uint64_t pan = r_msg2_main(obj, "initWithTarget:action:", g_sbEventQueue, selAdd, 0, 0);
     if (r_is_objc_ptr(pan)) {
         r_msg2_main(pan, "setCancelsTouchesInView:", 1, 0, 0, 0);
-        r_msg2_main(pan, "setDelaysTouchesBegan:", 0, 0, 0, 0);
         r_msg2_main(view, "addGestureRecognizer:", pan, 0, 0, 0);
-        outPan->pan = pan; // Keep +1 retained until teardown so we can match obj == pan with 0 IPC
-        if (r_is_objc_ptr(g_sbMenuRoot)) {
-            sbm_cached_inv_init(&outPan->stateInv, pan, "state", NULL, 0, sizeof(NSInteger));
-            sbm_cached_inv_init(&outPan->transInv, pan, "translationInView:",
-                                &g_sbMenuRoot, sizeof(g_sbMenuRoot), sizeof(double) * 2);
-        }
+        sbm_release_main(pan);
     }
-}
-
-static void sbm_free_pan(SBMFastPan *p, BOOL allowRemote) {
-    if (!p) return;
-    sbm_cached_inv_free(&p->stateInv, allowRemote);
-    sbm_cached_inv_free(&p->transInv, allowRemote);
-    if (allowRemote && r_is_objc_ptr(p->pan) && sbm_session_ok()) {
-        sbm_release_main(p->pan);
-    }
-    memset(p, 0, sizeof(*p));
+    return pan;
 }
 
 static BOOL sbm_is_light(void) {
@@ -614,12 +442,42 @@ static void sbm_ensure_logo_image_locked(void) {
     r_dlsym_call(R_TIMEOUT, "free", buf, 0,0,0,0,0,0,0);
 }
 
+static void sbm_ensure_count_invocation_locked(void) {
+    if (r_is_objc_ptr(g_sbCountInv) && g_sbCountRetBuf) return;
+    if (!r_is_objc_ptr(g_sbEventQueue) || !sbm_session_ok()) return;
+    uint64_t countSel = r_sel("count");
+    if (!countSel) return;
+    uint64_t sig = r_msg(g_sbEventQueue, r_sel("methodSignatureForSelector:"), countSel, 0, 0, 0);
+    if (!r_is_objc_ptr(sig)) return;
+    uint64_t NSInv = r_class("NSInvocation");
+    if (!r_is_objc_ptr(NSInv)) return;
+    uint64_t inv = r_msg(NSInv, r_sel("invocationWithMethodSignature:"), sig, 0, 0, 0);
+    if (!r_is_objc_ptr(inv)) return;
+    inv = sbm_retain(inv);
+    r_msg2(inv, "setTarget:", g_sbEventQueue, 0, 0, 0);
+    r_msg2(inv, "setSelector:", countSel, 0, 0, 0);
+    uint64_t retBuf = r_dlsym_call(R_TIMEOUT, "malloc", 8, 0,0,0,0,0,0,0);
+    if (!retBuf) {
+        r_msg2(inv, "release", 0, 0, 0, 0);
+        return;
+    }
+    remote_write64(retBuf, 0);
+    g_sbCountInv = inv;
+    g_sbCountRetBuf = retBuf;
+    g_sbPerformMainSel = r_sel("performSelectorOnMainThread:withObject:waitUntilDone:");
+    g_sbInvokeSel = r_sel("invoke");
+}
+
 static uint64_t sbm_fast_queue_count_locked(void) {
     if (!r_is_objc_ptr(g_sbEventQueue) || !sbm_session_ok()) return 0;
-    if (sbm_cached_inv_init(&g_sbCountInv, g_sbEventQueue, "count", NULL, 0, sizeof(uint64_t))) {
-        uint64_t cnt = 0;
-        if (sbm_cached_inv_invoke_struct(&g_sbCountInv, YES, &cnt, sizeof(cnt))) {
-            return cnt;
+    sbm_ensure_count_invocation_locked();
+    if (r_is_objc_ptr(g_sbCountInv) && g_sbCountRetBuf && g_sbPerformMainSel && g_sbInvokeSel) {
+        r_msg(g_sbCountInv, g_sbPerformMainSel, g_sbInvokeSel, 0, 1, 0);
+        uint64_t getRetSel = r_sel("getReturnValue:");
+        if (getRetSel) {
+            remote_write64(g_sbCountRetBuf, 0);
+            r_msg(g_sbCountInv, getRetSel, g_sbCountRetBuf, 0, 0, 0);
+            return remote_read64(g_sbCountRetBuf);
         }
     }
     return r_msg2_main(g_sbEventQueue, "count", 0, 0, 0, 0);
@@ -681,60 +539,41 @@ static int sbm_query_sb_orient_locked(BOOL forceQuery) {
     if (!sbm_session_ok() || !r_is_objc_ptr(g_sbApp)) return 0;
     uint64_t now = sbm_now_us();
     if (!forceQuery && now < g_nextSbOrientPollUS) return 0;
-    g_nextSbOrientPollUS = now + (g_sbPanelExpanded ? 180000ULL : 350000ULL);
+    g_nextSbOrientPollUS = now + (g_sbPanelExpanded ? 250000ULL : 450000ULL);
 
-    if (!r_is_objc_ptr(g_sbOrientInv.inv)) {
-        if (r_responds_main(g_sbApp, "_frontMostAppOrientation")) {
-            sbm_cached_inv_init(&g_sbOrientInv, g_sbApp, "_frontMostAppOrientation", NULL, 0, sizeof(int64_t));
-        } else if (r_responds_main(g_sbApp, "activeInterfaceOrientation")) {
-            sbm_cached_inv_init(&g_sbOrientInv, g_sbApp, "activeInterfaceOrientation", NULL, 0, sizeof(int64_t));
-        }
-    }
     int sbO = 0;
-    if (r_is_objc_ptr(g_sbOrientInv.inv)) {
-        int64_t val = 0;
-        if (sbm_cached_inv_invoke_struct(&g_sbOrientInv, YES, &val, sizeof(val))) {
-            if (val >= 1 && val <= 4) sbO = (int)val;
-        }
+    if (r_responds_main(g_sbApp, "_frontMostAppOrientation")) {
+        int64_t val = (int64_t)r_msg2_main(g_sbApp, "_frontMostAppOrientation", 0, 0, 0, 0);
+        if (val >= 1 && val <= 4) sbO = (int)val;
+    } else if (r_responds_main(g_sbApp, "activeInterfaceOrientation")) {
+        int64_t val = (int64_t)r_msg2_main(g_sbApp, "activeInterfaceOrientation", 0, 0, 0, 0);
+        if (val >= 1 && val <= 4) sbO = (int)val;
     }
 
-    // Fallback to UIWindowScene.interfaceOrientation if frontMost/active reported 0 or 1.
-    if ((sbO == 0 || sbO == 1) && r_is_objc_ptr(g_sbWindowScene)) {
-        if (!r_is_objc_ptr(g_sbSceneOrientInv.inv) && r_responds_main(g_sbWindowScene, "interfaceOrientation")) {
-            sbm_cached_inv_init(&g_sbSceneOrientInv, g_sbWindowScene, "interfaceOrientation", NULL, 0, sizeof(int64_t));
-        }
-        if (r_is_objc_ptr(g_sbSceneOrientInv.inv)) {
-            int64_t sval = 0;
-            if (sbm_cached_inv_invoke_struct(&g_sbSceneOrientInv, YES, &sval, sizeof(sval))) {
-                if (sval == 3 || sval == 4) sbO = (int)sval;
-                else if (sbO == 0 && (sval >= 1 && sval <= 4)) sbO = (int)sval;
-            }
-        }
+    if ((sbO == 0 || sbO == 1) && r_is_objc_ptr(g_sbWindowScene) &&
+        r_responds_main(g_sbWindowScene, "interfaceOrientation")) {
+        int64_t sval = (int64_t)r_msg2_main(g_sbWindowScene, "interfaceOrientation", 0, 0, 0, 0);
+        if (sval == 3 || sval == 4) sbO = (int)sval;
+        else if (sbO == 0 && (sval >= 1 && sval <= 4)) sbO = (int)sval;
     }
     return sbO;
 }
 
 static int sbm_desired_orient_code_locked(BOOL forceQuery) {
-    // 1. Live FrontBoardServices observer (tracks frontmost app orientation in real time).
+    // Always stay landscape: LandscapeLeft (4, -90deg) if actively detected, else LandscapeRight (3, +90deg).
     int fbs = atomic_load(&g_fbsOrient);
-    if (atomic_load(&g_fbsHasCallback) && (fbs >= 1 && fbs <= 4)) {
+    if (atomic_load(&g_fbsHasCallback) && (fbs == 3 || fbs == 4)) {
         return fbs;
     }
 
-    // 2. Query SpringBoard's own active / frontmost app interface orientation.
     int sbO = sbm_query_sb_orient_locked(forceQuery);
     if (sbO == 3 || sbO == 4) return sbO;
     if (fbs == 3 || fbs == 4) return fbs;
-    if (sbO >= 1 && sbO <= 4) return sbO;
-    if (fbs >= 1 && fbs <= 4) return fbs;
 
-    // 3. Final fallback to UIDevice orientation if both FrontBoard & SpringBoard returned 0.
     UIDeviceOrientation dev = [UIDevice currentDevice].orientation;
-    if (dev == UIDeviceOrientationLandscapeLeft)  return 3; // Interface LandscapeRight (+M_PI_2)
     if (dev == UIDeviceOrientationLandscapeRight) return 4; // Interface LandscapeLeft  (-M_PI_2)
-    if (dev == UIDeviceOrientationPortrait)       return 1;
-    if (dev == UIDeviceOrientationPortraitUpsideDown) return 2;
-    return g_curOrientCode;
+    if (dev == UIDeviceOrientationLandscapeLeft)  return 3; // Interface LandscapeRight (+M_PI_2)
+    return (g_curOrientCode == 4) ? 4 : 3;
 }
 
 static CGPoint sbm_clamp_icon_point(CGPoint ic) {
@@ -748,42 +587,15 @@ static CGPoint sbm_clamp_icon_point(CGPoint ic) {
     return ic;
 }
 
-static CGPoint sbm_clamp_panel_point(CGPoint pc, double effW, double effH) {
-    if (!isfinite(pc.x) || pc.x <= 1.0) pc.x = g_rootW * 0.5;
-    if (!isfinite(pc.y) || pc.y <= 1.0) pc.y = g_rootH * 0.5;
-    double halfW = effW * 0.5;
-    double halfH = effH * 0.5;
-    if (pc.x < halfW + 4.0) pc.x = halfW + 4.0;
-    if (pc.x > g_rootW - halfW - 4.0) pc.x = g_rootW - halfW - 4.0;
-    if (pc.y < halfH + 4.0) pc.y = halfH + 4.0;
-    if (pc.y > g_rootH - halfH - 4.0) pc.y = g_rootH - halfH - 4.0;
-    return pc;
-}
-
 static void sbm_apply_orientation_locked(int code, BOOL force) {
     if (!r_is_objc_ptr(g_sbMenuRoot) || !r_is_objc_ptr(g_sbMenuWin)) return;
-    if (code < 1 || code > 4) code = 1;
+    if (code != 3 && code != 4) code = 3;
     if (!force && code == g_curOrientCode) return;
     g_curOrientCode = code;
 
-    double angle = 0.0;
-    if (code == 3) {
-        angle = M_PI_2;
-        g_rootW = g_portH;
-        g_rootH = g_portW;
-    } else if (code == 4) {
-        angle = -M_PI_2;
-        g_rootW = g_portH;
-        g_rootH = g_portW;
-    } else if (code == 2) {
-        angle = M_PI;
-        g_rootW = g_portW;
-        g_rootH = g_portH;
-    } else {
-        angle = 0.0;
-        g_rootW = g_portW;
-        g_rootH = g_portH;
-    }
+    double angle = (code == 4) ? -M_PI_2 : M_PI_2;
+    g_rootW = g_portH;
+    g_rootH = g_portW;
 
     sbm_set_bounds(g_sbMenuRoot, CGRectMake(0, 0, g_rootW, g_rootH));
     sbm_set_center_direct(g_sbMenuRoot, CGPointMake(g_portW * 0.5, g_portH * 0.5));
@@ -801,8 +613,8 @@ static void sbm_apply_orientation_locked(int code, BOOL force) {
             g_panelScale = fit;
             sbm_set_transform(g_sbPanelShadowWrap, fit, fit, 0.0);
         }
-        sbm_set_panel_center_fast(
-            sbm_clamp_panel_point(g_panelCenter, g_panelSize.width * g_panelScale, g_panelSize.height * g_panelScale));
+        // Menu is always centered on screen and non-draggable.
+        sbm_set_panel_center_fast(CGPointMake(g_rootW * 0.5, g_rootH * 0.5));
     }
 
     if (!g_canFullPassThrough) {
@@ -1275,10 +1087,7 @@ static void sbm_ensure_panel_built_locked(void) {
     double ph = MIN(kSBPanelMaxH, MAX(240.0, g_rootH - 36.0));
     g_panelSize = CGSizeMake(pw, ph);
     g_panelScale = 1.0;
-
-    double px = ESPPrefsFloat(@"FloatingPanelX", (float)((g_rootW - pw) * 0.5));
-    double py = ESPPrefsFloat(@"FloatingPanelY", (float)((g_rootH - ph) * 0.5));
-    g_panelCenter = sbm_clamp_panel_point(CGPointMake(px + pw * 0.5, py + ph * 0.5), pw, ph);
+    g_panelCenter = CGPointMake(g_rootW * 0.5, g_rootH * 0.5);
 
     g_sbPanelShadowWrap = sbm_alloc_init_frame("UIView",
         CGRectMake(g_panelCenter.x - pw * 0.5, g_panelCenter.y - ph * 0.5, pw, ph));
@@ -1286,9 +1095,6 @@ static void sbm_ensure_panel_built_locked(void) {
     sbm_set_bg_color(g_sbPanelShadowWrap, 0, 0, 0, 0);
     sbm_set_shadow(r_msg2_main(g_sbPanelShadowWrap, "layer", 0,0,0,0), 0.42, 22.0, 0.0, 10.0);
     r_msg2_main(g_sbPanelShadowWrap, "setHidden:", 1, 0, 0, 0);
-
-    double pt[2] = { g_panelCenter.x, g_panelCenter.y };
-    sbm_cached_inv_init(&g_sbPanelCenterInv, g_sbPanelShadowWrap, "setCenter:", pt, sizeof(pt), 0);
 
     g_sbPanelView = sbm_alloc_init_frame("UIView", CGRectMake(0, 0, pw, ph));
     if (!r_is_objc_ptr(g_sbPanelView)) return;
@@ -1307,11 +1113,10 @@ static void sbm_ensure_panel_built_locked(void) {
         }
     }
 
-    // Header (draggable)
+    // Header (fixed center menu, non-draggable)
     g_sbPanelHeader = sbm_alloc_init_frame("UIView", CGRectMake(0, 0, pw, kSBHeaderH));
     if (r_is_objc_ptr(g_sbPanelHeader)) {
         r_msg2_main(g_sbPanelHeader, "setTag:", (uint64_t)kSBTagPanelHeader, 0, 0, 0);
-        sbm_attach_pan(g_sbPanelHeader, &g_headerPan);
         r_msg2_main(g_sbPanelView, "addSubview:", g_sbPanelHeader, 0, 0, 0);
 
         sbm_ensure_logo_image_locked();
@@ -1413,14 +1218,11 @@ static void sbm_set_expanded_locked(BOOL expanded) {
     g_sbFastUntilUS = sbm_now_us() + 1000000ULL;
 }
 
-static void sbm_handle_pan_locked(SBMFastPan *p, BOOL isIcon) {
-    if (!p || !r_is_objc_ptr(p->pan) || !r_is_objc_ptr(g_sbMenuRoot)) return;
-    if (isIcon && ESPPrefsBool(@"LockMenuIcon", NO)) return;
+static void sbm_handle_pan_locked(uint64_t pan, NSInteger targetTag) {
+    if (targetTag != kSBTagIconBtn || !r_is_objc_ptr(pan) || !r_is_objc_ptr(g_sbMenuRoot) || !r_is_objc_ptr(g_sbIconBtn)) return;
+    if (ESPPrefsBool(@"LockMenuIcon", NO)) return;
 
-    NSInteger state = 0;
-    if (!sbm_cached_inv_invoke_struct(&p->stateInv, YES, &state, sizeof(state))) {
-        state = (NSInteger)r_msg2_main(p->pan, "state", 0, 0, 0, 0);
-    }
+    NSInteger state = (NSInteger)r_msg2_main(pan, "state", 0, 0, 0, 0);
     if (state != UIGestureRecognizerStateBegan &&
         state != UIGestureRecognizerStateChanged &&
         state != UIGestureRecognizerStateEnded &&
@@ -1428,58 +1230,37 @@ static void sbm_handle_pan_locked(SBMFastPan *p, BOOL isIcon) {
         state != UIGestureRecognizerStateFailed) {
         return;
     }
+    g_iconPan.dragging = (state == UIGestureRecognizerStateBegan || state == UIGestureRecognizerStateChanged);
 
     double delta[2] = { 0.0, 0.0 };
-    if (!sbm_cached_inv_invoke_struct(&p->transInv, YES, delta, sizeof(delta)) ||
-        !isfinite(delta[0]) || !isfinite(delta[1]) ||
-        (state == UIGestureRecognizerStateChanged && delta[0] == 0.0 && delta[1] == 0.0)) {
-        r_msg2_main_struct_ret(p->pan, "translationInView:", delta, sizeof(delta),
-                               &g_sbMenuRoot, sizeof(g_sbMenuRoot), NULL,0,NULL,0,NULL,0);
+    if (r_msg2_main_struct_ret(pan, "translationInView:", delta, sizeof(delta),
+                               &g_sbMenuRoot, sizeof(g_sbMenuRoot), NULL,0,NULL,0,NULL,0)) {
+        double z[2] = { 0.0, 0.0 };
+        r_msg2_main_raw(pan, "setTranslation:inView:",
+                        z, sizeof(z), &g_sbMenuRoot, sizeof(g_sbMenuRoot), NULL,0,NULL,0);
     }
     if (!isfinite(delta[0]) || !isfinite(delta[1])) {
         delta[0] = 0.0;
         delta[1] = 0.0;
     }
 
-    if (state == UIGestureRecognizerStateBegan || !p->dragging) {
-        p->dragging = YES;
-        p->startCenter = isIcon ? g_iconCenter : g_panelCenter;
-    }
-
     if (!g_loggedPanOnce) {
         g_loggedPanOnce = YES;
-        NSLog(@"[SBMenu] pan active icon=%d st=%ld d=(%.1f,%.1f) base=(%.1f,%.1f)",
-              (int)isIcon, (long)state, delta[0], delta[1], p->startCenter.x, p->startCenter.y);
+        NSLog(@"[SBMenu] icon pan st=%ld d=(%.1f,%.1f) cur=(%.1f,%.1f)",
+              (long)state, delta[0], delta[1], g_iconCenter.x, g_iconCenter.y);
     }
 
-    if (isIcon) {
-        CGPoint next = CGPointMake(p->startCenter.x + delta[0], p->startCenter.y + delta[1]);
-        next = sbm_clamp_icon_point(next);
-        sbm_set_icon_center_fast(next);
+    CGPoint next = CGPointMake(g_iconCenter.x + delta[0], g_iconCenter.y + delta[1]);
+    next = sbm_clamp_icon_point(next);
+    sbm_set_icon_center_fast(next);
 
-        if (state == UIGestureRecognizerStateEnded ||
-            state == UIGestureRecognizerStateCancelled ||
-            state == UIGestureRecognizerStateFailed) {
-            p->dragging = NO;
-            ESPPrefsSetFloat(@"FloatingMenuBtnX", (float)(next.x - kSBMenuIconSize * 0.5));
-            ESPPrefsSetFloat(@"FloatingMenuBtnY", (float)(next.y - kSBMenuIconSize * 0.5));
-            ESPPrefsSync();
-        }
-    } else if (r_is_objc_ptr(g_sbPanelShadowWrap)) {
-        CGPoint next = CGPointMake(p->startCenter.x + delta[0], p->startCenter.y + delta[1]);
-        next = sbm_clamp_panel_point(next,
-                                     g_panelSize.width * g_panelScale,
-                                     g_panelSize.height * g_panelScale);
-        sbm_set_panel_center_fast(next);
-
-        if (state == UIGestureRecognizerStateEnded ||
-            state == UIGestureRecognizerStateCancelled ||
-            state == UIGestureRecognizerStateFailed) {
-            p->dragging = NO;
-            ESPPrefsSetFloat(@"FloatingPanelX", (float)(next.x - g_panelSize.width * 0.5));
-            ESPPrefsSetFloat(@"FloatingPanelY", (float)(next.y - g_panelSize.height * 0.5));
-            ESPPrefsSync();
-        }
+    if (state == UIGestureRecognizerStateEnded ||
+        state == UIGestureRecognizerStateCancelled ||
+        state == UIGestureRecognizerStateFailed) {
+        g_iconPan.dragging = NO;
+        ESPPrefsSetFloat(@"FloatingMenuBtnX", (float)(next.x - kSBMenuIconSize * 0.5));
+        ESPPrefsSetFloat(@"FloatingMenuBtnY", (float)(next.y - kSBMenuIconSize * 0.5));
+        ESPPrefsSync();
     }
     g_sbFastUntilUS = sbm_now_us() + 750000ULL;
 }
@@ -1553,84 +1334,10 @@ static void sbm_handle_control_event_locked(SBControlBinding *b) {
     }
 }
 
-static void sbm_dispatch_single_control_locked(uint64_t ctrl, uint64_t panCls, uint64_t selIsKind) {
-    if (!r_is_objc_ptr(ctrl)) return;
-    if (ctrl == g_iconPan.pan) {
-        sbm_handle_pan_locked(&g_iconPan, YES);
-        return;
-    }
-    if (ctrl == g_headerPan.pan) {
-        sbm_handle_pan_locked(&g_headerPan, NO);
-        return;
-    }
-    if (ctrl == g_sbIconBtn) {
-        sbm_handle_button_tap_locked(kSBTagIconBtn);
-        return;
-    }
-    if (ctrl == g_sbCloseBtn) {
-        sbm_handle_button_tap_locked(kSBTagCloseBtn);
-        return;
-    }
-    for (int t = 0; t < SBMenuTabCount; t++) {
-        if (ctrl == g_sbTabBtns[t]) {
-            sbm_handle_button_tap_locked(kSBTagTabBase + t);
-            return;
-        }
-    }
-    for (int bi = 0; bi < g_bindingCount; bi++) {
-        if (g_bindings[bi].control == ctrl) {
-            sbm_handle_control_event_locked(&g_bindings[bi]);
-            return;
-        }
-    }
-    if (r_is_objc_ptr(panCls) && selIsKind &&
-        (r_msg2_main(ctrl, "isKindOfClass:", panCls, 0, 0, 0) & 0xFF) != 0) {
-        uint64_t v = r_msg2_main(ctrl, "view", 0, 0, 0, 0);
-        NSInteger vt = r_is_objc_ptr(v) ? (NSInteger)r_msg2_main(v, "tag", 0, 0, 0, 0) : 0;
-        if (vt == kSBTagIconBtn) {
-            if (!g_iconPan.pan) g_iconPan.pan = sbm_retain(ctrl);
-            sbm_handle_pan_locked(&g_iconPan, YES);
-        } else if (vt == kSBTagPanelHeader) {
-            if (!g_headerPan.pan) g_headerPan.pan = sbm_retain(ctrl);
-            sbm_handle_pan_locked(&g_headerPan, NO);
-        }
-        return;
-    }
-    NSInteger tag = (NSInteger)r_msg2_main(ctrl, "tag", 0, 0, 0, 0);
-    if (tag > 0 && tag < kSBTagSwitchBase) {
-        sbm_handle_button_tap_locked(tag);
-    }
-}
-
 static void sbm_drain_events_locked(void) {
     if (!r_is_objc_ptr(g_sbEventQueue) || !sbm_session_ok()) return;
     uint64_t cnt = sbm_fast_queue_count_locked();
     if (cnt == 0) return;
-
-    // Fast path for single events or pure drag-coalesced bursts (zero copy/release allocs).
-    if (sbm_cached_inv_init(&g_sbLastObjInv, g_sbEventQueue, "lastObject", NULL, 0, sizeof(uint64_t)) &&
-        sbm_cached_inv_init(&g_sbRemoveAllInv, g_sbEventQueue, "removeAllObjects", NULL, 0, 0)) {
-        uint64_t lastObj = 0;
-        if (sbm_cached_inv_invoke_struct(&g_sbLastObjInv, YES, &lastObj, sizeof(lastObj)) &&
-            r_is_objc_ptr(lastObj)) {
-            if (cnt == 1) {
-                sbm_cached_inv_invoke_struct(&g_sbRemoveAllInv, YES, NULL, 0);
-                sbm_dispatch_single_control_locked(lastObj, 0, 0);
-                return;
-            }
-            if ((lastObj == g_iconPan.pan || lastObj == g_headerPan.pan) &&
-                sbm_cached_inv_init(&g_sbFirstObjInv, g_sbEventQueue, "firstObject", NULL, 0, sizeof(uint64_t))) {
-                uint64_t firstObj = 0;
-                if (sbm_cached_inv_invoke_struct(&g_sbFirstObjInv, YES, &firstObj, sizeof(firstObj)) &&
-                    firstObj == lastObj) {
-                    sbm_cached_inv_invoke_struct(&g_sbRemoveAllInv, YES, NULL, 0);
-                    sbm_handle_pan_locked((lastObj == g_iconPan.pan) ? &g_iconPan : &g_headerPan,
-                                          lastObj == g_iconPan.pan);
-                    return;
-                }
-            }
-        }
-    }
 
     uint64_t copy = r_msg2_main(g_sbEventQueue, "copy", 0, 0, 0, 0);
     r_msg2_main(g_sbEventQueue, "removeAllObjects", 0, 0, 0, 0);
@@ -1640,8 +1347,7 @@ static void sbm_drain_events_locked(void) {
     uint64_t n = r_msg2_main(copy, "count", 0, 0, 0, 0);
     uint64_t panCls = r_class("UIPanGestureRecognizer");
     uint64_t selIsKind = r_sel("isKindOfClass:");
-    BOOL panIcon = NO;
-    BOOL panHeader = NO;
+    uint64_t lastPanIcon = 0;
     uint64_t seenControls[24];
     int seenCount = 0;
 
@@ -1649,12 +1355,12 @@ static void sbm_drain_events_locked(void) {
         uint64_t obj = r_msg2_main(copy, "objectAtIndex:", i, 0, 0, 0);
         if (!r_is_objc_ptr(obj)) continue;
 
-        if (obj == g_iconPan.pan) {
-            panIcon = YES;
-            continue;
-        }
-        if (obj == g_headerPan.pan) {
-            panHeader = YES;
+        BOOL isPan = (r_is_objc_ptr(panCls) && selIsKind &&
+                      (r_msg2_main(obj, "isKindOfClass:", panCls, 0, 0, 0) & 0xFF) != 0);
+        if (isPan) {
+            uint64_t v = r_msg2_main(obj, "view", 0, 0, 0, 0);
+            NSInteger vt = r_is_objc_ptr(v) ? (NSInteger)r_msg2_main(v, "tag", 0, 0, 0, 0) : 0;
+            if (vt == kSBTagIconBtn) lastPanIcon = obj;
             continue;
         }
 
@@ -1667,11 +1373,45 @@ static void sbm_drain_events_locked(void) {
         }
     }
 
-    if (panIcon)   sbm_handle_pan_locked(&g_iconPan, YES);
-    if (panHeader) sbm_handle_pan_locked(&g_headerPan, NO);
+    if (lastPanIcon) {
+        sbm_handle_pan_locked(lastPanIcon, kSBTagIconBtn);
+    }
 
     for (int i = 0; i < seenCount; i++) {
-        sbm_dispatch_single_control_locked(seenControls[i], panCls, selIsKind);
+        uint64_t ctrl = seenControls[i];
+        if (ctrl == g_sbIconBtn) {
+            sbm_handle_button_tap_locked(kSBTagIconBtn);
+            continue;
+        }
+        if (ctrl == g_sbCloseBtn) {
+            sbm_handle_button_tap_locked(kSBTagCloseBtn);
+            continue;
+        }
+        BOOL matchedTab = NO;
+        for (int t = 0; t < SBMenuTabCount; t++) {
+            if (ctrl == g_sbTabBtns[t]) {
+                sbm_handle_button_tap_locked(kSBTagTabBase + t);
+                matchedTab = YES;
+                break;
+            }
+        }
+        if (matchedTab) continue;
+
+        SBControlBinding *matchedBinding = NULL;
+        for (int bi = 0; bi < g_bindingCount; bi++) {
+            if (g_bindings[bi].control == ctrl) {
+                matchedBinding = &g_bindings[bi];
+                break;
+            }
+        }
+        if (matchedBinding) {
+            sbm_handle_control_event_locked(matchedBinding);
+        } else {
+            NSInteger tag = (NSInteger)r_msg2_main(ctrl, "tag", 0, 0, 0, 0);
+            if (tag > 0 && tag < kSBTagSwitchBase) {
+                sbm_handle_button_tap_locked(tag);
+            }
+        }
     }
 
     sbm_release_main(copy);
@@ -1680,7 +1420,7 @@ static void sbm_drain_events_locked(void) {
 static void sbm_poll_step(void) {
     if (!g_sbMenuLoopRunning || !g_sbMenuUp) return;
 
-    const BOOL draggingNow = (g_iconPan.dragging || g_headerPan.dragging);
+    const BOOL draggingNow = g_iconPan.dragging;
     const BOOL wantFast = (draggingNow || g_sbPanelExpanded || sbm_now_us() < g_sbFastUntilUS);
     if (!wantFast) {
         if (!SBoardTryIoLock()) return;
@@ -1693,7 +1433,7 @@ static void sbm_poll_step(void) {
         if (!got) return;
     }
 
-    uint32_t prevSettle = r_settle_us(0);
+    uint32_t prevSettle = r_settle_us(20);
     @try {
         if (!sbm_session_ok() || !g_sbMenuUp || !r_is_objc_ptr(g_sbMenuWin)) {
             return;
@@ -1715,12 +1455,12 @@ static void sbm_poll_step(void) {
         SBoardUnlockIoLock();
     }
 
-    // Dynamically switch timer cadence (8ms active/dragging, 50ms idle).
-    BOOL nowFast = (g_iconPan.dragging || g_headerPan.dragging || g_sbPanelExpanded || sbm_now_us() < g_sbFastUntilUS);
+    // Dynamically switch timer cadence (12ms active/dragging, 50ms idle).
+    BOOL nowFast = (g_iconPan.dragging || g_sbPanelExpanded || sbm_now_us() < g_sbFastUntilUS);
     if (nowFast != g_sbFastCadence && g_sbMenuTimer) {
         g_sbFastCadence = nowFast;
-        uint64_t interval = nowFast ? (8ULL * NSEC_PER_MSEC) : (50ULL * NSEC_PER_MSEC);
-        uint64_t leeway   = nowFast ? (1ULL * NSEC_PER_MSEC) : (4ULL * NSEC_PER_MSEC);
+        uint64_t interval = nowFast ? (12ULL * NSEC_PER_MSEC) : (50ULL * NSEC_PER_MSEC);
+        uint64_t leeway   = nowFast ? (2ULL * NSEC_PER_MSEC) : (4ULL * NSEC_PER_MSEC);
         dispatch_source_set_timer(g_sbMenuTimer,
                                   dispatch_time(DISPATCH_TIME_NOW, (int64_t)interval),
                                   interval,
@@ -1733,7 +1473,7 @@ void SBoardMenuBuildLocked(uint64_t windowScene, const double bounds[4]) {
 
     sbm_start_orient_observer();
 
-    uint32_t prevSettle = r_settle_us(0);
+    uint32_t prevSettle = r_settle_us(20);
     @try {
         if (r_is_objc_ptr(g_sbMenuWin)) {
             r_msg2_main(g_sbMenuWin, "setHidden:", 0, 0, 0, 0);
@@ -1854,13 +1594,13 @@ void SBoardMenuBuildLocked(uint64_t windowScene, const double bounds[4]) {
         g_sbMenuWin = win;
         g_sbMenuRoot = root;
 
-        g_curOrientCode = 1;
-        g_rootW = g_portW;
-        g_rootH = g_portH;
+        g_curOrientCode = 3;
+        g_rootW = g_portH;
+        g_rootH = g_portW;
 
         double ix = ESPPrefsFloat(@"FloatingMenuBtnX", 18.0f);
         double iy = ESPPrefsFloat(@"FloatingMenuBtnY", 120.0f);
-        g_iconCenter = CGPointMake(ix + kSBMenuIconSize * 0.5, iy + kSBMenuIconSize * 0.5);
+        g_iconCenter = sbm_clamp_icon_point(CGPointMake(ix + kSBMenuIconSize * 0.5, iy + kSBMenuIconSize * 0.5));
 
         uint64_t iconBtn = sbm_alloc_init_frame("UIButton", CGRectMake(ix, iy, kSBMenuIconSize, kSBMenuIconSize));
         if (r_is_objc_ptr(iconBtn)) {
@@ -1904,12 +1644,9 @@ void SBoardMenuBuildLocked(uint64_t windowScene, const double bounds[4]) {
             r_msg2_main(iconBtn, "setUserInteractionEnabled:", 1, 0, 0, 0);
             r_msg2_main(iconBtn, "setTag:", (uint64_t)kSBTagIconBtn, 0, 0, 0);
             sbm_hook_target(iconBtn, UIControlEventTouchUpInside);
-            sbm_attach_pan(iconBtn, &g_iconPan);
+            sbm_attach_pan(iconBtn);
             r_msg2_main(root, "addSubview:", iconBtn, 0, 0, 0);
             g_sbIconBtn = iconBtn;
-
-            double pt[2] = { g_iconCenter.x, g_iconCenter.y };
-            sbm_cached_inv_init(&g_sbIconCenterInv, iconBtn, "setCenter:", pt, sizeof(pt), 0);
         }
 
         g_sbMenuUp = YES;
@@ -1939,16 +1676,14 @@ void SBoardMenuSyncCaptureHiddenLocked(BOOL hide) {
 
 void SBoardMenuForgetLocalStateEx(BOOL allowRemote) {
     const BOOL canRemote = allowRemote && sbm_session_ok();
-    sbm_free_pan(&g_iconPan, canRemote);
-    sbm_free_pan(&g_headerPan, canRemote);
-    sbm_cached_inv_free(&g_sbCountInv, canRemote);
-    sbm_cached_inv_free(&g_sbLastObjInv, canRemote);
-    sbm_cached_inv_free(&g_sbFirstObjInv, canRemote);
-    sbm_cached_inv_free(&g_sbRemoveAllInv, canRemote);
-    sbm_cached_inv_free(&g_sbOrientInv, canRemote);
-    sbm_cached_inv_free(&g_sbSceneOrientInv, canRemote);
-    sbm_cached_inv_free(&g_sbIconCenterInv, canRemote);
-    sbm_cached_inv_free(&g_sbPanelCenterInv, canRemote);
+    if (canRemote) {
+        if (r_is_objc_ptr(g_sbCountInv)) r_msg2(g_sbCountInv, "release", 0,0,0,0);
+        if (g_sbCountRetBuf) r_dlsym_call(R_TIMEOUT, "free", g_sbCountRetBuf, 0,0,0,0,0,0,0);
+    }
+    g_sbCountInv = 0;
+    g_sbCountRetBuf = 0;
+    g_iconPan.dragging = NO;
+    g_headerPan.dragging = NO;
     g_loggedPanOnce = NO;
     sbm_invalidate_all_tabs_locked(canRemote);
 
@@ -1974,7 +1709,6 @@ void SBoardMenuForgetLocalStateEx(BOOL allowRemote) {
     }
     g_sbPerformMainSel = 0;
     g_sbInvokeSel = 0;
-    g_sbGetRetSel = 0;
     g_sbApp = 0;
     g_sbWindowScene = 0;
     g_sbMenuWin = 0;
