@@ -955,10 +955,22 @@ static inline SilentClassCheckResult SilentCheckAnyHitInfoClass(uint64_t ptrAddr
     return SilentClassCheckResult::Mismatch;
 }
 
+static inline uint64_t SilentResolveVerifiedHitInfoFromTypeInfo(void);
+static inline bool SilentIsVerifiedInfoKlass(uint64_t klass);
+static inline void SilentRecordVerifiedInfoKlass(uint64_t klass);
+
 static inline int SilentWeaponHitClassCheck(uint64_t ptrAddress, const char *expected) {
-    SilentClassCheckResult res = expected ? SilentCheckAnyHitInfoClass(ptrAddress)
-                                          : SilentClassCheckResult::Unreadable;
-    if (res == SilentClassCheckResult::Match) return 1;
+    if (!expected || !isVaildPtr(ptrAddress)) return 0;
+    const uint64_t candKlass = (ptrAddress >= 0x10ULL) ? (ptrAddress - 0x10ULL) : 0;
+    if (candKlass != 0) {
+        (void)SilentResolveVerifiedHitInfoFromTypeInfo();
+        if (SilentIsVerifiedInfoKlass(candKlass)) return 1;
+    }
+    SilentClassCheckResult res = SilentCheckAnyHitInfoClass(ptrAddress);
+    if (res == SilentClassCheckResult::Match) {
+        if (candKlass != 0) SilentRecordVerifiedInfoKlass(candKlass);
+        return 1;
+    }
     if (res == SilentClassCheckResult::Mismatch) return -1;
     return 0;
 }
@@ -1109,8 +1121,25 @@ static inline uint64_t SilentMonotonicMs(void) {
     return (mach_absolute_time() * s_tb.numer / s_tb.denom) / 1000000ULL;
 }
 
-// Reads HandlerInfo (+0x00) Il2CppClass* header and strictly requires a confirmed
-// JNHPMNJDKEN / CGKJLKPMGDJ metadata match before authorizing any write.
+static inline uint64_t SilentResolveVerifiedHitInfoFromTypeInfo(void) {
+    const uint64_t existing = g_verifiedCGKJLKPMGDJKlass.load(std::memory_order_relaxed);
+    if (existing != 0) return existing;
+    if (Moudule_Base == 0 || Moudule_Base == (uint64_t)-1) return 0;
+    const uint64_t tiOff = kHitInfoTypeInfo;
+    if (tiOff == 0) return 0;
+    const uint64_t tiKlass = ReadAddr<uint64_t>(Moudule_Base + tiOff);
+    if (!isVaildPtr(tiKlass)) return 0;
+    if (SilentCheckAnyHitInfoClass(tiKlass + 0x10) == SilentClassCheckResult::Mismatch) {
+        return 0;
+    }
+    SilentRecordVerifiedInfoKlass(tiKlass);
+    return tiKlass;
+}
+
+// Reads HandlerInfo (+0x00) Il2CppClass* header.
+// Authorizes writes via:
+// 1. Direct __DATA HitInfoTypeInfo klass match (works even when __TEXT/__cstring is unreadable),
+// 2. Confirmed metadata class name match ("JNHPMNJDKEN" / "CGKJLKPMGDJ").
 static inline bool SilentInspectInfoClass(uint64_t aimingInfo,
                                           uint64_t &outKlass,
                                           bool &outNameVerified) {
@@ -1121,6 +1150,7 @@ static inline bool SilentInspectInfoClass(uint64_t aimingInfo,
     if (!isVaildPtr(klass)) return false;
     outKlass = klass;
 
+    (void)SilentResolveVerifiedHitInfoFromTypeInfo();
     if (SilentIsVerifiedInfoKlass(klass)) {
         outNameVerified = true;
         return true;
@@ -1997,6 +2027,7 @@ static void SilentAimStop(void) {
     g_silentPosUpdateUS = 0;
     g_lastAimingInfo = 0;
     g_verifiedCGKJLKPMGDJKlass.store(0, std::memory_order_relaxed);
+    g_verifiedHitInfoKlassAlt.store(0, std::memory_order_relaxed);
     g_rejectedInfoKlass.store(0, std::memory_order_relaxed);
     g_lastProbedInfoKlass.store(0, std::memory_order_relaxed);
     g_lastProbedInfoKlassMs.store(0, std::memory_order_relaxed);
@@ -6598,8 +6629,7 @@ static void EspEmitStatusLine(void) {
             [](uint64_t a, void *p, size_t n) { return _read((long)a, p, (int)n); },
             [](uint64_t a) { return isVaildPtr(a); },
             avatarMgrOff, avatarRecOff, avatarObjOff, avatarVisOff);
-        bool avatarVis = (visRes == AvatarVisibility::CheckResult::Visible ||
-                          visRes == AvatarVisibility::CheckResult::Culled);
+        bool avatarVis = (visRes == AvatarVisibility::CheckResult::Visible);
         if (!avatarVis && !isKnocked && !treatAsVehicle) {
             if (visRes == AvatarVisibility::CheckResult::ReadError && canHold && c.avatarVisOk) {
                 avatarVis = true;

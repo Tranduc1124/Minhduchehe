@@ -74,11 +74,21 @@ uint64_t ResolveHandlerInfo(uint64_t local, Reader read, ClassCheck classCheck, 
         return false;
     };
 
-    auto verifyInfoClass = [&](uint64_t candInfo, uint64_t candKlass) -> bool {
+    auto dirSlotHasActiveUnitDir = [&](uint64_t candInfo) -> bool {
+        float d[3]{};
+        if (!read(candInfo + InfoDirection, d)) return false;
+        const float lenSq = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
+        return (lenSq == lenSq) && lenSq >= 0.70f && lenSq <= 1.30f;
+    };
+
+    auto verifyInfoClass = [&](uint64_t candInfo, uint64_t candKlass, bool allowUnreadable) -> bool {
         if (!valid(candInfo) || !valid(candKlass)) return false;
         if (dirSlotHasPtr(candInfo)) return false;
         if (!expectedInfoClass || !expectedInfoClass[0]) return false;
-        return classCheck(candKlass + 0x10, expectedInfoClass) > 0;
+        const int chk = classCheck(candKlass + 0x10, expectedInfoClass);
+        if (chk < 0) return false;
+        if (chk > 0) return true;
+        return allowUnreadable && dirSlotHasActiveUnitDir(candInfo);
     };
 
     const uint64_t dynOff = Il2CppFindHandlerInfoOffset(handler);
@@ -88,16 +98,20 @@ uint64_t ResolveHandlerInfo(uint64_t local, Reader read, ClassCheck classCheck, 
         (dynOff != 0 && dynOff != HandlerInfo && dynOff != HandlerShotgunInfo) ? dynOff : 0
     };
 
-    // Require confirmed metadata class match before accepting any info slot so
-    // transient unread pages can never fall back to overwriting another class.
-    for (int i = 0; i < 3; i++) {
-        const uint64_t off = candOffs[i];
-        if (off == 0) continue;
-        uint64_t info = 0, infoKlass = 0;
-        if (read(handler + off, info) && valid(info) &&
-            read(info, infoKlass) && verifyInfoClass(info, infoKlass)) {
-            if (outInfoOff) *outInfoOff = off;
-            return info;
+    // Pass 1: confirmed class match (TypeInfo RVA or metadata name).
+    // Pass 2: if metadata/TypeInfo are both unreadable, allow only slots that already contain
+    // a finite unit direction vector (never zero/uninitialized slots that might be NULL ptrs).
+    for (int pass = 0; pass < 2; pass++) {
+        const bool allowUnreadable = (pass == 1);
+        for (int i = 0; i < 3; i++) {
+            const uint64_t off = candOffs[i];
+            if (off == 0) continue;
+            uint64_t info = 0, infoKlass = 0;
+            if (read(handler + off, info) && valid(info) &&
+                read(info, infoKlass) && verifyInfoClass(info, infoKlass, allowUnreadable)) {
+                if (outInfoOff) *outInfoOff = off;
+                return info;
+            }
         }
     }
     return 0;

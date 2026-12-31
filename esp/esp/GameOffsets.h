@@ -253,6 +253,7 @@ typedef struct GameOffsets {
     uint64_t MatchGameModeSetting;   // MatchGame.m_GameModeSetting (0x98)
     uint64_t WeaponGunFeelProfile;   // Weapon.LFAHJNMAECL WeaponGunFeelProfileData* (0x328)
     uint64_t HolderWeaponArray;      // AACOHFNEAJJ.DNGAGPIMOCL Weapon[] (0x88)
+    uint64_t HitInfoTypeInfo;        // COW.GamePlay.JNHPMNJDKEN_TypeInfo (1.135.1: 0xB9FDEA8)
 } GameOffsets;
 
 /** Active offset table for selected game (never NULL). */
@@ -489,6 +490,7 @@ uintptr_t GameTargetModuleBase(void);
 #define kMatchGameModeSetting         (GameOffsetsCurrent()->MatchGameModeSetting)
 #define kWeaponGunFeelProfile         (GameOffsetsCurrent()->WeaponGunFeelProfile)
 #define kHolderWeaponArray            (GameOffsetsCurrent()->HolderWeaponArray)
+#define kHitInfoTypeInfo              (GameOffsetsCurrent()->HitInfoTypeInfo)
 
 // Layout inside Vehicle / LevelStrop (stable MonoBehaviour-ish fields from dump).
 // Vehicle: Rigidbody @ 0x128, cached pos candidates @ 0x178/0x184/0x190, LevelVehicle @ 0x120

@@ -214,6 +214,7 @@ static const GameOffsets kOffsetsFF = {
     .MatchGameModeSetting = 0x98, // 1.135.1: MatchGame.m_GameModeSetting
     .WeaponGunFeelProfile = 0x328, // 1.135.1: LLKBKJNHFAO.LFAHJNMAECL
     .HolderWeaponArray = 0x88, // 1.135.1: AACOHFNEAJJ.DNGAGPIMOCL
+    .HitInfoTypeInfo = 0xB9FDEA8, // 1.135.1: COW.GamePlay.JNHPMNJDKEN_TypeInfo
 };
 
 // Free Fire MAX — values from offsetmax.h (clone of FF until user patches)
@@ -420,6 +421,7 @@ static const GameOffsets kOffsetsFFMax = {
     .MatchGameModeSetting = 0x98,
     .WeaponGunFeelProfile = 0x328,
     .HolderWeaponArray = 0x88,
+    .HitInfoTypeInfo = 0xB9FDEA8,
 };
 
 static GameOffsets gRuntimeOffsets = kOffsetsFF;
