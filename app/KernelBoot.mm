@@ -72,6 +72,7 @@ static BOOL kb_is_important_krw_line(NSString *line) {
 }
 
 static BOOL boot_verify_local_vm_remap(void) {
+    vm_clear_range_cache();
     uint64_t selfTask = task_self();
     uint64_t selfMap = is_kaddr_valid(selfTask) ? task_get_vm_map(selfTask) : 0;
     if (!is_kaddr_valid(selfMap)) {
@@ -141,8 +142,10 @@ static BOOL boot_verify_local_vm_remap(void) {
     }
 
     if (ok1 && ok2 && ok3) {
+        vm_clear_range_cache();
         return YES;
     }
+    vm_clear_range_cache();
     if (!ok1) {
         L(MD_OBF_STR("ERR VM remap self-check FAILED: %s (rb1=0x%llx)"),
           (*why1) ? why1 : oxorany("unknown"), (unsigned long long)readback1);

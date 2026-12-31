@@ -2611,6 +2611,7 @@ void abandon_remote_call_internal(void) {
         mach_port_deallocate(mach_task_self_, g_RC_dummyThreadMach);
     }
     clear_remote_shmem_cache();
+    vm_clear_range_cache();
     (void)reap_dead_port_names("abandon_remote_call");
     g_RC_taskAddr = 0;
     g_RC_firstExceptionPortAddr = 0;
@@ -2795,6 +2796,7 @@ int destroy_remote_call_internal(void) {
         mach_port_deallocate(mach_task_self_, g_RC_dummyThreadMach);
     }
     clear_remote_shmem_cache();
+    vm_clear_range_cache();
     (void)reap_dead_port_names("destroy_remote_call");
     g_RC_taskAddr = 0;
     g_RC_firstExceptionPort = MACH_PORT_NULL;
@@ -3281,6 +3283,7 @@ static bool rc_try_spawn_nsthread_call_thread(uint64_t taskAddr,
 // NOTE: Do not run this function while "attaching xcode" on iOS 18+, it will make device unstable.
 int init_remote_call(const char* process, bool useMigFilterBypass) {
     clear_remote_shmem_cache();
+    vm_clear_range_cache();
     pac_invalidate_thread_keys();
     remote_call_note_init_failure(RemoteCallInitFailureNone, 0);
     g_RC_vphoneBridge = false;
