@@ -671,6 +671,9 @@ void GameOffsetsResolveRuntime(uint64_t matchGame, uint64_t match, uint64_t loca
                 }
             }
 
+            uint64_t holderOff = Il2CppFindPointerFieldByTargetClass(localPlayer, "AACOHFNEAJJ", updated.WeaponHolder, 0x740, 0x860);
+            if (holderOff) updated.WeaponHolder = holderOff;
+
             uint64_t ucOff = Il2CppFindPointerFieldByTargetClass(localPlayer, "UserControlHandler", updated.UserControlHandler, 0x4C0, 0x5A0);
             if (ucOff) {
                 updated.UserControlHandler = ucOff;
@@ -774,8 +777,8 @@ bool GameOffsetsCheckObjectClass(uint64_t obj, const char *expectedClassName) {
     uint64_t klass = ds_read64(obj);
     if (!il2cppPtrOk(klass)) return false;
 
-    // Cache up to 64 verified (klass, name) checks so hot loops pay 1 pointer read.
-    static struct { uint64_t klass; char name[48]; } s_clsCache[64];
+    // Cache up to 128 verified (klass, name) checks so hot loops pay 1 pointer read.
+    static struct { uint64_t klass; char name[48]; } s_clsCache[128];
     static int s_clsN = 0;
     static pthread_mutex_t s_clsMtx = PTHREAD_MUTEX_INITIALIZER;
 
@@ -796,7 +799,7 @@ bool GameOffsetsCheckObjectClass(uint64_t obj, const char *expectedClassName) {
     for (int i = 0; i < s_clsN; i++) {
         if (s_clsCache[i].klass == klass) { exists = true; break; }
     }
-    if (!exists && s_clsN < 64) {
+    if (!exists && s_clsN < 128) {
         s_clsCache[s_clsN].klass = klass;
         strncpy(s_clsCache[s_clsN].name, cname, sizeof(s_clsCache[s_clsN].name) - 1);
         s_clsCache[s_clsN].name[sizeof(s_clsCache[s_clsN].name) - 1] = '\0';
