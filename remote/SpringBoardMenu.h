@@ -25,6 +25,9 @@ void SBoardMenuForgetLocalStateEx(BOOL allowRemote);
 // Updates capture-exclusion mask on the SpringBoard menu window (while holding g_sbIoLock).
 void SBoardMenuSyncCaptureHiddenLocked(BOOL hide);
 
+// Shows or hides the SpringBoard floating menu window live (while holding g_sbIoLock).
+void SBoardMenuSyncVisibleLocked(BOOL visible);
+
 // Starts or stops the background UIKit event-poll & orientation-sync loop.
 void SBoardMenuStartLoop(void);
 void SBoardMenuStopLoop(void);

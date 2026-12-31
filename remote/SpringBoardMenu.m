@@ -176,6 +176,7 @@ static BOOL g_sbPanelBuilt = NO;
 static BOOL g_sbPanelExpanded = NO;
 static SBMenuTab g_activeTab = SBMenuTabESP;
 static int g_appliedCaptureHidden = -1;
+static int g_appliedMenuVisible = -1;
 static double g_portW = 390.0;
 static double g_portH = 844.0;
 static double g_rootW = 390.0;
@@ -1710,6 +1711,10 @@ static void sbm_poll_step(void) {
             SBoardMenuSyncCaptureHiddenLocked(wantStreamer);
             g_appliedCaptureHidden = wantStreamer ? 1 : 0;
         }
+        BOOL wantMenuVisible = ESPPrefsBool(@"ShowFloatingMenu", YES);
+        if ((int)wantMenuVisible != g_appliedMenuVisible) {
+            SBoardMenuSyncVisibleLocked(wantMenuVisible);
+        }
     } @finally {
         r_settle_us(prevSettle);
         SBoardUnlockIoLock();
@@ -1741,9 +1746,9 @@ void SBoardMenuBuildLocked(uint64_t windowScene, const double bounds[4]) {
     uint32_t prevSettle = r_settle_us(20);
     @try {
         if (r_is_objc_ptr(g_sbMenuWin)) {
-            r_msg2_main(g_sbMenuWin, "setHidden:", 0, 0, 0, 0);
             g_sbMenuUp = YES;
             sbm_apply_orientation_locked(sbm_desired_orient_code_locked(YES), YES);
+            SBoardMenuSyncVisibleLocked(ESPPrefsBool(@"ShowFloatingMenu", YES));
             return;
         }
 
@@ -1922,6 +1927,7 @@ void SBoardMenuBuildLocked(uint64_t windowScene, const double bounds[4]) {
         BOOL hideCap = ESPPrefsStreamerEnabled();
         SBoardMenuSyncCaptureHiddenLocked(hideCap);
         g_appliedCaptureHidden = hideCap ? 1 : 0;
+        SBoardMenuSyncVisibleLocked(ESPPrefsBool(@"ShowFloatingMenu", YES));
 
         NSLog(@"[SBMenu] Native UIKit menu live in SpringBoard (win=0x%llx pt=%d orient=%d)",
               (unsigned long long)g_sbMenuWin, (int)g_canFullPassThrough, g_curOrientCode);
@@ -1937,6 +1943,16 @@ void SBoardMenuSyncCaptureHiddenLocked(BOOL hide) {
         SBoardSetLayerCaptureHiddenLocked(layer, hide);
     }
     g_appliedCaptureHidden = hide ? 1 : 0;
+}
+
+void SBoardMenuSyncVisibleLocked(BOOL visible) {
+    if (!r_is_objc_ptr(g_sbMenuWin) || !sbm_session_ok()) return;
+    if (!visible && g_sbPanelExpanded) {
+        sbm_set_expanded_locked(NO);
+    }
+    r_msg2_main(g_sbMenuWin, "setUserInteractionEnabled:", visible ? 1 : 0, 0, 0, 0);
+    r_msg2_main(g_sbMenuWin, "setHidden:", visible ? 0 : 1, 0, 0, 0);
+    g_appliedMenuVisible = visible ? 1 : 0;
 }
 
 void SBoardMenuForgetLocalStateEx(BOOL allowRemote) {
@@ -1997,6 +2013,7 @@ void SBoardMenuForgetLocalStateEx(BOOL allowRemote) {
     g_sbPanelExpanded = NO;
     g_sbMenuUp = NO;
     g_appliedCaptureHidden = -1;
+    g_appliedMenuVisible = -1;
     g_nextSbOrientPollUS = 0;
     g_panelScale = 1.0;
 }

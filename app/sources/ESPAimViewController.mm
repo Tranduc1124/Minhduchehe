@@ -277,7 +277,10 @@ typedef NS_ENUM(NSInteger, ESPSection) {
 - (NSArray<NSArray *> *)rowsInSection:(NSInteger)section {
     switch (section) {
         case ESPSectionScreen:
-            return @[ @[ @"s", MDText(MD_OBF_STR("Hide Screenshot/Recording"), MD_OBF_STR("Ẩn khi chụp & quay màn hình")), MD_OBF_STR("StreamerMode"), @NO ] ];
+            return @[
+                @[ @"s", MDText(MD_OBF_STR("Floating Menu"), MD_OBF_STR("Menu nổi")), MD_OBF_STR("ShowFloatingMenu"), @YES ],
+                @[ @"s", MDText(MD_OBF_STR("Hide Screenshot/Recording"), MD_OBF_STR("Ẩn khi chụp & quay màn hình")), MD_OBF_STR("StreamerMode"), @NO ],
+            ];
 
         case ESPSectionDraw:
             return @[
@@ -333,8 +336,8 @@ typedef NS_ENUM(NSInteger, ESPSection) {
 - (UIView *)tableView:(UITableView *)tableView viewForFooterInSection:(NSInteger)section {
     NSString *text = nil;
     if (section == ESPSectionScreen) {
-        text = MDText(MD_OBF_STR("Hides overlay layers from screenshots and screen recordings."),
-                      MD_OBF_STR("Ẩn lớp phủ khỏi ảnh chụp và quay màn hình."));
+        text = MDText(MD_OBF_STR("Show or hide the floating menu icon, and hide overlay layers from screenshots and recordings."),
+                      MD_OBF_STR("Bật hoặc tắt biểu tượng menu nổi, và ẩn lớp phủ khỏi ảnh chụp và quay màn hình."));
     }
     if (!text) return nil;
 

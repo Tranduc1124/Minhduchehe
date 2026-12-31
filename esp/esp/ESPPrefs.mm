@@ -185,7 +185,7 @@ static void ESPPrefsLoadIfNeeded(void) {
             MD_OBF_STR("FastReload"), MD_OBF_STR("FastReloadSpeed"),
             MD_OBF_STR("AntiBanMax"), MD_OBF_STR("AutoCleanRAMPeriodic"), MD_OBF_STR("AutoVarCleanBeforeHUD"), MD_OBF_STR("AntiCrashRAM"),
             MD_OBF_STR("FloatingMenuBtnX"), MD_OBF_STR("FloatingMenuBtnY"), MD_OBF_STR("FloatingAimBtnX"), MD_OBF_STR("FloatingAimBtnY"),
-            MD_OBF_STR("FloatingAimPosBtnX"), MD_OBF_STR("FloatingAimPosBtnY"), MD_OBF_STR("FloatAimBtn"), MD_OBF_STR("FloatAimPosBtn"), MD_OBF_STR("ShowMenuIcon"), MD_OBF_STR("LockMenuIcon"), MD_OBF_STR("MenuIconAutoRecovered"), MD_OBF_STR("MenuIconAutoRecovered_v2"), MD_OBF_STR("MenuIconForceShow_v3"),
+            MD_OBF_STR("FloatingAimPosBtnX"), MD_OBF_STR("FloatingAimPosBtnY"), MD_OBF_STR("FloatAimBtn"), MD_OBF_STR("FloatAimPosBtn"), MD_OBF_STR("ShowFloatingMenu"), MD_OBF_STR("ShowMenuIcon"), MD_OBF_STR("LockMenuIcon"), MD_OBF_STR("MenuIconAutoRecovered"), MD_OBF_STR("MenuIconAutoRecovered_v2"), MD_OBF_STR("MenuIconForceShow_v3"),
             MD_OBF_STR("App_LocalHUDState"), MD_OBF_STR("App_LocalInAppHackState"), MD_OBF_STR("HideMenu1"),
             MD_OBF_STR("EnableESP"), MD_OBF_STR("EnableESP2"), MD_OBF_STR("Box"), MD_OBF_STR("BoxMode"), MD_OBF_STR("Bone"), MD_OBF_STR("Health"), MD_OBF_STR("Name"),
             MD_OBF_STR("Distance"), MD_OBF_STR("AimDistance"), MD_OBF_STR("Line"), MD_OBF_STR("EspBot"), MD_OBF_STR("Weapon"), MD_OBF_STR("Count"), MD_OBF_STR("Alert360"), MD_OBF_STR("AlertNum"),
