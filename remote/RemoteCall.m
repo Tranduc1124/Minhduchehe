@@ -1549,7 +1549,8 @@ bool set_exception_port_on_thread(mach_port_t exceptionPort, uint64_t currThread
     int findPath = 0;
     for (int i = 0; i < 10; i++)
     {
-        usleep(200000);
+        static const useconds_t troWaitUS[] = {25000, 50000, 100000, 200000};
+        usleep(troWaitUS[i < 3 ? i : 3]);
 
         uint64_t kstack = thread_get_kstackptr(machThreadAddr);
         if (!is_kaddr_valid(kstack)) {
@@ -3909,7 +3910,7 @@ int init_remote_call(const char* process, bool useMigFilterBypass) {
         NSArray<NSNumber *> *allThreads = collect_all_task_threads(g_RC_taskAddr);
         NSUInteger tailWorkers = 0;
         for (NSNumber *n in [allThreads reverseObjectEnumerator]) {
-            if (tailWorkers >= 6) break;
+            if (tailWorkers >= 2) break;
             uint64_t a = n.unsignedLongLongValue;
             if (is_kaddr_valid(a) && a != g_RC_trojanThreadAddr && a != firstThread &&
                 a != skippedUnresumedThreadAddr &&
@@ -3918,7 +3919,7 @@ int init_remote_call(const char* process, bool useMigFilterBypass) {
                 tailWorkers++;
             }
         }
-        for (NSNumber *n in [allThreads reverseObjectEnumerator]) {
+        for (NSNumber *n in allThreads) {
             uint64_t a = n.unsignedLongLongValue;
             if (is_kaddr_valid(a) && a != g_RC_trojanThreadAddr && a != firstThread &&
                 a != skippedUnresumedThreadAddr &&
@@ -3926,9 +3927,8 @@ int init_remote_call(const char* process, bool useMigFilterBypass) {
                 [candidates addObject:n];
             }
         }
-        // Keep g_RC_threadList[1] (typically UIEventFetcher in SpringBoard) last
-        // so system/multitasking gesture handling stays alive unless no other
-        // worker thread can be borrowed.
+        // Keep g_RC_threadList[1] (typically UIEventFetcher in SpringBoard) after
+        // other active threads so gestures stay alive unless needed.
         for (NSNumber *n in g_RC_threadList) {
             uint64_t a = n.unsignedLongLongValue;
             if (is_kaddr_valid(a) && a != g_RC_trojanThreadAddr && a != firstThread &&
@@ -3944,10 +3944,10 @@ int init_remote_call(const char* process, bool useMigFilterBypass) {
             mig_bypass_resume();
 
         bool parkedBorrowed = false;
-        NSUInteger maxTry = candidates.count < 6 ? candidates.count : 6;
+        NSUInteger maxTry = candidates.count < 20 ? candidates.count : 20;
         const uint64_t borrowStartUS = rc_now_us();
         for (NSUInteger ci = 0; ci < maxTry; ci++) {
-            if (ci > 0 && (rc_now_us() - borrowStartUS) > 3500000ULL) {
+            if (ci > 0 && (rc_now_us() - borrowStartUS) > 6000000ULL) {
                 RC_FAIL_DIAG("borrowed-park time budget after %lu/%lu",
                              (unsigned long)ci, (unsigned long)maxTry);
                 break;
@@ -3955,11 +3955,6 @@ int init_remote_call(const char* process, bool useMigFilterBypass) {
             uint64_t cand = candidates[ci].unsignedLongLongValue;
             if (thread_get_task(cand) != g_RC_taskAddr) continue;
 
-            if (!rc_disable_user_jop(cand)) {
-                RC_DIAG("borrowed-park[%lu] thread=0x%llx disable_user_jop failed",
-                        (unsigned long)ci, (unsigned long)cand);
-                continue;
-            }
             if (!set_exception_port_on_thread(secondExceptionPort, cand, useMigFilterBypass)) {
                 RC_DIAG("borrowed-park[%lu] thread=0x%llx set_exc_port failed",
                         (unsigned long)ci, (unsigned long long)cand);
@@ -3972,7 +3967,7 @@ int init_remote_call(const char* process, bool useMigFilterBypass) {
             }
 
             ExceptionMessage callExc = {0};
-            const int waitMS = (ci < tailWorkers) ? 120 : 250;
+            const int waitMS = (ci < tailWorkers) ? 90 : 180;
             if (!wait_exception(secondExceptionPort, &callExc, waitMS, false)) {
                 clear_guard_exception(cand);
                 // Reap any boundary trap and return unchanged so candidate isn't wedged.
@@ -3989,6 +3984,13 @@ int init_remote_call(const char* process, bool useMigFilterBypass) {
             clear_guard_exception(cand);
             if (!exception_state_is_sane(&callExc)) {
                 RC_DIAG("borrowed-park[%lu] thread=0x%llx insane state, skipping",
+                        (unsigned long)ci, (unsigned long long)cand);
+                continue;
+            }
+            if (!rc_disable_user_jop(cand)) {
+                rc_prepare_exception_reply(cand);
+                reply_with_state(&callExc, &callExc.threadState);
+                RC_DIAG("borrowed-park[%lu] thread=0x%llx disable_user_jop failed",
                         (unsigned long)ci, (unsigned long long)cand);
                 continue;
             }
