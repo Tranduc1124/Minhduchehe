@@ -1187,7 +1187,6 @@ static void sbm_build_tab_locked(SBMenuTab tab) {
         sbm_add_slider_locked(tab, "FOV Size", "Kích thước FOV", "FovSize",
                               10.0f, 190.0f, 120.0f, NO, NO, YES, &y, svW, tc);
         sbm_add_switch_locked(tab, "Aim Silent", "Aim Silent", "AimSilent", NO, &y, svW, tc);
-        sbm_add_switch_locked(tab, "Zero Recoil & Spread", "Không giật & Đạn thẳng", "WeaponDispersionZero", NO, &y, svW, tc);
         sbm_add_switch_locked(tab, "Kill Game AA", "Tắt hỗ trợ ngắm game", "KillGameAA", YES, &y, svW, tc);
         sbm_add_switch_locked(tab, "Aim Behind Wall", "Ngắm xuyên tường", "AimBehindWall", NO, &y, svW, tc);
         sbm_add_switch_locked(tab, "Ignore Knocked", "Bỏ qua đã gục", "AimIgnoreKnock", NO, &y, svW, tc);

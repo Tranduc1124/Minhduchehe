@@ -1103,14 +1103,6 @@ static inline void SilentRecordVerifiedInfoKlass(uint64_t klass) {
     }
 }
 
-extern bool isWeaponDispersionZero;
-extern bool Norecoil;
-
-static inline void ZeroWeaponScatterForAim(uint64_t localPawn) {
-    if ((isWeaponDispersionZero || Norecoil) && isVaildPtr(localPawn)) {
-        ApplyWeaponDispersionControl(0, localPawn, true);
-    }
-}
 static std::atomic<uint64_t> g_lastProbedInfoKlass{0};
 static std::atomic<uint64_t> g_lastProbedInfoKlassMs{0};
 
@@ -2592,7 +2584,6 @@ bool isEspBot = NO; bool isWeapon = NO; bool isCount = YES;
 bool isAlert360 = NO; 
 bool isAlertNum = NO; 
 bool Norecoil = NO;
-bool isWeaponDispersionZero = NO;
 bool isSpeed = NO;           // PlayerAttributes.RunSpeedUpScale boost
 float speedvalue = 1.0f;     // Brutal run scale when Norecoil ON (pref BrutalSpeed)
 float moveSpeedScale = 1.0f; // Speed multiplier (1.0 = off/normal)
@@ -4262,8 +4253,6 @@ void ESPSyncFromPrefs(void) {
 
     isFastReload = ESPPrefsBool(MD_OBF_STR("FastReload"), NO);
     fastReloadSpeed = ESPPrefsFloat(MD_OBF_STR("FastReloadSpeed"), 1.0f);
-    isWeaponDispersionZero = ESPPrefsBool(MD_OBF_STR("WeaponDispersionZero"), NO);
-    Norecoil = ESPPrefsBool(MD_OBF_STR("Norecoil"), NO);
     // Legacy: force-off removed InstantHeal / Fast Weapon Switch prefs.
     if (ESPPrefsBool(MD_OBF_STR("InstantHeal"), NO)) ESPPrefsSetBool(MD_OBF_STR("InstantHeal"), NO);
     if (ESPPrefsBool(MD_OBF_STR("FastWeaponSwitch"), NO)) ESPPrefsSetBool(MD_OBF_STR("FastWeaponSwitch"), NO);
@@ -5027,9 +5016,9 @@ static inline uint64_t ESPPhaseNowUS(void) {
             s_appAimR = aimAssistR; s_appAimG = aimAssistG; s_appAimB = aimAssistB;
         }
 
-        // Keep frame alive when Brutal/Dispersion needs work (ON, still patched, or has saved addrs to restore).
+        // Keep frame alive when Brutal needs work (ON, still patched, or has saved addrs to restore).
         // Critical: user turns Brutal OFF after leave → must NOT early-return before restore.
-        const bool brutalNeedsFrame = isWeaponDispersionZero || Norecoil || g_brutalPatched.load() || g_brutalHasAddrs.load();
+        const bool brutalNeedsFrame = Norecoil || g_brutalPatched.load() || g_brutalHasAddrs.load();
         if (!isESP && !isESP2 && !isAimbot && !isAimAssist && !isAimSilent && !isSpeed && !brutalNeedsFrame) {
             [self clearAllContent];
             if (!self.hidden) self.hidden = YES;
@@ -5825,11 +5814,6 @@ static void EspEmitStatusLine(void) {
         if (pid > 0) task_for_pid(mach_task_self(), pid, &g_target_task);
     }
 
-    const bool wantDispersionZero = (isWeaponDispersionZero || Norecoil);
-    if (!wantDispersionZero) {
-        ApplyWeaponDispersionControl(matchGame, myPawnObject, false);
-    }
-
     if (iAmAlive) {
         static uint64_t rainbowPtrs[7] = {0};
         static NSString *cachedCustomName = nil;
@@ -5863,9 +5847,6 @@ static void EspEmitStatusLine(void) {
 
         bool actualFastReload = isFastReload && (fastReloadSpeed > 1.0f);
         EnableFastReload(myPawnObject, actualFastReload, fastReloadSpeed);
-        if (wantDispersionZero) {
-            ApplyWeaponDispersionControl(matchGame, myPawnObject, true);
-        }
         DisableGameDefaultAimAssist(myPawnObject, isKillGameAA);
 
         // DIAG (once per 5s): confirm the cheat apply-path is actually running.
@@ -8342,7 +8323,6 @@ static void EspEmitStatusLine(void) {
                 //   Wall-ON  → allow dir rewrite on real shot.
                 //   Wall-OFF → no spoof (camera LookAt still works).
                 if (!useSilent && fireWindow && didLook && bestTarget != 0) {
-                    ZeroWeaponScatterForAim(myPawnObject);
                     Vector3 fromNow = AimCameraOrigin(myPawnObject, myLocation);
                     // Fire-dir spoof follows AimPos (Head/Neck/Body) — do not force skull.
                     Vector3 hit = ResolveSilentAimWorldPos(bestTarget, aimPosition);
