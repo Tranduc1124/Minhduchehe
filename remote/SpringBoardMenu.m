@@ -156,11 +156,12 @@ static int      g_fontCacheCount = 0;
 static SBMThemeCache g_themeCache = { 0 };
 static int      g_styledActiveTab = -2; // -2=uninitialized, -1=none, 0..2=tab index
 
-// Cached NSInvocation for fast 20Hz idle [g_sbEventQueue count] checks.
-static uint64_t g_sbCountInv = 0;
-static uint64_t g_sbCountRetBuf = 0;
-static uint64_t g_sbPerformMainSel = 0;
-static uint64_t g_sbInvokeSel = 0;
+// Cached selector & state for zero-contention idle queue polling.
+static uint64_t g_sbCountSel = 0;
+static int      g_sbHasFrontOrient = -1;
+static int      g_sbHasActiveOrient = -1;
+static int      g_sbHasSceneOrient = -1;
+static uint64_t g_sbNextPrebuildUS = 0;
 static SBMFastPan g_iconPan = { 0 };
 static SBMFastPan g_headerPan = { 0 };
 static BOOL g_loggedPanOnce = NO;
@@ -195,7 +196,7 @@ static uint64_t g_nextSbOrientPollUS = 0;
 static dispatch_queue_t g_sbMenuQueue = nil;
 static dispatch_source_t g_sbMenuTimer = nil;
 static BOOL g_sbMenuLoopRunning = NO;
-static BOOL g_sbFastCadence = NO;
+static int  g_sbCadenceTier = 0; // 0=idle(100ms), 1=open(35ms), 2=drag(14ms)
 static uint64_t g_sbFastUntilUS = 0;
 
 static uint64_t sbm_now_us(void) {
@@ -597,45 +598,15 @@ static void sbm_ensure_logo_image_locked(void) {
     r_dlsym_call(R_TIMEOUT, "free", buf, 0,0,0,0,0,0,0);
 }
 
-static void sbm_ensure_count_invocation_locked(void) {
-    if (r_is_objc_ptr(g_sbCountInv) && g_sbCountRetBuf) return;
-    if (!r_is_objc_ptr(g_sbEventQueue) || !sbm_session_ok()) return;
-    uint64_t countSel = r_sel("count");
-    if (!countSel) return;
-    uint64_t sig = r_msg(g_sbEventQueue, r_sel("methodSignatureForSelector:"), countSel, 0, 0, 0);
-    if (!r_is_objc_ptr(sig)) return;
-    uint64_t NSInv = r_class("NSInvocation");
-    if (!r_is_objc_ptr(NSInv)) return;
-    uint64_t inv = r_msg(NSInv, r_sel("invocationWithMethodSignature:"), sig, 0, 0, 0);
-    if (!r_is_objc_ptr(inv)) return;
-    inv = sbm_retain(inv);
-    r_msg2(inv, "setTarget:", g_sbEventQueue, 0, 0, 0);
-    r_msg2(inv, "setSelector:", countSel, 0, 0, 0);
-    uint64_t retBuf = r_dlsym_call(R_TIMEOUT, "malloc", 8, 0,0,0,0,0,0,0);
-    if (!retBuf) {
-        r_msg2(inv, "release", 0, 0, 0, 0);
-        return;
-    }
-    remote_write64(retBuf, 0);
-    g_sbCountInv = inv;
-    g_sbCountRetBuf = retBuf;
-    g_sbPerformMainSel = r_sel("performSelectorOnMainThread:withObject:waitUntilDone:");
-    g_sbInvokeSel = r_sel("invoke");
-}
-
 static uint64_t sbm_fast_queue_count_locked(void) {
     if (!r_is_objc_ptr(g_sbEventQueue) || !sbm_session_ok()) return 0;
-    sbm_ensure_count_invocation_locked();
-    if (r_is_objc_ptr(g_sbCountInv) && g_sbCountRetBuf && g_sbPerformMainSel && g_sbInvokeSel) {
-        r_msg(g_sbCountInv, g_sbPerformMainSel, g_sbInvokeSel, 0, 1, 0);
-        uint64_t getRetSel = r_sel("getReturnValue:");
-        if (getRetSel) {
-            remote_write64(g_sbCountRetBuf, 0);
-            r_msg(g_sbCountInv, getRetSel, g_sbCountRetBuf, 0, 0, 0);
-            return remote_read64(g_sbCountRetBuf);
-        }
+    if (!g_sbCountSel) {
+        g_sbCountSel = r_sel("count");
     }
-    return r_msg2_main(g_sbEventQueue, "count", 0, 0, 0, 0);
+    if (g_sbCountSel) {
+        return r_msg(g_sbEventQueue, g_sbCountSel, 0, 0, 0, 0);
+    }
+    return 0;
 }
 
 static void sbm_start_orient_observer(void) {
@@ -694,22 +665,33 @@ static int sbm_query_sb_orient_locked(BOOL forceQuery) {
     if (!sbm_session_ok() || !r_is_objc_ptr(g_sbApp)) return 0;
     uint64_t now = sbm_now_us();
     if (!forceQuery && now < g_nextSbOrientPollUS) return 0;
-    g_nextSbOrientPollUS = now + (g_sbPanelExpanded ? 250000ULL : 450000ULL);
+    g_nextSbOrientPollUS = now + (g_sbPanelExpanded ? 1500000ULL : 3000000ULL);
+
+    if (g_sbHasFrontOrient < 0) {
+        g_sbHasFrontOrient = r_responds_main(g_sbApp, "_frontMostAppOrientation") ? 1 : 0;
+        if (g_sbHasFrontOrient == 0 && g_sbHasActiveOrient < 0) {
+            g_sbHasActiveOrient = r_responds_main(g_sbApp, "activeInterfaceOrientation") ? 1 : 0;
+        }
+    }
 
     int sbO = 0;
-    if (r_responds_main(g_sbApp, "_frontMostAppOrientation")) {
+    if (g_sbHasFrontOrient == 1) {
         int64_t val = (int64_t)r_msg2_main(g_sbApp, "_frontMostAppOrientation", 0, 0, 0, 0);
         if (val >= 1 && val <= 4) sbO = (int)val;
-    } else if (r_responds_main(g_sbApp, "activeInterfaceOrientation")) {
+    } else if (g_sbHasActiveOrient == 1) {
         int64_t val = (int64_t)r_msg2_main(g_sbApp, "activeInterfaceOrientation", 0, 0, 0, 0);
         if (val >= 1 && val <= 4) sbO = (int)val;
     }
 
-    if ((sbO == 0 || sbO == 1) && r_is_objc_ptr(g_sbWindowScene) &&
-        r_responds_main(g_sbWindowScene, "interfaceOrientation")) {
-        int64_t sval = (int64_t)r_msg2_main(g_sbWindowScene, "interfaceOrientation", 0, 0, 0, 0);
-        if (sval == 3 || sval == 4) sbO = (int)sval;
-        else if (sbO == 0 && (sval >= 1 && sval <= 4)) sbO = (int)sval;
+    if ((sbO == 0 || sbO == 1) && r_is_objc_ptr(g_sbWindowScene)) {
+        if (g_sbHasSceneOrient < 0) {
+            g_sbHasSceneOrient = r_responds_main(g_sbWindowScene, "interfaceOrientation") ? 1 : 0;
+        }
+        if (g_sbHasSceneOrient == 1) {
+            int64_t sval = (int64_t)r_msg2_main(g_sbWindowScene, "interfaceOrientation", 0, 0, 0, 0);
+            if (sval == 3 || sval == 4) sbO = (int)sval;
+            else if (sbO == 0 && (sval >= 1 && sval <= 4)) sbO = (int)sval;
+        }
     }
     return sbO;
 }
@@ -1574,6 +1556,7 @@ static void sbm_handle_control_event_locked(SBControlBinding *b) {
             sbm_refresh_theme_and_sidebar_locked();
             sbm_invalidate_all_tabs_locked(YES);
             sbm_select_tab_locked(g_activeTab);
+            g_sbNextPrebuildUS = sbm_now_us() + 250000ULL;
         } else if ([k isEqualToString:@"AppThemeMode"]) {
             ESPPrefsSetFloat(k, (float)segIdx);
             ESPPrefsSync();
@@ -1581,6 +1564,7 @@ static void sbm_handle_control_event_locked(SBControlBinding *b) {
             sbm_refresh_theme_and_sidebar_locked();
             sbm_invalidate_all_tabs_locked(YES);
             sbm_select_tab_locked(g_activeTab);
+            g_sbNextPrebuildUS = sbm_now_us() + 250000ULL;
         } else {
             ESPPrefsSetFloat(k, (float)segIdx);
             ESPPrefsSync();
@@ -1591,8 +1575,6 @@ static void sbm_handle_control_event_locked(SBControlBinding *b) {
 
 static void sbm_drain_events_locked(void) {
     if (!r_is_objc_ptr(g_sbEventQueue) || !sbm_session_ok()) return;
-    uint64_t cnt = sbm_fast_queue_count_locked();
-    if (cnt == 0) return;
 
     uint64_t copy = r_msg2_main(g_sbEventQueue, "copy", 0, 0, 0, 0);
     r_msg2_main(g_sbEventQueue, "removeAllObjects", 0, 0, 0, 0);
@@ -1690,9 +1672,7 @@ static void sbm_poll_step(void) {
     if (!g_sbMenuLoopRunning || !g_sbMenuUp) return;
 
     const BOOL draggingNow = (g_iconPan.dragging || g_headerPan.dragging);
-    const BOOL needPrebuild = !sbm_prebuild_all_done_locked();
-    const BOOL wantFast = (draggingNow || g_sbPanelExpanded || needPrebuild || sbm_now_us() < g_sbFastUntilUS);
-    if (!wantFast) {
+    if (!draggingNow) {
         if (!SBoardTryIoLock()) return;
     } else {
         BOOL got = NO;
@@ -1708,14 +1688,16 @@ static void sbm_poll_step(void) {
         if (!sbm_session_ok() || !g_sbMenuUp || !r_is_objc_ptr(g_sbMenuWin)) {
             return;
         }
-        sbm_drain_events_locked();
-
-        // Pre-build hidden chrome and remaining tabs one slice per idle tick
-        // when no user input is pending so open/tab-switch are instant.
-        if (!g_iconPan.dragging && !g_headerPan.dragging &&
-            !sbm_prebuild_all_done_locked() &&
-            sbm_fast_queue_count_locked() == 0) {
+        const uint64_t qcnt = sbm_fast_queue_count_locked();
+        if (qcnt > 0) {
+            sbm_drain_events_locked();
+            g_sbFastUntilUS = sbm_now_us() + 750000ULL;
+        } else if (!g_iconPan.dragging && !g_headerPan.dragging &&
+                   !sbm_prebuild_all_done_locked() &&
+                   sbm_now_us() >= g_sbNextPrebuildUS) {
+            // Spaced 250ms background slice so overlay rendering keeps top priority.
             sbm_prebuild_step_locked();
+            g_sbNextPrebuildUS = sbm_now_us() + 250000ULL;
         }
 
         int wantOrient = sbm_desired_orient_code_locked(NO);
@@ -1733,14 +1715,17 @@ static void sbm_poll_step(void) {
         SBoardUnlockIoLock();
     }
 
-    // Dynamically switch timer cadence (12ms active/dragging/prebuild, 50ms idle).
-    BOOL nowFast = (g_iconPan.dragging || g_headerPan.dragging ||
-                    g_sbPanelExpanded || !sbm_prebuild_all_done_locked() ||
-                    sbm_now_us() < g_sbFastUntilUS);
-    if (nowFast != g_sbFastCadence && g_sbMenuTimer) {
-        g_sbFastCadence = nowFast;
-        uint64_t interval = nowFast ? (12ULL * NSEC_PER_MSEC) : (50ULL * NSEC_PER_MSEC);
-        uint64_t leeway   = nowFast ? (2ULL * NSEC_PER_MSEC) : (4ULL * NSEC_PER_MSEC);
+    // 3-tier timer cadence: 14ms active drag, 35ms open/burst, 100ms collapsed idle.
+    const BOOL nowDrag = (g_iconPan.dragging || g_headerPan.dragging);
+    const int wantTier = nowDrag ? 2 : ((g_sbPanelExpanded || sbm_now_us() < g_sbFastUntilUS) ? 1 : 0);
+    if (wantTier != g_sbCadenceTier && g_sbMenuTimer) {
+        g_sbCadenceTier = wantTier;
+        uint64_t interval = (wantTier == 2) ? (14ULL * NSEC_PER_MSEC)
+                          : (wantTier == 1) ? (35ULL * NSEC_PER_MSEC)
+                                            : (100ULL * NSEC_PER_MSEC);
+        uint64_t leeway   = (wantTier == 2) ? (2ULL * NSEC_PER_MSEC)
+                          : (wantTier == 1) ? (4ULL * NSEC_PER_MSEC)
+                                            : (12ULL * NSEC_PER_MSEC);
         dispatch_source_set_timer(g_sbMenuTimer,
                                   dispatch_time(DISPATCH_TIME_NOW, (int64_t)interval),
                                   interval,
@@ -1891,7 +1876,6 @@ void SBoardMenuBuildLocked(uint64_t windowScene, const double bounds[4]) {
             uint64_t il = r_msg2_main(iconBtn, "layer", 0, 0, 0, 0);
             sbm_set_corner(il, kSBMenuIconCorner, YES);
             sbm_set_border(il, 1.25, ar, ag, ab, 0.72);
-            sbm_set_shadow(il, 0.36, 10.0, 0.0, 4.0);
             sbm_set_bg_color(iconBtn, light ? 0.96 : 0.10, light ? 0.95 : 0.09, light ? 0.97 : 0.13, 0.72);
 
             UIBlurEffectStyle bs = light ? UIBlurEffectStyleSystemUltraThinMaterialLight : UIBlurEffectStyleSystemUltraThinMaterialDark;
@@ -1931,6 +1915,7 @@ void SBoardMenuBuildLocked(uint64_t windowScene, const double bounds[4]) {
 
         g_sbMenuUp = YES;
         g_sbPanelExpanded = NO;
+        g_sbNextPrebuildUS = sbm_now_us() + 300000ULL;
         sbm_sync_window_interface_style_locked(sbm_is_light());
         sbm_apply_orientation_locked(sbm_desired_orient_code_locked(YES), YES);
 
@@ -1956,12 +1941,11 @@ void SBoardMenuSyncCaptureHiddenLocked(BOOL hide) {
 
 void SBoardMenuForgetLocalStateEx(BOOL allowRemote) {
     const BOOL canRemote = allowRemote && sbm_session_ok();
-    if (canRemote) {
-        if (r_is_objc_ptr(g_sbCountInv)) r_msg2(g_sbCountInv, "release", 0,0,0,0);
-        if (g_sbCountRetBuf) r_dlsym_call(R_TIMEOUT, "free", g_sbCountRetBuf, 0,0,0,0,0,0,0);
-    }
-    g_sbCountInv = 0;
-    g_sbCountRetBuf = 0;
+    g_sbCountSel = 0;
+    g_sbHasFrontOrient = -1;
+    g_sbHasActiveOrient = -1;
+    g_sbHasSceneOrient = -1;
+    g_sbNextPrebuildUS = 0;
     g_iconPan.dragging = NO;
     g_headerPan.dragging = NO;
     g_loggedPanOnce = NO;
@@ -1992,8 +1976,6 @@ void SBoardMenuForgetLocalStateEx(BOOL allowRemote) {
         sbm_release_main(g_sbEventQueue);
         sbm_release_main(g_sbMenuWin);
     }
-    g_sbPerformMainSel = 0;
-    g_sbInvokeSel = 0;
     g_sbApp = 0;
     g_sbWindowScene = 0;
     g_sbMenuWin = 0;
@@ -2044,7 +2026,7 @@ void SBoardMenuStartLoop(void) {
     pthread_mutex_lock(&g_sbMenuStateLock);
     if (!g_sbMenuQueue) {
         dispatch_queue_attr_t attr = dispatch_queue_attr_make_with_qos_class(
-            DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INITIATED, 0);
+            DISPATCH_QUEUE_SERIAL, QOS_CLASS_DEFAULT, 0);
         g_sbMenuQueue = dispatch_queue_create("com.md.sb.menu", attr);
     }
     if (g_sbMenuLoopRunning && g_sbMenuTimer) {
@@ -2052,18 +2034,18 @@ void SBoardMenuStartLoop(void) {
         return;
     }
     g_sbMenuLoopRunning = YES;
-    g_sbFastCadence = NO;
+    g_sbCadenceTier = 0;
     if (g_sbMenuTimer) {
         dispatch_source_cancel(g_sbMenuTimer);
         g_sbMenuTimer = nil;
     }
     g_sbMenuTimer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, g_sbMenuQueue);
     if (g_sbMenuTimer) {
-        uint64_t interval = 50ULL * NSEC_PER_MSEC;
+        uint64_t interval = 100ULL * NSEC_PER_MSEC;
         dispatch_source_set_timer(g_sbMenuTimer,
                                   dispatch_time(DISPATCH_TIME_NOW, (int64_t)interval),
                                   interval,
-                                  4ULL * NSEC_PER_MSEC);
+                                  12ULL * NSEC_PER_MSEC);
         dispatch_source_set_event_handler(g_sbMenuTimer, ^{
             sbm_poll_step();
         });
