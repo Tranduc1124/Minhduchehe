@@ -122,6 +122,15 @@ static BOOL ESPPrefsWriteDictionary(NSDictionary *dict, NSString *path) {
     return [dict writeToFile:path atomically:YES];
 }
 
+static void ESPPrefsRunOnMainAsync(dispatch_block_t block) {
+    if (!block) return;
+    if ([NSThread isMainThread]) {
+        block();
+    } else {
+        dispatch_async(dispatch_get_main_queue(), block);
+    }
+}
+
 static void ESPPrefsLoadIfNeeded(void) {
     dispatch_once(&gLoadOnce, ^{
         gCache = [NSMutableDictionary dictionary];
@@ -208,12 +217,18 @@ static void ESPPrefsLoadIfNeeded(void) {
 
         // Persist merged view immediately so next cold start has a single source of truth.
         if (gCache.count > 0) {
-            ESPPrefsWriteDictionary(gCache, gPrimaryPath);
+            NSDictionary *initialSnap = [gCache copy];
+            NSUserDefaults *initialSuite = gSuite;
+            ESPPrefsWriteDictionary(initialSnap, gPrimaryPath);
             if (gBackupPath.length > 0) {
-                ESPPrefsWriteDictionary(gCache, gBackupPath);
+                ESPPrefsWriteDictionary(initialSnap, gBackupPath);
             }
-            [gSuite setPersistentDomain:[gCache copy] forName:MDPrefsSuiteName()];
-            [gSuite synchronize];
+            if (initialSuite && initialSnap) {
+                ESPPrefsRunOnMainAsync(^{
+                    [initialSuite setPersistentDomain:initialSnap forName:MDPrefsSuiteName()];
+                    [initialSuite synchronize];
+                });
+            }
         }
     });
 }
@@ -344,8 +359,16 @@ static void ESPPrefsPersistAsync(BOOL forceNow) {
         if (backup.length > 0) {
             ESPPrefsWriteDictionary(snap, backup);
         }
-        [suite setPersistentDomain:snap forName:MDPrefsSuiteName()];
-        [suite synchronize];
+        // NSUserDefaultsDomain changes post NSUserDefaultsDidChangeNotification
+        // synchronously on the caller's thread. Keeping the plist writes on
+        // ESPPrefsIOQueue while dispatching NSUserDefaults domain sync to the
+        // main queue prevents background-thread UIKit observer crashes.
+        if (suite) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                [suite setPersistentDomain:snap forName:MDPrefsSuiteName()];
+                [suite synchronize];
+            });
+        }
         // Avoid blocking main-thread UI on every toggle with standard synchronize.
     };
 
@@ -405,6 +428,7 @@ static void ESPPrefsSetValueEx(NSString *key, id value, BOOL schedulePersist) {
         value = @NO;
     }
 
+    NSUserDefaults *suiteForWrite = gSuite;
     @synchronized (gCache) {
         if (value != nil && value != [NSNull null]) {
             // Skip no-op writes (slider can emit same float repeatedly).
@@ -417,14 +441,18 @@ static void ESPPrefsSetValueEx(NSString *key, id value, BOOL schedulePersist) {
             // Live drag (schedulePersist=NO): cache only — no UserDefaults / suite writes.
             // Commit path (schedulePersist=YES): sync suite + standard for other readers.
             if (schedulePersist) {
-                [gSuite setObject:value forKey:realKey];
-                [[NSUserDefaults standardUserDefaults] setObject:value forKey:realKey];
+                ESPPrefsRunOnMainAsync(^{
+                    [suiteForWrite setObject:value forKey:realKey];
+                    [[NSUserDefaults standardUserDefaults] setObject:value forKey:realKey];
+                });
             }
         } else {
             [gCache removeObjectForKey:realKey];
             if (schedulePersist) {
-                [gSuite removeObjectForKey:realKey];
-                [[NSUserDefaults standardUserDefaults] removeObjectForKey:realKey];
+                ESPPrefsRunOnMainAsync(^{
+                    [suiteForWrite removeObjectForKey:realKey];
+                    [[NSUserDefaults standardUserDefaults] removeObjectForKey:realKey];
+                });
             }
         }
     }
@@ -559,13 +587,20 @@ void AppSettingsRemoveKeys(NSArray<NSString *> *keys) {
     if (keys.count == 0) return;
     ESPPrefsLoadIfNeeded();
 
+    NSMutableArray<NSString *> *resolvedKeys = [NSMutableArray arrayWithCapacity:keys.count];
     @synchronized (gCache) {
         for (NSString *k in keys) {
             NSString *realKey = ResolveKey(k);
+            [resolvedKeys addObject:realKey];
             [gCache removeObjectForKey:realKey];
-            [gSuite removeObjectForKey:realKey];
-            [[NSUserDefaults standardUserDefaults] removeObjectForKey:realKey];
         }
     }
+    NSUserDefaults *suiteForRemove = gSuite;
+    ESPPrefsRunOnMainAsync(^{
+        for (NSString *realKey in resolvedKeys) {
+            [suiteForRemove removeObjectForKey:realKey];
+            [[NSUserDefaults standardUserDefaults] removeObjectForKey:realKey];
+        }
+    });
     ESPPrefsPersist();
 }

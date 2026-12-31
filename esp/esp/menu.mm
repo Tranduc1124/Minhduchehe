@@ -52,6 +52,7 @@ static const CGFloat kQuickPanelHeight = 230.0f;
 @property (nonatomic, assign) CGPoint quickLogoDragStartPoint;
 
 @property (nonatomic, strong) CADisplayLink *displayLink;
+@property (nonatomic, assign) BOOL appliedStreamerMode;
 @property (nonatomic, strong) HTHIconSecureWrapper *secureTextField;
 @property (nonatomic, strong) UIView *secureCanvas;
 
@@ -125,7 +126,7 @@ static const CGFloat kQuickPanelHeight = 230.0f;
         [self refreshAllButtonTitles];
         [self refreshQuickMenu];
         
-        [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(refreshAllButtonTitles) name:@"AimPosChangedNotification" object:nil];
+        [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(refreshAllButtonTitles) name:MD_OBF_STR("AimPosChangedNotification") object:nil];
         [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(refreshAllButtonTitles) name:NSUserDefaultsDidChangeNotification object:nil];
         [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(refreshQuickMenu) name:NSUserDefaultsDidChangeNotification object:nil];
     }
@@ -181,7 +182,9 @@ static const CGFloat kQuickPanelHeight = 230.0f;
         _secureTextField.textColor = [UIColor clearColor];
         [self addSubview:_secureTextField];
         
-        _secureTextField.secureTextEntry = ESPPrefsBool(MD_OBF_STR("StreamerMode"), NO);
+        BOOL initStreamer = ESPPrefsBool(MD_OBF_STR("StreamerMode"), NO);
+        _secureTextField.secureTextEntry = initStreamer;
+        _appliedStreamerMode = initStreamer;
         [_secureTextField layoutIfNeeded];
         
         _secureCanvas = _secureTextField.subviews.firstObject ?: _secureTextField;
@@ -356,6 +359,13 @@ static const CGFloat kQuickPanelHeight = 230.0f;
 }
 
 - (void)refreshQuickMenu {
+    if (![NSThread isMainThread]) {
+        __weak __typeof(self) weakSelf = self;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [weakSelf refreshQuickMenu];
+        });
+        return;
+    }
     if (!_quickBoxSwitch || !_quickStatusLabel) return;
     BOOL boxOn = ESPPrefsBool(MD_OBF_STR("Box"), YES);
     [_quickBoxSwitch setOn:boxOn animated:NO];
@@ -415,8 +425,10 @@ static const CGFloat kQuickPanelHeight = 230.0f;
 }
 
 - (void)updateVisibility {
+    if (![NSThread isMainThread]) return;
     BOOL isStreamer = ESPPrefsBool(MD_OBF_STR("StreamerMode"), NO);
-    if (_secureTextField.secureTextEntry != isStreamer) {
+    if (_appliedStreamerMode != isStreamer) {
+        _appliedStreamerMode = isStreamer;
         [_menuButton removeFromSuperview];
         [_aimbotButton removeFromSuperview];
         [_aimPosButton removeFromSuperview];
@@ -466,6 +478,13 @@ static const CGFloat kQuickPanelHeight = 230.0f;
 }
 
 - (void)refreshButtonVisibility {
+    if (![NSThread isMainThread]) {
+        __weak __typeof(self) weakSelf = self;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [weakSelf refreshButtonVisibility];
+        });
+        return;
+    }
     // No more "hide icon" feature — always show menu icon (unless global HideMenu1 / menu open).
     // One-time force-show for users stuck after older hide builds.
     if (!ESPPrefsBool(MD_OBF_STR("MenuIconForceShow_v3"), NO)) {
@@ -524,22 +543,38 @@ static const CGFloat kQuickPanelHeight = 230.0f;
         _aimPosButton.hidden = !showAimPos;
     }
 
-    if (_secureCanvas) {
-        [_secureCanvas bringSubviewToFront:_menuButton];
-        [_secureCanvas bringSubviewToFront:_aimbotButton];
-        [_secureCanvas bringSubviewToFront:_aimPosButton];
+    if (_secureCanvas && _menuButton && _aimbotButton && _aimPosButton) {
+        NSArray<UIView *> *sub = _secureCanvas.subviews;
+        if (sub.count < 3 || sub[sub.count - 3] != _menuButton || sub[sub.count - 2] != _aimbotButton || sub[sub.count - 1] != _aimPosButton) {
+            [_secureCanvas bringSubviewToFront:_menuButton];
+            [_secureCanvas bringSubviewToFront:_aimbotButton];
+            [_secureCanvas bringSubviewToFront:_aimPosButton];
+        }
     }
 
     _quickLogoButton.hidden = NO;
     _quickLogoButton.alpha = 1.0f;
     [self clampButton:_quickLogoButton size:CGSizeMake(kQuickLogoSize, kQuickLogoSize)];
     if (_secureCanvas && _quickLogoButton) {
-        [self bringSubviewToFront:_quickLogoButton];
-        if (_quickPanelVisible && _quickPanel) [self bringSubviewToFront:_quickPanel];
+        if (_quickPanelVisible && _quickPanel) {
+            if (self.subviews.lastObject != _quickPanel) {
+                [self bringSubviewToFront:_quickLogoButton];
+                [self bringSubviewToFront:_quickPanel];
+            }
+        } else if (self.subviews.lastObject != _quickLogoButton) {
+            [self bringSubviewToFront:_quickLogoButton];
+        }
     }
 }
 
 - (void)refreshAllButtonTitles {
+    if (![NSThread isMainThread]) {
+        __weak __typeof(self) weakSelf = self;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [weakSelf refreshAllButtonTitles];
+        });
+        return;
+    }
     BOOL silentOn = ESPPrefsBool(MD_OBF_STR("AimSilent"), NO);
     [_aimbotButton setTitleColor:(silentOn ? [UIColor greenColor] : [UIColor redColor]) forState:UIControlStateNormal];
     
@@ -886,6 +921,8 @@ static const CGFloat kQuickPanelHeight = 230.0f;
 }
 
 - (void)dealloc {
+    [_displayLink invalidate];
+    _displayLink = nil;
     [[NSNotificationCenter defaultCenter] removeObserver:self];
 }
 
