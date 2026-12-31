@@ -204,6 +204,7 @@ static const GameOffsets kOffsetsFF = {
     .AvatarManager = 0x7F0,  // 1.135.1: Player.BOMCDKLAAPD
     .AvatarMgrIsRecycled = 0xB8, // 1.135.1: AvatarManager.IsRecycled
     .AvatarMgrAvatar = 0x138,    // 1.135.1: AvatarManager.HCKAJAKHCNJ
+    .AvatarObjIsVisible = 0x109, // 1.135.1: UmaAvatarSimple.IsVisible
     .CapsuleHuman = 0xBD0,       // 1.135.1: Player.BFOPFGBNIKN
     .CapsuleCollider = 0xBD8,    // 1.135.1: Player.BNEBOGAOHLN
     .VehicleAimingCameraPos = 0x348, // 1.135.1: Vehicle.AimingCameraPos
@@ -404,6 +405,7 @@ static const GameOffsets kOffsetsFFMax = {
     .AvatarManager = 0x770,
     .AvatarMgrIsRecycled = 0xB8,
     .AvatarMgrAvatar = 0x138,
+    .AvatarObjIsVisible = 0x109,
     .CapsuleHuman = 0xBD0,
     .CapsuleCollider = 0xBD8,
     .VehicleAimingCameraPos = 0x348,
@@ -619,6 +621,14 @@ void GameOffsetsResolveRuntime(uint64_t matchGame, uint64_t match, uint64_t loca
                         return true;
                     });
                     if (clothOff >= 8) updated.AvatarMgrAvatar = clothOff - 8ULL;
+                    uint64_t avObj = ds_read64(mgr + updated.AvatarMgrAvatar);
+                    uint64_t avKlass = ds_read64(avObj);
+                    if (il2cppPtrOk(avKlass)) {
+                        Il2CppWalkClassFields(avKlass, 4, [&](const char *name, uint64_t off) -> bool {
+                            if (strcmp(name, "IsVisible") == 0) { updated.AvatarObjIsVisible = off; resolvedCount++; return false; }
+                            return true;
+                        });
+                    }
                 }
             }
 

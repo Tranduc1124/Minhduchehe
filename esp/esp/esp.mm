@@ -6039,8 +6039,8 @@ static void EspEmitStatusLine(void) {
         dictIters++;
         uint64_t ent = entriesBase + entryStride * (uint64_t)i;
         int hc = ReadAddr<int>(ent);
-        // Removed free-list slots in C# Dictionary have hashCode < 0 (-1).
-        if (hc < 0) continue;
+        // Removed free-list slots in C# Dictionary have hashCode < 0 (-1); uninitialized slots have 0.
+        if (hc < 0 || (usedEntryStride != 24 && hc == 0)) continue;
         dictWalkSlots++;
 
         uint64_t PawnObject = ReadAddr<uint64_t>(ent + entryValueOff);
@@ -6401,7 +6401,7 @@ static void EspEmitStatusLine(void) {
         // blinking a live player's box, while confirmed dead/recycled pawns
         // exit immediately (CurHP<=0 && !isKnocked never held).
         const bool canHold = !cacheMiss && c.lastGoodFrame > 0 &&
-            (g_cacheFrameCounter - c.lastGoodFrame) <= 10 &&
+            (g_cacheFrameCounter - c.lastGoodFrame) <= 6 &&
             looksLikeWorldPos(c.lastGoodHead) &&
             (!hpReadOk || CurHP > 0 || isKnocked) &&
             (s_deadPawn[deadSlot] != PawnObject || g_cacheFrameCounter >= s_deadUntilFrame[deadSlot]);
@@ -6479,22 +6479,29 @@ static void EspEmitStatusLine(void) {
         const bool treatAsVehicle = enemyMounted || haveMountPos;
         (void)bodyCollapsed;
 
-        // 2) Mizze AvatarVisibility::IsVisible (UmaAvatarSimple + 0x109 == 1):
+        // 2) Mizze AvatarVisibility::Check (UmaAvatarSimple + 0x109 == 1 & AvatarManager.IsRecycled == 0):
         //    Verifies the player's 3D character avatar actually exists and is active
         //    in the scene (eliminating unspawned pool dummies, dead corpses, and
-        //    spectator clones). Knocked and vehicle-mounted players are also allowed.
+        //    spectator clones). Only transient ReadError may hold; confirmed Hidden
+        //    rejects immediately so non-existent pawns never show.
         const uint64_t avatarMgrOff = kAvatarManager ? kAvatarManager : 0x7F0ULL;
         const uint64_t avatarRecOff = kAvatarMgrIsRecycled ? kAvatarMgrIsRecycled : 0xB8ULL;
         const uint64_t avatarObjOff = kAvatarMgrAvatar ? kAvatarMgrAvatar : 0x138ULL;
-        bool avatarVis = AvatarVisibility::IsVisible(
+        const uint64_t avatarVisOff = kAvatarObjIsVisible ? kAvatarObjIsVisible : 0x109ULL;
+        const AvatarVisibility::CheckResult visRes = AvatarVisibility::Check(
             PawnObject,
             [](uint64_t a, void *p, size_t n) { return _read((long)a, p, (int)n); },
             [](uint64_t a) { return isVaildPtr(a); },
-            avatarMgrOff, avatarRecOff, avatarObjOff);
+            avatarMgrOff, avatarRecOff, avatarObjOff, avatarVisOff);
+        bool avatarVis = (visRes == AvatarVisibility::CheckResult::Visible);
         if (!avatarVis && !isKnocked && !treatAsVehicle) {
-            if (canHold && c.avatarVisOk) {
+            if (visRes == AvatarVisibility::CheckResult::ReadError && canHold && c.avatarVisOk) {
                 avatarVis = true;
                 pawnRemembered = true;
+            } else if (visRes == AvatarVisibility::CheckResult::Hidden) {
+                markGhostDead(30);
+                rej.noAnchor++;
+                continue;
             } else {
                 esp_count_drop(PawnObject);
                 rej.noAnchor++;
