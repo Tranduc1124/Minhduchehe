@@ -27,8 +27,8 @@ uint64_t OnHand(uint64_t local, Reader read, Validator valid) {
     return weapon;
 }
 
-template <typename Reader, typename TextCheck, typename Validator>
-uint64_t ResolveHandlerInfo(uint64_t local, Reader read, TextCheck textEq, Validator valid,
+template <typename Reader, typename ClassCheck, typename Validator>
+uint64_t ResolveHandlerInfo(uint64_t local, Reader read, ClassCheck classCheck, Validator valid,
                             const char *expectedInfoClass,
                             uint64_t *outWeapon = nullptr, uint64_t *outHandler = nullptr,
                             uint64_t *outInfoOff = nullptr) {
@@ -63,31 +63,47 @@ uint64_t ResolveHandlerInfo(uint64_t local, Reader read, TextCheck textEq, Valid
     }
     if (outHandler) *outHandler = handler;
 
-    auto verifyInfoClass = [&](uint64_t candInfo, uint64_t candKlass) -> bool {
-        if (!valid(candInfo) || !valid(candKlass)) return false;
-        if (!expectedInfoClass || !expectedInfoClass[0]) return true;
-        return textEq(candKlass + 0x10, expectedInfoClass);
+    auto dirSlotHasPtr = [&](uint64_t candInfo) -> bool {
+        auto hasPtrBits = [](uint64_t q) -> bool {
+            const uint64_t hi = q >> 32;
+            return hi >= 0x00000001ULL && hi <= 0x00007FFFULL;
+        };
+        uint64_t q40 = 0, q48 = 0;
+        if (read(candInfo + InfoDirection, q40) && hasPtrBits(q40)) return true;
+        if (read(candInfo + InfoDirection + 8, q48) && hasPtrBits(q48)) return true;
+        return false;
     };
 
-    uint64_t info = 0, infoKlass = 0;
-    if (read(handler + HandlerInfo, info) && valid(info) &&
-        read(info, infoKlass) && verifyInfoClass(info, infoKlass)) {
-        if (outInfoOff) *outInfoOff = HandlerInfo;
-        return info;
-    }
-    info = 0; infoKlass = 0;
-    if (read(handler + HandlerShotgunInfo, info) && valid(info) &&
-        read(info, infoKlass) && verifyInfoClass(info, infoKlass)) {
-        if (outInfoOff) *outInfoOff = HandlerShotgunInfo;
-        return info;
-    }
+    auto verifyInfoClass = [&](uint64_t candInfo, uint64_t candKlass, bool allowUnreadable) -> bool {
+        if (!valid(candInfo) || !valid(candKlass)) return false;
+        if (dirSlotHasPtr(candInfo)) return false;
+        if (!expectedInfoClass || !expectedInfoClass[0]) return true;
+        const int chk = classCheck(candKlass + 0x10, expectedInfoClass);
+        if (chk < 0) return false;
+        if (chk > 0) return true;
+        return allowUnreadable;
+    };
+
     const uint64_t dynOff = Il2CppFindHandlerInfoOffset(handler);
-    if (dynOff != 0 && dynOff != HandlerInfo && dynOff != HandlerShotgunInfo) {
-        info = 0; infoKlass = 0;
-        if (read(handler + dynOff, info) && valid(info) &&
-            read(info, infoKlass) && verifyInfoClass(info, infoKlass)) {
-            if (outInfoOff) *outInfoOff = dynOff;
-            return info;
+    const uint64_t candOffs[3] = {
+        HandlerInfo,
+        HandlerShotgunInfo,
+        (dynOff != 0 && dynOff != HandlerInfo && dynOff != HandlerShotgunInfo) ? dynOff : 0
+    };
+
+    // Pass 1: prefer confirmed metadata match; Pass 2: permit ownership-proven slots
+    // only when metadata is unreadable (never on confirmed mismatch or pointer bits).
+    for (int pass = 0; pass < 2; pass++) {
+        const bool allowUnreadable = (pass == 1);
+        for (int i = 0; i < 3; i++) {
+            const uint64_t off = candOffs[i];
+            if (off == 0) continue;
+            uint64_t info = 0, infoKlass = 0;
+            if (read(handler + off, info) && valid(info) &&
+                read(info, infoKlass) && verifyInfoClass(info, infoKlass, allowUnreadable)) {
+                if (outInfoOff) *outInfoOff = off;
+                return info;
+            }
         }
     }
     return 0;

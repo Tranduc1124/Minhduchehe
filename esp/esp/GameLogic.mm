@@ -456,12 +456,17 @@ static uint64_t ResolveAimAssistStatics(void) {
     uint64_t typeInfo = ReadAddr<uint64_t>(Moudule_Base + kAimAssistTypeInfo);
     if (!isVaildPtr(typeInfo)) return 0;
     uint64_t namePtr = ReadAddr<uint64_t>(typeInfo + 0x10);
-    if (!isVaildPtr(namePtr)) return 0;
-    char cname[32]{};
-    char expected[32]{};
-    MD_OBF_CSTR("OJEPLDGCFEF", expected);
-    if (!ds_read_str(namePtr, cname, sizeof(cname)) || strcmp(cname, expected) != 0) {
-        return 0;
+    if (isVaildPtr(namePtr)) {
+        char cname[32]{};
+        if (ds_read_str(namePtr, cname, sizeof(cname)) && cname[0] != '\0') {
+            char expNormal[32]{};
+            char expMax[32]{};
+            MD_OBF_CSTR("OJEPLDGCFEF", expNormal);
+            MD_OBF_CSTR("KBCJOEFJEFJ", expMax);
+            if (strcmp(cname, expNormal) != 0 && strcmp(cname, expMax) != 0) {
+                return 0;
+            }
+        }
     }
     uint64_t statics = ReadAddr<uint64_t>(typeInfo + kTypeInfoStatics);
     if (!isVaildPtr(statics)) {
