@@ -10,12 +10,12 @@
 #include "../oxorany/oxorany_include.h"
 
 
-// Wide horizontal panel + left side navigation (ported from minhduc-menu-ui-upgraded)
-static const CGFloat kPanelWidth = 600.0f;
-static const CGFloat kPanelHeight = 340.0f;
-static const CGFloat kHeaderHeight = 56.0f;
+// Compact liquid-glass floating panel dimensions (adapted for all portrait/landscape viewports)
+static const CGFloat kPanelWidth = 544.0f;
+static const CGFloat kPanelHeight = 322.0f;
+static const CGFloat kHeaderHeight = 52.0f;
 static const CGFloat kSideNavWidth = 118.0f;
-static const CGFloat kFooterHeight = 30.0f;
+static const CGFloat kFooterHeight = 28.0f;
 static const CGFloat kContentWidth = kPanelWidth - kSideNavWidth;
 static const CGFloat kContentHeight = kPanelHeight - kHeaderHeight - kFooterHeight;
 static const CGFloat kRowHeight = 44.0f;
@@ -374,9 +374,15 @@ typedef NS_ENUM(NSInteger, MenuTab) {
 
 @property (nonatomic, strong) HTHMenuSecureWrapper *secureTextField;
 @property (nonatomic, strong) UIView *secureContainer;
+@property (nonatomic, assign) BOOL appliedStreamerMode;
+@property (nonatomic, assign) BOOL isAnimatingOut;
 
 @property (nonatomic, strong) UIView *floatingPanel;
-@property (nonatomic, strong) UIView *containerView; 
+@property (nonatomic, strong) UIView *containerView;
+@property (nonatomic, strong) UIVisualEffectView *glassBlurView;
+@property (nonatomic, strong) CAGradientLayer *glassTintLayer;
+@property (nonatomic, strong) CAGradientLayer *glassSheenLayer;
+@property (nonatomic, strong) UIView *glassRimView;
 @property (nonatomic, strong) UIView *headerBar;
 @property (nonatomic, strong) UIScrollView *contentScrollView;
 @property (nonatomic, strong) UIView *contentContainer;
@@ -471,22 +477,61 @@ typedef NS_ENUM(NSInteger, MenuTab) {
 }
 
 - (void)updateVisibility {
+    if (![NSThread isMainThread]) return;
     BOOL isStreamer = ESPPrefsBool(@(oxorany("StreamerMode")), NO);
-    BOOL isHiddenByInApp = ESPPrefsBool(@(oxorany("HideMenu1")), NO); 
-    
-    if (_secureTextField.secureTextEntry != isStreamer) {
+    BOOL isHiddenByInApp = ESPPrefsBool(@(oxorany("HideMenu1")), NO);
+
+    if (_appliedStreamerMode != isStreamer) {
+        _appliedStreamerMode = isStreamer;
         [_floatingPanel removeFromSuperview];
         _secureTextField.secureTextEntry = isStreamer;
+        [_secureTextField setNeedsLayout];
         [_secureTextField layoutIfNeeded];
         _secureContainer = _secureTextField.subviews.firstObject ?: _secureTextField;
         [_secureContainer addSubview:_floatingPanel];
     }
-    
+
     if (isHiddenByInApp) {
-        if (!self.view.hidden) self.view.hidden = YES; 
+        if (!self.view.hidden) self.view.hidden = YES;
     } else {
         if (self.view.hidden) self.view.hidden = NO;
     }
+}
+
+- (void)animateIn {
+    if (!_floatingPanel) return;
+    _isAnimatingOut = NO;
+    _floatingPanel.alpha = 0.0f;
+    _floatingPanel.transform = CGAffineTransformMakeScale(0.88f, 0.88f);
+    [UIView animateWithDuration:0.32
+                          delay:0.0
+         usingSpringWithDamping:0.84f
+          initialSpringVelocity:0.65f
+                        options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState
+                     animations:^{
+                         self->_floatingPanel.alpha = 1.0f;
+                         self->_floatingPanel.transform = CGAffineTransformIdentity;
+                     } completion:nil];
+}
+
+- (void)animateOutWithCompletion:(void (^)(void))completion {
+    if (!_floatingPanel) {
+        if (completion) completion();
+        return;
+    }
+    if (_isAnimatingOut) return;
+    _isAnimatingOut = YES;
+    [UIView animateWithDuration:0.20
+                          delay:0.0
+                        options:UIViewAnimationOptionCurveEaseIn | UIViewAnimationOptionBeginFromCurrentState
+                     animations:^{
+                         self->_floatingPanel.alpha = 0.0f;
+                         self->_floatingPanel.transform = CGAffineTransformMakeScale(0.90f, 0.90f);
+                     } completion:^(BOOL finished) {
+                         self->_floatingPanel.transform = CGAffineTransformIdentity;
+                         self->_isAnimatingOut = NO;
+                         if (completion) completion();
+                     }];
 }
 
 - (CGPoint)loadPanelPosition {
@@ -515,30 +560,66 @@ typedef NS_ENUM(NSInteger, MenuTab) {
     _secureTextField.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     [self.view addSubview:_secureTextField];
     
-    _secureTextField.secureTextEntry = ESPPrefsBool(@(oxorany("StreamerMode")), NO);
+    BOOL initStreamer = ESPPrefsBool(@(oxorany("StreamerMode")), NO);
+    _secureTextField.secureTextEntry = initStreamer;
+    _appliedStreamerMode = initStreamer;
     [_secureTextField layoutIfNeeded];
     _secureContainer = _secureTextField.subviews.firstObject ?: _secureTextField;
     
     _floatingPanel = [[UIView alloc] initWithFrame:CGRectMake(saved.x, saved.y, kPanelWidth, kPanelHeight)];
     _floatingPanel.backgroundColor = [UIColor clearColor];
+    _floatingPanel.layer.cornerRadius = 18.0f;
+    if (@available(iOS 13.0, *)) {
+        _floatingPanel.layer.cornerCurve = kCACornerCurveContinuous;
+    }
     _floatingPanel.layer.shadowColor = [UIColor blackColor].CGColor;
-    _floatingPanel.layer.shadowOpacity = 0.55f;
-    _floatingPanel.layer.shadowRadius = 28.0f;
-    _floatingPanel.layer.shadowOffset = CGSizeMake(0, 14);
+    _floatingPanel.layer.shadowOpacity = 0.50f;
+    _floatingPanel.layer.shadowRadius = 24.0f;
+    _floatingPanel.layer.shadowOffset = CGSizeMake(0, 12);
 
     [_secureContainer addSubview:_floatingPanel];
 
     _containerView = [[UIView alloc] initWithFrame:_floatingPanel.bounds];
-    _containerView.backgroundColor = MDPanel();
-    _containerView.layer.cornerRadius = 22.0f;
-    _containerView.layer.borderWidth = 1.0f;
-    _containerView.layer.borderColor = MDLine().CGColor;
+    _containerView.backgroundColor = [UIColor clearColor];
+    _containerView.layer.cornerRadius = 18.0f;
+    if (@available(iOS 13.0, *)) {
+        _containerView.layer.cornerCurve = kCACornerCurveContinuous;
+    }
     _containerView.clipsToBounds = YES;
-    
-    _containerView.layer.shouldRasterize = YES;
-    _containerView.layer.rasterizationScale = [UIScreen mainScreen].scale;
-    
     [_floatingPanel addSubview:_containerView];
+
+    UIBlurEffectStyle blurStyle = UIBlurEffectStyleDark;
+    if (@available(iOS 13.0, *)) {
+        blurStyle = g_mdLight ? UIBlurEffectStyleSystemUltraThinMaterialLight : UIBlurEffectStyleSystemUltraThinMaterialDark;
+    } else {
+        blurStyle = g_mdLight ? UIBlurEffectStyleLight : UIBlurEffectStyleDark;
+    }
+    _glassBlurView = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:blurStyle]];
+    _glassBlurView.frame = _containerView.bounds;
+    _glassBlurView.userInteractionEnabled = NO;
+    [_containerView addSubview:_glassBlurView];
+
+    _glassTintLayer = [CAGradientLayer layer];
+    _glassTintLayer.frame = _containerView.bounds;
+    _glassTintLayer.startPoint = CGPointMake(0.15f, 0.0f);
+    _glassTintLayer.endPoint = CGPointMake(0.85f, 1.0f);
+    [_containerView.layer addSublayer:_glassTintLayer];
+
+    _glassSheenLayer = [CAGradientLayer layer];
+    _glassSheenLayer.frame = _containerView.bounds;
+    _glassSheenLayer.startPoint = CGPointMake(0.0f, 0.0f);
+    _glassSheenLayer.endPoint = CGPointMake(0.75f, 0.75f);
+    [_containerView.layer addSublayer:_glassSheenLayer];
+
+    _glassRimView = [[UIView alloc] initWithFrame:_containerView.bounds];
+    _glassRimView.backgroundColor = [UIColor clearColor];
+    _glassRimView.userInteractionEnabled = NO;
+    _glassRimView.layer.cornerRadius = 18.0f;
+    if (@available(iOS 13.0, *)) {
+        _glassRimView.layer.cornerCurve = kCACornerCurveContinuous;
+    }
+    _glassRimView.layer.borderWidth = 1.0f;
+    [_containerView addSubview:_glassRimView];
 }
 
 - (void)setupHeaderBar {
@@ -551,24 +632,40 @@ typedef NS_ENUM(NSInteger, MenuTab) {
     headerSep.tag = 7001;
     [_headerBar addSubview:headerSep];
 
-    UIView *brandMark = [[UIView alloc] initWithFrame:CGRectMake(14, (kHeaderHeight - 34) * 0.5f, 34, 34)];
-    brandMark.backgroundColor = MDAccent();
-    brandMark.layer.cornerRadius = 10.0f;
-    brandMark.tag = 7101;
-    [_headerBar addSubview:brandMark];
-    UILabel *bolt = MDFALabel(@"bolt", 14, [UIColor colorWithRed:0.02f green:0.07f blue:0.05f alpha:1.0f]);
-    bolt.frame = CGRectMake(0, 0, 34, 34);
-    bolt.tag = 7102;
-    [brandMark addSubview:bolt];
+    UIImage *logoImg = [UIImage imageNamed:@(oxorany("logo.png"))];
+    if (logoImg) {
+        UIImageView *brandImg = [[UIImageView alloc] initWithFrame:CGRectMake(14, (kHeaderHeight - 34) * 0.5f, 34, 34)];
+        brandImg.image = logoImg;
+        brandImg.contentMode = UIViewContentModeScaleAspectFill;
+        brandImg.layer.cornerRadius = 10.0f;
+        if (@available(iOS 13.0, *)) {
+            brandImg.layer.cornerCurve = kCACornerCurveContinuous;
+        }
+        brandImg.clipsToBounds = YES;
+        brandImg.layer.borderWidth = 1.0f;
+        brandImg.layer.borderColor = [UIColor colorWithWhite:1.0f alpha:0.22f].CGColor;
+        brandImg.tag = 7100;
+        [_headerBar addSubview:brandImg];
+    } else {
+        UIView *brandMark = [[UIView alloc] initWithFrame:CGRectMake(14, (kHeaderHeight - 34) * 0.5f, 34, 34)];
+        brandMark.backgroundColor = MDAccent();
+        brandMark.layer.cornerRadius = 10.0f;
+        brandMark.tag = 7101;
+        [_headerBar addSubview:brandMark];
+        UILabel *bolt = MDFALabel(@"bolt", 14, [UIColor colorWithRed:0.02f green:0.07f blue:0.05f alpha:1.0f]);
+        bolt.frame = CGRectMake(0, 0, 34, 34);
+        bolt.tag = 7102;
+        [brandMark addSubview:bolt];
+    }
 
-    _headerTitleLabel = [[UILabel alloc] initWithFrame:CGRectMake(56, 8, kPanelWidth - 150, 22)];
+    _headerTitleLabel = [[UILabel alloc] initWithFrame:CGRectMake(56, 7, kPanelWidth - 196, 20)];
     _headerTitleLabel.text = MDBrandDisplayName();
     _headerTitleLabel.font = MDFont(14, UIFontWeightHeavy);
     _headerTitleLabel.textColor = MDText();
     _headerTitleLabel.textAlignment = NSTextAlignmentLeft;
     [_headerBar addSubview:_headerTitleLabel];
 
-    UILabel *sub = [[UILabel alloc] initWithFrame:CGRectMake(56, 28, kPanelWidth - 150, 16)];
+    UILabel *sub = [[UILabel alloc] initWithFrame:CGRectMake(56, 26, kPanelWidth - 196, 16)];
     sub.text = @(oxorany("External Interface"));
     sub.font = MDFont(10, UIFontWeightMedium);
     sub.textColor = MDMuted();
@@ -750,6 +847,7 @@ typedef NS_ENUM(NSInteger, MenuTab) {
     _contentClipView.backgroundColor = [UIColor colorWithWhite:0 alpha:0.12f];
     _contentClipView.clipsToBounds = YES;
     [_containerView addSubview:_contentClipView];
+    if (_glassRimView) [_containerView bringSubviewToFront:_glassRimView];
 
     _contentScrollView = [[UIScrollView alloc] initWithFrame:_contentClipView.bounds];
     _contentScrollView.backgroundColor = [UIColor clearColor];
@@ -771,21 +869,45 @@ typedef NS_ENUM(NSInteger, MenuTab) {
     MDLoadThemeFromPrefs();
     self.isLightMode = g_mdLight;
 
-    _containerView.backgroundColor = MDPanel();
-    if (g_mdLight) {
-        _headerBar.backgroundColor = [UIColor colorWithWhite:0.0f alpha:0.03f];
-        _sideNavBar.backgroundColor = [UIColor colorWithWhite:0.0f alpha:0.025f];
-        _footerBar.backgroundColor = [UIColor colorWithWhite:0.0f alpha:0.02f];
-        _contentClipView.backgroundColor = [UIColor colorWithWhite:0 alpha:0.04f];
-        _containerView.layer.borderColor = MDLine().CGColor;
-        _containerView.layer.borderWidth = 1.0f;
+    _containerView.backgroundColor = [UIColor clearColor];
+    if (@available(iOS 13.0, *)) {
+        _glassBlurView.effect = [UIBlurEffect effectWithStyle:(g_mdLight ? UIBlurEffectStyleSystemUltraThinMaterialLight : UIBlurEffectStyleSystemUltraThinMaterialDark)];
     } else {
-        _headerBar.backgroundColor = [UIColor colorWithWhite:1.0f alpha:0.02f];
+        _glassBlurView.effect = [UIBlurEffect effectWithStyle:(g_mdLight ? UIBlurEffectStyleLight : UIBlurEffectStyleDark)];
+    }
+
+    if (g_mdLight) {
+        _floatingPanel.layer.shadowOpacity = 0.24f;
+        _glassTintLayer.colors = @[
+            (id)[UIColor colorWithRed:0.97f green:0.98f blue:1.0f alpha:0.84f].CGColor,
+            (id)[UIColor colorWithRed:0.93f green:0.95f blue:0.98f alpha:0.88f].CGColor
+        ];
+        _glassSheenLayer.colors = @[
+            (id)[UIColor colorWithWhite:1.0f alpha:0.42f].CGColor,
+            (id)[UIColor colorWithWhite:1.0f alpha:0.10f].CGColor,
+            (id)[UIColor colorWithWhite:1.0f alpha:0.00f].CGColor
+        ];
+        _glassRimView.layer.borderColor = [UIColor colorWithWhite:1.0f alpha:0.60f].CGColor;
+        _headerBar.backgroundColor = [UIColor colorWithWhite:0.0f alpha:0.025f];
+        _sideNavBar.backgroundColor = [UIColor colorWithWhite:0.0f alpha:0.02f];
+        _footerBar.backgroundColor = [UIColor colorWithWhite:0.0f alpha:0.015f];
+        _contentClipView.backgroundColor = [UIColor colorWithWhite:0.0f alpha:0.03f];
+    } else {
+        _floatingPanel.layer.shadowOpacity = 0.52f;
+        _glassTintLayer.colors = @[
+            (id)[UIColor colorWithRed:0.045f green:0.082f blue:0.132f alpha:0.78f].CGColor,
+            (id)[UIColor colorWithRed:0.024f green:0.048f blue:0.088f alpha:0.86f].CGColor
+        ];
+        _glassSheenLayer.colors = @[
+            (id)[UIColor colorWithWhite:1.0f alpha:0.13f].CGColor,
+            (id)[UIColor colorWithWhite:1.0f alpha:0.03f].CGColor,
+            (id)[UIColor colorWithWhite:1.0f alpha:0.00f].CGColor
+        ];
+        _glassRimView.layer.borderColor = [UIColor colorWithWhite:1.0f alpha:0.18f].CGColor;
+        _headerBar.backgroundColor = [UIColor colorWithWhite:1.0f alpha:0.025f];
         _sideNavBar.backgroundColor = [UIColor colorWithWhite:1.0f alpha:0.02f];
         _footerBar.backgroundColor = [UIColor colorWithWhite:1.0f alpha:0.015f];
-        _contentClipView.backgroundColor = [UIColor colorWithWhite:0 alpha:0.12f];
-        _containerView.layer.borderColor = MDLine().CGColor;
-        _containerView.layer.borderWidth = 1.0f;
+        _contentClipView.backgroundColor = [UIColor colorWithWhite:0.0f alpha:0.10f];
     }
     _contentScrollView.backgroundColor = [UIColor clearColor];
     _contentContainer.backgroundColor = [UIColor clearColor];
@@ -2043,7 +2165,15 @@ typedef NS_ENUM(NSInteger, MenuTab) {
     self.currentTab = tab;
     ESPPrefsSetFloat(@(oxorany("MenuLastTab")), (float)tab);
     [self updateSidebarForTab:tab];
+    _contentScrollView.alpha = 0.0f;
     [self loadTabContent:tab];
+    _contentScrollView.contentOffset = CGPointZero;
+    [UIView animateWithDuration:0.16
+                          delay:0.0
+                        options:UIViewAnimationOptionCurveEaseOut | UIViewAnimationOptionAllowUserInteraction
+                     animations:^{
+                         self->_contentScrollView.alpha = 1.0f;
+                     } completion:nil];
 }
 
 - (void)updateSidebarForTab:(MenuTab)tab {
@@ -2205,6 +2335,12 @@ typedef NS_ENUM(NSInteger, MenuTab) {
                 _menuDragging = YES;
                 _menuDragStartCenter = _floatingPanel.center;
                 _menuDragStartPoint = point;
+                [UIView animateWithDuration:0.14
+                                      delay:0.0
+                                    options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState
+                                 animations:^{
+                                     self->_floatingPanel.transform = CGAffineTransformMakeScale(0.985f, 0.985f);
+                                 } completion:nil];
             }
             return YES;
         }
@@ -2427,6 +2563,14 @@ typedef NS_ENUM(NSInteger, MenuTab) {
             ESPPrefsSetFloat(@(oxorany("FloatingPanelX")), _floatingPanel.frame.origin.x);
             ESPPrefsSetFloat(@(oxorany("FloatingPanelY")), _floatingPanel.frame.origin.y);
             ESPPrefsSync();
+            [UIView animateWithDuration:0.24
+                                  delay:0.0
+                 usingSpringWithDamping:0.78f
+                  initialSpringVelocity:0.5f
+                                options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState
+                             animations:^{
+                                 self->_floatingPanel.transform = CGAffineTransformIdentity;
+                             } completion:nil];
         }
         if (_activeSpectrumBoard) {
             CGPoint inPanel = CGPointMake(point.x - _floatingPanel.frame.origin.x, point.y - _floatingPanel.frame.origin.y);
