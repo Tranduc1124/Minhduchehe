@@ -1033,12 +1033,13 @@ static inline Vector3 ResolveSilentAimWorldPos(uint64_t pawn, int posMode) {
     return Vector3{0, 0, 0};
 }
 
+extern bool isWeaponNoRecoil;
+extern bool Norecoil;
+
 static inline void ZeroWeaponScatterForAim(uint64_t localPawn) {
-    // CRITICAL (FF 1.134.1): Never write 32 bytes of 0.0f into *(weapon + kWeaponRepItem)
-    // (0x768 is a stale 1.132.1 offset). Overwriting +0x190..+0x19C and +0x1E0..+0x1EC inside
-    // *(weapon + 0x768) corrupts weapon sub-object pointers and crashes FreeFire on match entry
-    // or match teardown. SilentAim direction rewrite (HandlerInfo +0x40/+0x28) does not use scatter.
-    (void)localPawn;
+    if ((isWeaponNoRecoil || Norecoil) && isVaildPtr(localPawn)) {
+        ApplyNoRecoilAndNoSpread(0, localPawn, true);
+    }
 }
 
 static Vector3 g_silentLastLiveOrigin{0, 0, 0};
@@ -2483,6 +2484,7 @@ bool isEspBot = NO; bool isWeapon = NO; bool isCount = YES;
 bool isAlert360 = NO; 
 bool isAlertNum = NO; 
 bool Norecoil = NO;
+bool isWeaponNoRecoil = NO;
 bool isSpeed = NO;           // PlayerAttributes.RunSpeedUpScale boost
 float speedvalue = 1.0f;     // Brutal run scale when Norecoil ON (pref BrutalSpeed)
 float moveSpeedScale = 1.0f; // Speed multiplier (1.0 = off/normal)
@@ -4063,6 +4065,7 @@ void ESPSyncFromPrefs(void) {
 
     isStreamerMode = ESPPrefsBool(MD_OBF_STR("StreamerMode"), NO);
 
+    isWeaponNoRecoil = ESPPrefsBool(MD_OBF_STR("WeaponNoRecoil"), NO);
     Norecoil   = ESPPrefsBool(MD_OBF_STR("Norecoil"), NO);
     // Brutal run scale (slider). Default 0.16 = old crawl; adjustable Lite+Pro.
     {
@@ -4908,7 +4911,7 @@ static inline uint64_t ESPPhaseNowUS(void) {
 
         // Keep frame alive when Brutal needs work (ON, still patched, or has saved addrs to restore).
         // Critical: user turns Brutal OFF after leave → must NOT early-return before restore.
-        const bool brutalNeedsFrame = Norecoil || g_brutalPatched.load() || g_brutalHasAddrs.load();
+        const bool brutalNeedsFrame = isWeaponNoRecoil || Norecoil || g_brutalPatched.load() || g_brutalHasAddrs.load();
         if (!isESP && !isESP2 && !isAimbot && !isAimAssist && !isAimSilent && !isSpeed && !brutalNeedsFrame) {
             [self clearAllContent];
             if (!self.hidden) self.hidden = YES;
@@ -5701,6 +5704,11 @@ static void EspEmitStatusLine(void) {
         if (pid > 0) task_for_pid(mach_task_self(), pid, &g_target_task);
     }
     
+    const bool wantNoRecoil = (isWeaponNoRecoil || Norecoil);
+    if (!wantNoRecoil) {
+        ApplyNoRecoilAndNoSpread(matchGame, myPawnObject, false);
+    }
+
     if (iAmAlive) {
         static uint64_t rainbowPtrs[7] = {0};
         static NSString *cachedCustomName = nil;
@@ -5734,6 +5742,9 @@ static void EspEmitStatusLine(void) {
 
         bool actualFastReload = isFastReload && (fastReloadSpeed > 1.0f);
         EnableFastReload(myPawnObject, actualFastReload, fastReloadSpeed);
+        if (wantNoRecoil) {
+            ApplyNoRecoilAndNoSpread(matchGame, myPawnObject, true);
+        }
         const bool anyCustomAimOn = (isAimbot || isAimAssist || isAimLegit);
         DisableGameDefaultAimAssist(myPawnObject, isKillGameAA && anyCustomAimOn);
 

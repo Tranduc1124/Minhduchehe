@@ -187,7 +187,7 @@ static void ESPPrefsLoadIfNeeded(void) {
             MD_OBF_STR("AimRage"), MD_OBF_STR("AimLegit"), MD_OBF_STR("Aimbot"), MD_OBF_STR("AimAssist"), MD_OBF_STR("AimSilent"), MD_OBF_STR("Aim360"), MD_OBF_STR("AimSphereMode"),
             MD_OBF_STR("AimMode"), MD_OBF_STR("TriggerMode"), MD_OBF_STR("AimPos"), MD_OBF_STR("AimTargetMode"), MD_OBF_STR("Fov"), MD_OBF_STR("AimSpeed"), MD_OBF_STR("ShowFovCircle"), MD_OBF_STR("FovSize"),
             MD_OBF_STR("SbCountText"),
-            MD_OBF_STR("EspDistanceLimit"), MD_OBF_STR("Norecoil"), MD_OBF_STR("BrutalSpeed"), MD_OBF_STR("FloatingPanelX"), MD_OBF_STR("FloatingPanelY"), MD_OBF_STR("MenuLastTab"),
+            MD_OBF_STR("EspDistanceLimit"), MD_OBF_STR("WeaponNoRecoil"), MD_OBF_STR("Norecoil"), MD_OBF_STR("BrutalSpeed"), MD_OBF_STR("FloatingPanelX"), MD_OBF_STR("FloatingPanelY"), MD_OBF_STR("MenuLastTab"),
             MD_OBF_STR("CustomName"), MD_OBF_STR("SetName"),
             MD_OBF_STR("CustomToggleBtnX"), MD_OBF_STR("CustomToggleBtnY"), MD_OBF_STR("CustomToggleBtnState"),
             MD_OBF_STR("SelectedGameId")

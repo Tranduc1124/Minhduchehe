@@ -507,11 +507,51 @@ static int32_t g_savedEAimAssistMode = kEAimAssistAllOn;
 static bool g_eAimAssistModeSaved = false;
 static bool g_defaultAADisabled = false;
 
+// Stored saved state for safe reversible No-Recoil / Straight-Bullet patching.
+struct SavedGunFeelEntry {
+    uint64_t ptr;
+    uint8_t  origBools[6];
+    float    origFloats[42];
+    bool     active;
+};
+struct SavedRepScatterEntry {
+    uint64_t ptr;
+    float    origFloats[4];
+    bool     active;
+};
+struct SavedScaleAccumEntry {
+    uint64_t ptr;
+    float    origFloats[5];
+    bool     active;
+};
+struct SavedGmsRecoilEntry {
+    uint64_t ptr;
+    uint8_t  origFppRecoil;
+    uint8_t  origFppVibrate;
+    float    origFloats[6];
+    bool     active;
+};
+
+static SavedGunFeelEntry    s_gfSaved[32]{};
+static SavedRepScatterEntry s_repSaved[32]{};
+static SavedScaleAccumEntry s_scaleSaved[16]{};
+static SavedGmsRecoilEntry  s_gmsSaved{};
+static bool                 s_noRecoilApplied = false;
+
+static void ClearNoRecoilSavedState(void) {
+    memset(s_gfSaved, 0, sizeof(s_gfSaved));
+    memset(s_repSaved, 0, sizeof(s_repSaved));
+    memset(s_scaleSaved, 0, sizeof(s_scaleSaved));
+    memset(&s_gmsSaved, 0, sizeof(s_gmsSaved));
+    s_noRecoilApplied = false;
+}
+
 void ResetGameLogicProcessState(void) {
     g_aaStaticsSaved = false;
     g_aaStaticsZeroed = false;
     g_eAimAssistModeSaved = false;
     g_defaultAADisabled = false;
+    ClearNoRecoilSavedState();
 }
 
 void DisableGameDefaultAimAssist(uint64_t localPlayerPawn, bool disable) {
@@ -533,4 +573,360 @@ void DisableGameDefaultAimAssist(uint64_t localPlayerPawn, bool disable) {
     }
     g_defaultAADisabled = false;
     g_eAimAssistModeSaved = false;
+}
+
+namespace {
+struct GunFeelLayout {
+    bool initialized;
+    uint64_t klass;
+    uint64_t boolOffs[6];
+    uint64_t floatOffs[42];
+};
+static GunFeelLayout s_gfLayout = {
+    false, 0,
+    { 0x214, 0x215, 0x216, 0x217, 0x21A, 0x21C },
+    {
+        0x88, 0x8C, 0x90, 0xB8, 0xBC, 0xE4, 0x114, 0x118, 0x124,
+        0x12C, 0x130, 0x138, 0x13C, 0x140, 0x144,
+        0x158, 0x15C, 0x160, 0x168, 0x16C, 0x170,
+        0x174, 0x178, 0x17C, 0x180, 0x188, 0x18C, 0x190,
+        0x194, 0x198, 0x19C, 0x1A8,
+        0x1B0, 0x1B4, 0x1B8, 0x1BC, 0x1C0, 0x1C8, 0x1CC,
+        0x1D0, 0x1D4, 0x1D8
+    }
+};
+// Extra recoil floats on WeaponGunFeelProfileData beyond the 42-slot primary table:
+static const uint64_t kGunFeelExtraRecoilFloats[5] = { 0x1DC, 0x1E0, 0x1E8, 0x1EC, 0x1F0 };
+static const uint64_t kGunFeelVisualYawOff = 0x210;
+
+static const char *const kGunFeelBoolNames[6] = {
+    "enableRecoil", "enableVisualRecoil", "enableFireMoveCurve",
+    "enableLegacyCameraShake", "enableSpread", "enableAdsSettle"
+};
+static const char *const kGunFeelFloatNames[42] = {
+    "visualPitchScale", "visualFollowRealRecoil", "hipRecoilPitchNoise",
+    "crouchRecoilScale", "hipRecoilPitchMax", "hipRecoilYawScale",
+    "adsSettleSpreadEnd", "adsSettleSpreadStart", "hipRecoilPitchMin",
+    "adsSpreadClampMax", "adsSpreadClampMin", "adsSpreadStepPerSecond",
+    "adsSpreadStepPerShot", "adsSpreadLimit", "adsSpreadStart",
+    "hipSpreadClampMax", "hipSpreadClampMin", "hipSpreadStepPerSecond",
+    "hipSpreadStepPerShot", "hipSpreadLimit", "hipSpreadStart",
+    "adsRecoilStableYawNoise", "adsRecoilStablePitchNoise", "adsRecoilMaxYawOffset",
+    "adsRecoilMaxPitchOffset", "adsRecoilTrendYawStep", "adsRecoilYawNoise",
+    "adsRecoilPitchNoise", "hipRecoilYawMin", "adsRecoilYawMin",
+    "adsRecoilPitchMax", "adsRecoilPitchScale", "hipRecoilStableYawNoise",
+    "hipRecoilYawMax", "hipRecoilStablePitchNoise", "hipRecoilMaxYawOffset",
+    "hipRecoilMaxPitchOffset", "hipRecoilYawNoise", "hipRecoilTrendYawStep",
+    "fireMoveStackLimit", "fireMoveStackStep", "adsRecoilYawScale"
+};
+
+static void EnsureGunFeelLayout(uint64_t gfObj) {
+    uint64_t k = ReadAddr<uint64_t>(gfObj);
+    if (!isVaildPtr(k)) return;
+    if (s_gfLayout.initialized && s_gfLayout.klass == k) return;
+    for (int i = 0; i < 6; i++) {
+        uint64_t f = GameOffsetsFindFieldOffset(gfObj, kGunFeelBoolNames[i]);
+        if (f != 0) s_gfLayout.boolOffs[i] = f;
+    }
+    for (int i = 0; i < 42; i++) {
+        uint64_t f = GameOffsetsFindFieldOffset(gfObj, kGunFeelFloatNames[i]);
+        if (f != 0) s_gfLayout.floatOffs[i] = f;
+    }
+    s_gfLayout.klass = k;
+    s_gfLayout.initialized = true;
+}
+
+static void PatchGunFeelProfile(uint64_t gfObj) {
+    if (!GameOffsetsCheckObjectClass(gfObj, "WeaponGunFeelProfileData")) return;
+    EnsureGunFeelLayout(gfObj);
+
+    int slot = -1;
+    for (int i = 0; i < 32; i++) {
+        if (s_gfSaved[i].active && s_gfSaved[i].ptr == gfObj) { slot = i; break; }
+        if (slot < 0 && !s_gfSaved[i].active) slot = i;
+    }
+    if (slot < 0) slot = 0;
+    SavedGunFeelEntry &e = s_gfSaved[slot];
+    if (!e.active || e.ptr != gfObj) {
+        e.ptr = gfObj;
+        for (int i = 0; i < 6; i++) e.origBools[i] = ReadAddr<uint8_t>(gfObj + s_gfLayout.boolOffs[i]);
+        for (int i = 0; i < 42; i++) e.origFloats[i] = ReadAddr<float>(gfObj + s_gfLayout.floatOffs[i]);
+        e.active = true;
+    }
+
+    for (int i = 0; i < 6; i++) {
+        if (ReadAddr<uint8_t>(gfObj + s_gfLayout.boolOffs[i]) != 0) {
+            WriteAddr<uint8_t>(gfObj + s_gfLayout.boolOffs[i], 0);
+        }
+    }
+    for (int i = 0; i < 42; i++) {
+        float cur = ReadAddr<float>(gfObj + s_gfLayout.floatOffs[i]);
+        if (!isfinite(cur) || fabsf(cur) > 1e-5f) {
+            WriteAddr<float>(gfObj + s_gfLayout.floatOffs[i], 0.0f);
+        }
+    }
+    for (int i = 0; i < 5; i++) {
+        float cur = ReadAddr<float>(gfObj + kGunFeelExtraRecoilFloats[i]);
+        if (isfinite(cur) && fabsf(cur) > 1e-5f && fabsf(cur) < 500.0f) {
+            WriteAddr<float>(gfObj + kGunFeelExtraRecoilFloats[i], 0.0f);
+        }
+    }
+    float vy = ReadAddr<float>(gfObj + kGunFeelVisualYawOff);
+    if (isfinite(vy) && fabsf(vy) > 1e-5f && fabsf(vy) < 500.0f) {
+        WriteAddr<float>(gfObj + kGunFeelVisualYawOff, 0.0f);
+    }
+}
+
+static void PatchWeaponRepScatter(uint64_t repObj) {
+    if (!GameOffsetsCheckObjectClass(repObj, "UGCWeaponRepItem")) return;
+    static uint64_t s_repOffs[4] = { 0, 0, 0, 0 };
+    static uint64_t s_repKlass = 0;
+    uint64_t rk = ReadAddr<uint64_t>(repObj);
+    if (isVaildPtr(rk) && rk != s_repKlass) {
+        s_repOffs[0] = kRepScatterNum   ? kRepScatterNum   : 0x224;
+        s_repOffs[1] = kRepScatterMax   ? kRepScatterMax   : 0x228;
+        s_repOffs[2] = kRepScatterSpeed ? kRepScatterSpeed : 0x270;
+        s_repOffs[3] = kRepScatterMove  ? kRepScatterMove  : 0x27C;
+        const char *names[4] = {
+            "<ScatterNum>k__BackingField",
+            "<ScatterMax>k__BackingField",
+            "<ScatterSpeed>k__BackingField",
+            "<ScatterMove>k__BackingField"
+        };
+        for (int i = 0; i < 4; i++) {
+            uint64_t f = GameOffsetsFindFieldOffset(repObj, names[i]);
+            if (f != 0) s_repOffs[i] = f;
+        }
+        s_repKlass = rk;
+    }
+
+    int slot = -1;
+    for (int i = 0; i < 32; i++) {
+        if (s_repSaved[i].active && s_repSaved[i].ptr == repObj) { slot = i; break; }
+        if (slot < 0 && !s_repSaved[i].active) slot = i;
+    }
+    if (slot < 0) slot = 0;
+    SavedRepScatterEntry &e = s_repSaved[slot];
+    if (!e.active || e.ptr != repObj) {
+        e.ptr = repObj;
+        for (int i = 0; i < 4; i++) e.origFloats[i] = ReadAddr<float>(repObj + s_repOffs[i]);
+        e.active = true;
+    }
+    for (int i = 0; i < 4; i++) {
+        float cur = ReadAddr<float>(repObj + s_repOffs[i]);
+        if (!isfinite(cur) || fabsf(cur) > 1e-5f) {
+            WriteAddr<float>(repObj + s_repOffs[i], 0.0f);
+        }
+    }
+}
+
+static void PatchScaleAccumulatorZero(uint64_t scaleObj) {
+    if (!isVaildPtr(scaleObj)) return;
+    uint64_t sk = ReadAddr<uint64_t>(scaleObj);
+    if (!isVaildPtr(sk)) return;
+
+    int slot = -1;
+    for (int i = 0; i < 16; i++) {
+        if (s_scaleSaved[i].active && s_scaleSaved[i].ptr == scaleObj) { slot = i; break; }
+        if (slot < 0 && !s_scaleSaved[i].active) slot = i;
+    }
+    if (slot < 0) slot = 0;
+    SavedScaleAccumEntry &e = s_scaleSaved[slot];
+    const uint64_t accOffs[5] = {
+        kScaleAccumA ? kScaleAccumA : 0x18ULL,
+        kScaleAccumB ? kScaleAccumB : 0x1CULL,
+        kScaleAccumC ? kScaleAccumC : 0x20ULL,
+        kScaleAccumD ? kScaleAccumD : 0x24ULL,
+        kScaleAccumE ? kScaleAccumE : 0x28ULL
+    };
+    if (!e.active || e.ptr != scaleObj) {
+        e.ptr = scaleObj;
+        for (int i = 0; i < 5; i++) e.origFloats[i] = ReadAddr<float>(scaleObj + accOffs[i]);
+        e.active = true;
+    }
+    for (int i = 0; i < 5; i++) {
+        float cur = ReadAddr<float>(scaleObj + accOffs[i]);
+        if (isfinite(cur) && fabsf(cur) > 1e-5f && fabsf(cur) <= 100.0f) {
+            WriteAddr<float>(scaleObj + accOffs[i], 0.0f);
+        }
+    }
+}
+
+static void PatchGameModeSettingRecoil(uint64_t matchGame) {
+    if (!isVaildPtr(matchGame) || !kMatchGameModeSetting) return;
+    uint64_t gms = ReadAddr<uint64_t>(matchGame + kMatchGameModeSetting);
+    if (!GameOffsetsCheckObjectClass(gms, "GameModeSetting")) return;
+
+    const uint64_t fOffs[6] = {
+        kFppVibrateRotateSpeed ? kFppVibrateRotateSpeed : 0xA44ULL,
+        kFppRecoilYFactor ? kFppRecoilYFactor : 0xA58ULL,
+        kFppRecoilZFactor ? kFppRecoilZFactor : 0xA5CULL,
+        kFppRecoilBackwardX ? kFppRecoilBackwardX : 0xA60ULL,
+        kFppRecoilBackwardZ ? kFppRecoilBackwardZ : 0xA64ULL,
+        kFppCameraMaxfireRotateAngle ? kFppCameraMaxfireRotateAngle : 0xA84ULL
+    };
+    if (!s_gmsSaved.active || s_gmsSaved.ptr != gms) {
+        s_gmsSaved.ptr = gms;
+        s_gmsSaved.origFppRecoil  = ReadAddr<uint8_t>(gms + kFppRecoil);
+        s_gmsSaved.origFppVibrate = ReadAddr<uint8_t>(gms + kFppVibrateRotate);
+        for (int i = 0; i < 6; i++) s_gmsSaved.origFloats[i] = ReadAddr<float>(gms + fOffs[i]);
+        s_gmsSaved.active = true;
+    }
+    if (kFppRecoil && ReadAddr<uint8_t>(gms + kFppRecoil) != 0) {
+        WriteAddr<uint8_t>(gms + kFppRecoil, 0);
+    }
+    if (kFppVibrateRotate && ReadAddr<uint8_t>(gms + kFppVibrateRotate) != 0) {
+        WriteAddr<uint8_t>(gms + kFppVibrateRotate, 0);
+    }
+    for (int i = 0; i < 6; i++) {
+        float cur = ReadAddr<float>(gms + fOffs[i]);
+        if (isfinite(cur) && fabsf(cur) > 1e-5f) {
+            WriteAddr<float>(gms + fOffs[i], 0.0f);
+        }
+    }
+}
+
+static void RestoreAllNoRecoilSaved(void) {
+    for (int i = 0; i < 32; i++) {
+        if (!s_gfSaved[i].active) continue;
+        uint64_t gf = s_gfSaved[i].ptr;
+        if (GameOffsetsCheckObjectClass(gf, "WeaponGunFeelProfileData")) {
+            for (int b = 0; b < 6; b++) {
+                WriteAddr<uint8_t>(gf + s_gfLayout.boolOffs[b], s_gfSaved[i].origBools[b]);
+            }
+            for (int f = 0; f < 42; f++) {
+                if (isfinite(s_gfSaved[i].origFloats[f])) {
+                    WriteAddr<float>(gf + s_gfLayout.floatOffs[f], s_gfSaved[i].origFloats[f]);
+                }
+            }
+        }
+    }
+    for (int i = 0; i < 32; i++) {
+        if (!s_repSaved[i].active) continue;
+        uint64_t rep = s_repSaved[i].ptr;
+        if (GameOffsetsCheckObjectClass(rep, "UGCWeaponRepItem")) {
+            const uint64_t offs[4] = {
+                kRepScatterNum ? kRepScatterNum : 0x224ULL,
+                kRepScatterMax ? kRepScatterMax : 0x228ULL,
+                kRepScatterSpeed ? kRepScatterSpeed : 0x270ULL,
+                kRepScatterMove ? kRepScatterMove : 0x27CULL
+            };
+            for (int j = 0; j < 4; j++) {
+                if (isfinite(s_repSaved[i].origFloats[j])) {
+                    WriteAddr<float>(rep + offs[j], s_repSaved[i].origFloats[j]);
+                }
+            }
+        }
+    }
+    for (int i = 0; i < 16; i++) {
+        if (!s_scaleSaved[i].active) continue;
+        uint64_t sc = s_scaleSaved[i].ptr;
+        if (isVaildPtr(sc) && isVaildPtr(ReadAddr<uint64_t>(sc))) {
+            const uint64_t accOffs[5] = {
+                kScaleAccumA ? kScaleAccumA : 0x18ULL,
+                kScaleAccumB ? kScaleAccumB : 0x1CULL,
+                kScaleAccumC ? kScaleAccumC : 0x20ULL,
+                kScaleAccumD ? kScaleAccumD : 0x24ULL,
+                kScaleAccumE ? kScaleAccumE : 0x28ULL
+            };
+            for (int j = 0; j < 5; j++) {
+                if (isfinite(s_scaleSaved[i].origFloats[j])) {
+                    WriteAddr<float>(sc + accOffs[j], s_scaleSaved[i].origFloats[j]);
+                }
+            }
+        }
+    }
+    if (s_gmsSaved.active && GameOffsetsCheckObjectClass(s_gmsSaved.ptr, "GameModeSetting")) {
+        uint64_t gms = s_gmsSaved.ptr;
+        if (kFppRecoil) WriteAddr<uint8_t>(gms + kFppRecoil, s_gmsSaved.origFppRecoil);
+        if (kFppVibrateRotate) WriteAddr<uint8_t>(gms + kFppVibrateRotate, s_gmsSaved.origFppVibrate);
+        const uint64_t fOffs[6] = {
+            kFppVibrateRotateSpeed ? kFppVibrateRotateSpeed : 0xA44ULL,
+            kFppRecoilYFactor ? kFppRecoilYFactor : 0xA58ULL,
+            kFppRecoilZFactor ? kFppRecoilZFactor : 0xA5CULL,
+            kFppRecoilBackwardX ? kFppRecoilBackwardX : 0xA60ULL,
+            kFppRecoilBackwardZ ? kFppRecoilBackwardZ : 0xA64ULL,
+            kFppCameraMaxfireRotateAngle ? kFppCameraMaxfireRotateAngle : 0xA84ULL
+        };
+        for (int j = 0; j < 6; j++) {
+            if (isfinite(s_gmsSaved.origFloats[j])) {
+                WriteAddr<float>(gms + fOffs[j], s_gmsSaved.origFloats[j]);
+            }
+        }
+    }
+    ClearNoRecoilSavedState();
+}
+} // namespace
+
+void ApplyNoRecoilAndNoSpread(uint64_t matchGame, uint64_t localPlayerPawn, bool enable) {
+    if (!enable) {
+        if (s_noRecoilApplied) {
+            RestoreAllNoRecoilSaved();
+        }
+        return;
+    }
+    if (!isVaildPtr(localPlayerPawn)) return;
+
+    // 1. Collect all unique weapon objects currently held by localPlayerPawn.
+    uint64_t weapons[8]{};
+    int wCount = 0;
+    auto pushWeapon = [&](uint64_t w) {
+        if (!isVaildPtr(w) || wCount >= 8) return;
+        uint64_t owner = ReadAddr<uint64_t>(w + 0x60);
+        if (owner != localPlayerPawn) return;
+        for (int i = 0; i < wCount; i++) if (weapons[i] == w) return;
+        weapons[wCount++] = w;
+    };
+
+    if (kActiveWeapon) pushWeapon(ReadAddr<uint64_t>(localPlayerPawn + kActiveWeapon));
+    if (kRuntimeWeapon) pushWeapon(ReadAddr<uint64_t>(localPlayerPawn + kRuntimeWeapon));
+
+    uint64_t holder = kWeaponHolder ? ReadAddr<uint64_t>(localPlayerPawn + kWeaponHolder) : 0;
+    if (isVaildPtr(holder) && ReadAddr<uint64_t>(holder + 0x30) == localPlayerPawn) {
+        pushWeapon(ReadAddr<uint64_t>(holder + (kHolderActiveWeapon ? kHolderActiveWeapon : 0xA0ULL)));
+        pushWeapon(ReadAddr<uint64_t>(holder + 0xA8ULL));
+        uint64_t arr = kHolderWeaponArray ? ReadAddr<uint64_t>(holder + kHolderWeaponArray) : 0;
+        if (isVaildPtr(arr)) {
+            int len = ReadAddr<int>(arr + kIl2CppArrayMaxLength);
+            if (len > 0 && len <= 8) {
+                for (int i = 0; i < len; i++) {
+                    pushWeapon(ReadAddr<uint64_t>(arr + kIl2CppArrayItems + (uint64_t)i * 8ULL));
+                }
+            }
+        }
+    }
+
+    for (int i = 0; i < wCount; i++) {
+        uint64_t w = weapons[i];
+        if (kWeaponGunFeelProfile) {
+            uint64_t gf = ReadAddr<uint64_t>(w + kWeaponGunFeelProfile);
+            if (isVaildPtr(gf)) PatchGunFeelProfile(gf);
+        }
+        if (kWeaponRepItem) {
+            uint64_t rep = ReadAddr<uint64_t>(w + kWeaponRepItem);
+            if (isVaildPtr(rep)) PatchWeaponRepScatter(rep);
+        }
+    }
+
+    // 2. Zero PlayerAttributes scatter scale accumulators.
+    uint64_t attrsOff = kPlayerAttributes ? kPlayerAttributes : 0x7E8ULL;
+    uint64_t attrs = ReadAddr<uint64_t>(localPlayerPawn + attrsOff);
+    if (GameOffsetsCheckObjectClass(attrs, "PlayerAttributes")) {
+        const uint64_t attrPtrOffs[4] = {
+            kAttrsBuffWeaponScatterScale,
+            kAttrsBuffEcaWeaponScatterScale,
+            kAttrsBuffEcaScatterNumScale,
+            kAttrsBuffEcaScatterMaxScale
+        };
+        for (int i = 0; i < 4; i++) {
+            if (attrPtrOffs[i]) PatchScaleAccumulatorZero(ReadAddr<uint64_t>(attrs + attrPtrOffs[i]));
+        }
+    }
+
+    // 3. Zero FPP camera recoil/shake in GameModeSetting if available.
+    if (isVaildPtr(matchGame)) {
+        PatchGameModeSettingRecoil(matchGame);
+    }
+
+    s_noRecoilApplied = true;
 }

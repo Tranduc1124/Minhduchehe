@@ -203,6 +203,8 @@ typedef struct GameOffsets {
     // L2 PlayerAttributes (attrs = Player+PlayerAttributes):
     uint64_t AttrsBuffWeaponScatterScale;     // +0xE0 (MNIJCDHGGEC iface ptr)
     uint64_t AttrsBuffEcaWeaponScatterScale;  // +0xE8
+    uint64_t AttrsBuffEcaScatterNumScale;     // +0x128 PlayerAttributes.BuffEcaScatterNumScale
+    uint64_t AttrsBuffEcaScatterMaxScale;     // +0x130 PlayerAttributes.BuffEcaScatterMaxScale
     uint64_t AttrsBuffEcaIgnoreWeaponScatter; // +0x300 (SafeReference<uint>)
     uint64_t AttrsReloadNoConsumeAmmo;        // +0xD8 (PlayerAttributes.ReloadNoConsumeAmmoclip)
     uint64_t AttrsShootNoReload;              // +0xD9 (PlayerAttributes.ShootNoReload)
@@ -248,6 +250,9 @@ typedef struct GameOffsets {
     uint64_t CapsuleCollider;        // Player.BNEBOGAOHLN (iOS 1.135.1: 0xBD8)
     uint64_t VehicleAimingCameraPos; // Vehicle.AimingCameraPos (iOS 1.135.1: 0x348)
     uint64_t PlayerMatchByteDict;    // Match.MIFJEJHFJHE Dictionary<byte,Player> (0x148)
+    uint64_t MatchGameModeSetting;   // MatchGame.m_GameModeSetting (iOS 1.135.1: 0x98)
+    uint64_t WeaponGunFeelProfile;   // LLKBKJNHFAO.LFAHJNMAECL WeaponGunFeelProfileData* (0x328)
+    uint64_t HolderWeaponArray;      // AACOHFNEAJJ.DNGAGPIMOCL LGDPEFPFOBK[] (0x88)
 } GameOffsets;
 
 /** Active offset table for selected game (never NULL). */
@@ -259,6 +264,8 @@ void GameOffsetsReload(void);
 /** Runtime IL2CPP field/object resolver for iOS: verifies and auto-adjusts offsets from live metadata. */
 void GameOffsetsResolveRuntime(uint64_t matchGame, uint64_t match, uint64_t localPlayer);
 uint64_t Il2CppFindHandlerInfoOffset(uint64_t handlerObj);
+bool GameOffsetsCheckObjectClass(uint64_t obj, const char *expectedClassName);
+uint64_t GameOffsetsFindFieldOffset(uint64_t obj, const char *fieldName);
 
 /** "ff" or "ffmax" (default "ff"). */
 #ifdef __OBJC__
@@ -438,6 +445,8 @@ uintptr_t GameTargetModuleBase(void);
 #define kRepScatterMove               (GameOffsetsCurrent()->RepScatterMove)
 #define kAttrsBuffWeaponScatterScale  (GameOffsetsCurrent()->AttrsBuffWeaponScatterScale)
 #define kAttrsBuffEcaWeaponScatterScale (GameOffsetsCurrent()->AttrsBuffEcaWeaponScatterScale)
+#define kAttrsBuffEcaScatterNumScale  (GameOffsetsCurrent()->AttrsBuffEcaScatterNumScale)
+#define kAttrsBuffEcaScatterMaxScale  (GameOffsetsCurrent()->AttrsBuffEcaScatterMaxScale)
 #define kAttrsBuffEcaIgnoreWeaponScatter (GameOffsetsCurrent()->AttrsBuffEcaIgnoreWeaponScatter)
 #define kAttrsReloadNoConsumeAmmo     (GameOffsetsCurrent()->AttrsReloadNoConsumeAmmo)
 #define kAttrsShootNoReload           (GameOffsetsCurrent()->AttrsShootNoReload)
@@ -477,6 +486,9 @@ uintptr_t GameTargetModuleBase(void);
 #define kCapsuleCollider              (GameOffsetsCurrent()->CapsuleCollider)
 #define kVehicleAimingCameraPos       (GameOffsetsCurrent()->VehicleAimingCameraPos)
 #define kPlayerMatchByteDict          (GameOffsetsCurrent()->PlayerMatchByteDict)
+#define kMatchGameModeSetting         (GameOffsetsCurrent()->MatchGameModeSetting)
+#define kWeaponGunFeelProfile         (GameOffsetsCurrent()->WeaponGunFeelProfile)
+#define kHolderWeaponArray            (GameOffsetsCurrent()->HolderWeaponArray)
 
 // Layout inside Vehicle / LevelStrop (stable MonoBehaviour-ish fields from dump).
 // Vehicle: Rigidbody @ 0x128, cached pos candidates @ 0x178/0x184/0x190, LevelVehicle @ 0x120

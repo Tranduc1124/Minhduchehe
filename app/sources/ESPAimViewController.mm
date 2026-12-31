@@ -296,6 +296,7 @@ typedef NS_ENUM(NSInteger, ESPSection) {
                 @[ @"s", MDText(MD_OBF_STR("FOV Circle"),        MD_OBF_STR("Vòng FOV")),               MD_OBF_STR("ShowFovCircle"), @YES ],
                 @[ @"l", MDText(MD_OBF_STR("FOV Size"),          MD_OBF_STR("Kích thước FOV")),         MD_OBF_STR("FovSize"),       @(10.0f), @(190.0f), @(120.0f) ],
                 @[ @"s", MDText(MD_OBF_STR("Aim Silent"),        MD_OBF_STR("Aim Silent")),             MD_OBF_STR("AimSilent"),     @NO ],
+                @[ @"s", MDText(MD_OBF_STR("No Recoil / Straight"), MD_OBF_STR("Không giật & Đạn thẳng")), MD_OBF_STR("WeaponNoRecoil"), @NO ],
                 @[ @"s", MDText(MD_OBF_STR("Kill Game AA"),      MD_OBF_STR("Tắt hỗ trợ ngắm game")),   MD_OBF_STR("KillGameAA"),    @YES ],
                 @[ @"s", MDText(MD_OBF_STR("Aim Behind Wall"),   MD_OBF_STR("Ngắm xuyên tường")),       MD_OBF_STR("AimBehindWall"), @NO ],
                 @[ @"s", MDText(MD_OBF_STR("Ignore Knocked"),    MD_OBF_STR("Bỏ qua đã gục")),          MD_OBF_STR("AimIgnoreKnock"), @NO ],
