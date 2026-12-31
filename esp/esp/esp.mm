@@ -1074,7 +1074,7 @@ static inline Vector3 ResolveSilentAimWorldPos(uint64_t pawn, int posMode) {
         head.y -= 0.34f;
         return head;
     }
-    return Vector3{0, 0, 0};
+    return GetAimTargetPosMode(pawn, posMode, 0.0f);
 }
 
 static Vector3 g_silentLastLiveOrigin{0, 0, 0};
@@ -8146,35 +8146,79 @@ static void EspEmitStatusLine(void) {
     // ============================================================
     if (silentActive && bestTarget != 0 && AimTargetStillValid(bestTarget) &&
         (allowThroughWall || AimTargetVisibleStrictForSilent(myPawnObject, bestTarget))) {
-        // MINDOKERNEL SilentAimPolicy::Head deterministic phase accumulator:
-        // - headPhase initialized to 50 and preserved across target clears.
-        // - Only advances phase on actual eligible shot events (never on idle render ticks).
+        // Deterministic phase accumulator:
+        // - Pre-roll the next shot before fire starts so idle state is stable.
+        // - Advance strictly once per bullet (bulletJustFired with 40ms debounce),
+        //   with real weapon FireInterval fallback only if bulletTrack is unavailable.
         static uint32_t s_silentHeadPhase = 50;
         static int s_silentRolledPos = 0;
-        static bool s_silentWasFiring = false;
-        static int s_silentHoldFrames = 0;
+        static bool s_silentHasPendingRoll = false;
+        static uint32_t s_lastHeadPct = 100;
+        static uint64_t s_lastShotAdvanceUS = 0;
+        static uint64_t s_lastBulletAdvanceUS = 0;
+        const uint64_t nowUS = SilentMonotonicMs() * 1000ULL;
+
+        auto rollNextSilentPos = [&](uint32_t headPct) {
+            uint32_t nextPhase = s_silentHeadPhase;
+            const bool isHead = SilentAimPolicy::Head(headPct, s_silentHeadPhase, nextPhase);
+            s_silentHeadPhase = nextPhase;
+            s_silentRolledPos = isHead ? 0 : 2;
+            s_silentHasPendingRoll = true;
+        };
+
+        auto readFireIntervalUS = [&](uint64_t pawn) -> uint64_t {
+            float sec = 0.13f;
+            const uint64_t w = SilentAimWeapon::OnHand(
+                pawn,
+                [](uint64_t a, auto &v) { return SilentReadAny(a, v); },
+                [](uint64_t a) { return isVaildPtr(a); });
+            if (isVaildPtr(w) && kWeaponRepItem != 0 && kRepFireInterval != 0) {
+                const uint64_t rep = ReadAddr<uint64_t>(w + kWeaponRepItem);
+                if (isVaildPtr(rep)) {
+                    const float raw = ReadAddr<float>(rep + kRepFireInterval);
+                    if (std::isfinite(raw) && raw >= 0.06f && raw <= 0.45f) {
+                        sec = raw;
+                    }
+                }
+            }
+            return (uint64_t)(sec * 1000000.0f);
+        };
+
         int silentPosMode = aimPosition;
         if (aimPosition == 0) {
             const uint32_t headPct = SilentAimPolicy::HeadPercent(headshotRate);
             if (headPct >= 100u) {
                 silentPosMode = 0;
+                s_silentHasPendingRoll = false;
+                s_lastHeadPct = headPct;
             } else if (headPct == 0u) {
                 silentPosMode = 2;
+                s_silentHasPendingRoll = false;
+                s_lastHeadPct = headPct;
             } else {
-                const bool newShotEdge = (isFiring && !s_silentWasFiring) || bulletJustFired;
-                if (isFiring) s_silentHoldFrames++;
-                else s_silentHoldFrames = 0;
-                if (newShotEdge || s_silentHoldFrames >= 5) {
-                    s_silentHoldFrames = 0;
-                    uint32_t nextPhase = s_silentHeadPhase;
-                    const bool isHead = SilentAimPolicy::Head(headPct, s_silentHeadPhase, nextPhase);
-                    s_silentHeadPhase = nextPhase;
-                    s_silentRolledPos = isHead ? 0 : 2;
+                if (!s_silentHasPendingRoll || headPct != s_lastHeadPct) {
+                    s_lastHeadPct = headPct;
+                    rollNextSilentPos(headPct);
+                }
+                if (bulletJustFired) {
+                    if ((nowUS - s_lastShotAdvanceUS) >= 40000ULL) {
+                        rollNextSilentPos(headPct);
+                        s_lastShotAdvanceUS = nowUS;
+                    }
+                    s_lastBulletAdvanceUS = nowUS;
+                } else if (isFiring) {
+                    const uint64_t intervalUS = readFireIntervalUS(myPawnObject);
+                    if ((nowUS - s_lastBulletAdvanceUS) >= intervalUS &&
+                        (nowUS - s_lastShotAdvanceUS) >= intervalUS) {
+                        rollNextSilentPos(headPct);
+                        s_lastShotAdvanceUS = nowUS;
+                    }
                 }
                 silentPosMode = s_silentRolledPos;
             }
+        } else {
+            s_silentHasPendingRoll = false;
         }
-        s_silentWasFiring = isFiring;
 
         Vector3 silentBone = ResolveSilentAimWorldPos(bestTarget, silentPosMode);
         if (!IsZeroVec(silentBone) && bestDistance >= 0.15f) {
@@ -8193,10 +8237,18 @@ static void EspEmitStatusLine(void) {
                 AimSyncFireHit(myPawnObject, fromNow, silentBone);
             }
 
-            // Vẽ Line to Target từ tâm màn hình vào đúng bone đang ngắm/bắn của Silent Aim khi bật FOV & Line to Target
+            // Keep Line to Target anchored to the stable cached target bone synchronized
+            // with this frame's matrixData (no per-shot Head<->Chest jumping or uncached bone jitter).
             if (isAimTargetLine && isShowFovCircle && stats.aimAssistPath) {
+                const int linePosMode = (aimPosition == 0)
+                    ? ((SilentAimPolicy::HeadPercent(headshotRate) == 0u) ? 2 : 0)
+                    : aimPosition;
+                Vector3 lineBone = GetAimTargetPosMode(bestTarget, linePosMode, bestDistance);
+                if (IsZeroVec(lineBone) || !looksLikeWorldPos(lineBone)) {
+                    lineBone = silentBone;
+                }
                 Vector3 w2sTargetBone = WorldToScreenLayer(
-                    silentBone, matrixData,
+                    lineBone, matrixData,
                     (float)matrixVpWidth, (float)matrixVpHeight,
                     (float)viewWidth, (float)viewHeight);
                 if (std::isfinite(w2sTargetBone.x) && std::isfinite(w2sTargetBone.y) &&
