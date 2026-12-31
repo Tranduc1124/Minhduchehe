@@ -3932,6 +3932,7 @@ static float g_aaSavedNfk  = 0.f;
 static bool  g_aaLegitBoostActive = false;
 
 void update_aim_assist_legit_tuning(bool enable) {
+    if (isKillGameAA) enable = false;
     if (enable == g_aaLegitBoostActive) return;
     if (Moudule_Base == (uint64_t)-1 || Moudule_Base == 0 || !isVaildPtr(Moudule_Base)) {
         g_aaLegitBoostActive = false;
@@ -5707,6 +5708,9 @@ static void EspEmitStatusLine(void) {
     if (!iAmAlive) {
         SilentAimClearTarget();
         AimLockClear();
+        if (!isKillGameAA) {
+            DisableGameDefaultAimAssist(isVaildPtr(myPawnObject) ? myPawnObject : 0, false);
+        }
     }
 
     // Speed — Brutal run scale (slider) + menu Speed.
@@ -5806,8 +5810,7 @@ static void EspEmitStatusLine(void) {
 
         bool actualFastReload = isFastReload && (fastReloadSpeed > 1.0f);
         EnableFastReload(myPawnObject, actualFastReload, fastReloadSpeed);
-        const bool anyCustomAimOn = (isAimbot || isAimAssist || isAimLegit);
-        DisableGameDefaultAimAssist(myPawnObject, isKillGameAA && anyCustomAimOn);
+        DisableGameDefaultAimAssist(myPawnObject, isKillGameAA);
 
         // DIAG (once per 5s): confirm the cheat apply-path is actually running.
         {

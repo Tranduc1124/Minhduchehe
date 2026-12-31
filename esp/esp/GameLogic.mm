@@ -446,6 +446,7 @@ enum : int32_t {
 // FreeFire SIGSEGV (bad ptr ~0x100000000) after writing m_AimAssist+0x10..0x40.
 // Save originals so wall-off restore can put vanilla AA back (without this,
 // Aim Behind Wall ON zeroed strength forever → aimbot/assist felt broken after OFF).
+static uint64_t g_savedAaStaticsAddr = 0;
 static float g_savedAaStaticA = 1.0f;
 static float g_savedAaStaticB = 1.0f;
 static bool g_aaStaticsSaved = false;
@@ -484,67 +485,100 @@ static void SoftZeroAimAssistStrength(void) {
 
     float a = ReadAddr<float>(statics + kAaStaticKnolgmjlcef);
     float b = ReadAddr<float>(statics + kAaStaticNfkcllpalej);
-    // Save first non-zero values we see in a disable session.
-    if (!g_aaStaticsSaved) {
-        if (a > 0.001f && a < 100.0f) g_savedAaStaticA = a;
-        if (b > 0.001f && b < 100.0f) g_savedAaStaticB = b;
-        // Fallback if already zeroed by a previous session without restore.
-        if (g_savedAaStaticA <= 0.001f) g_savedAaStaticA = 1.0f;
-        if (g_savedAaStaticB <= 0.001f) g_savedAaStaticB = 1.0f;
+    if (!g_aaStaticsSaved || g_savedAaStaticsAddr != statics) {
+        g_savedAaStaticsAddr = statics;
+        g_savedAaStaticA = (isfinite(a) && a > 0.001f && a < 100.0f) ? a : 1.0f;
+        g_savedAaStaticB = (isfinite(b) && b > 0.001f && b < 100.0f) ? b : 1.0f;
         g_aaStaticsSaved = true;
     }
 
-    WriteAddr<float>(statics + kAaStaticKnolgmjlcef, 0.0f);
-    WriteAddr<float>(statics + kAaStaticNfkcllpalej, 0.0f);
+    if (!isfinite(a) || fabsf(a) >= 1e-6f) {
+        WriteAddr<float>(statics + kAaStaticKnolgmjlcef, 0.0f);
+    }
+    if (!isfinite(b) || fabsf(b) >= 1e-6f) {
+        WriteAddr<float>(statics + kAaStaticNfkcllpalej, 0.0f);
+    }
     g_aaStaticsZeroed = true;
 }
 
 static void SoftRestoreAimAssistStrength(void) {
     if (!g_aaStaticsZeroed && !g_aaStaticsSaved) return;
     uint64_t statics = ResolveAimAssistStatics();
-    if (!statics) return;
+    if (!statics) statics = g_savedAaStaticsAddr;
+    if (!isVaildPtr(statics)) return;
 
     float a = g_aaStaticsSaved ? g_savedAaStaticA : 1.0f;
     float b = g_aaStaticsSaved ? g_savedAaStaticB : 1.0f;
-    if (a <= 0.001f || a > 100.0f) a = 1.0f;
-    if (b <= 0.001f || b > 100.0f) b = 1.0f;
+    if (!isfinite(a) || a <= 0.001f || a > 100.0f) a = 1.0f;
+    if (!isfinite(b) || b <= 0.001f || b > 100.0f) b = 1.0f;
     WriteAddr<float>(statics + kAaStaticKnolgmjlcef, a);
     WriteAddr<float>(statics + kAaStaticNfkcllpalej, b);
     g_aaStaticsZeroed = false;
     g_aaStaticsSaved = false;
+    g_savedAaStaticsAddr = 0;
 }
 
-// Player.FGEAKHHPKCC (EAimAssist) dump: AllOn=0, OffOnSighting=1, AllOff=2.
-// Writing the enum kills default chest magnet without stomping m_AimAssist object layout
-// (object float spray crashed at 0x100000000). Keep pointers non-null.
+// Player.AEMKEONCNGA (EAimAssist enum): AllOn=0, OffOnSighting=1, AllOff=2.
+static uint64_t g_aaModeTargetPawn = 0;
 static int32_t g_savedEAimAssistMode = kEAimAssistAllOn;
 static bool g_eAimAssistModeSaved = false;
 static bool g_defaultAADisabled = false;
 
+static inline bool ReadValidatedEAimAssistSlot(uint64_t localPlayerPawn, uint64_t modeOff, int32_t &outMode) {
+    if (!isVaildPtr(localPlayerPawn) || modeOff == 0) return false;
+    uint64_t qVal = ReadAddr<uint64_t>(localPlayerPawn + modeOff);
+    // Reject pointer-like 64-bit values to guarantee we never clobber an object reference.
+    if (isVaildPtr(qVal)) return false;
+    int32_t mode = (int32_t)(qVal & 0xFFFFFFFFULL);
+    if (mode < kEAimAssistAllOn || mode > kEAimAssistAllOff) return false;
+    outMode = mode;
+    return true;
+}
+
 void ResetGameLogicProcessState(void) {
+    g_savedAaStaticsAddr = 0;
     g_aaStaticsSaved = false;
     g_aaStaticsZeroed = false;
+    g_aaModeTargetPawn = 0;
+    g_savedEAimAssistMode = kEAimAssistAllOn;
     g_eAimAssistModeSaved = false;
     g_defaultAADisabled = false;
 }
 
 void DisableGameDefaultAimAssist(uint64_t localPlayerPawn, bool disable) {
-    if (!isVaildPtr(localPlayerPawn)) return;
-
-    // CRITICAL (FF 1.134.1): Never write int32_t to localPlayerPawn + kEAimAssistMode (0x660).
-    // 0x660 was a 1.132.1 Player offset; in 1.134.1 Player fields shifted, so writing int32_t(2)
-    // to localPlayerPawn + 0x660 corrupts the low 32 bits of a Player field/pointer and crashes
-    // FreeFire during match teardown or match entry. Only soft-zero the AimAssist statics.
+    const uint64_t modeOff = kEAimAssistMode;
     if (disable) {
         SoftZeroAimAssistStrength();
+        int32_t curMode = kEAimAssistAllOn;
+        if (ReadValidatedEAimAssistSlot(localPlayerPawn, modeOff, curMode)) {
+            if (!g_eAimAssistModeSaved || g_aaModeTargetPawn != localPlayerPawn) {
+                g_aaModeTargetPawn = localPlayerPawn;
+                g_savedEAimAssistMode = (curMode != kEAimAssistAllOff) ? curMode : kEAimAssistAllOn;
+                g_eAimAssistModeSaved = true;
+            }
+            if (curMode != kEAimAssistAllOff) {
+                WriteAddr<int32_t>(localPlayerPawn + modeOff, kEAimAssistAllOff);
+            }
+        }
         g_defaultAADisabled = true;
         return;
     }
 
-    // Restore when custom aimbot/assist is fully off.
     if (g_defaultAADisabled || g_aaStaticsZeroed || g_aaStaticsSaved) {
         SoftRestoreAimAssistStrength();
     }
+    if (g_eAimAssistModeSaved && isVaildPtr(localPlayerPawn) && g_aaModeTargetPawn == localPlayerPawn) {
+        int32_t curMode = kEAimAssistAllOn;
+        if (ReadValidatedEAimAssistSlot(localPlayerPawn, modeOff, curMode)) {
+            int32_t restoreMode = (g_savedEAimAssistMode >= kEAimAssistAllOn && g_savedEAimAssistMode <= kEAimAssistAllOff)
+                ? g_savedEAimAssistMode : kEAimAssistAllOn;
+            if (curMode != restoreMode) {
+                WriteAddr<int32_t>(localPlayerPawn + modeOff, restoreMode);
+            }
+        }
+    }
+    g_aaModeTargetPawn = 0;
+    g_savedEAimAssistMode = kEAimAssistAllOn;
     g_defaultAADisabled = false;
     g_eAimAssistModeSaved = false;
 }
