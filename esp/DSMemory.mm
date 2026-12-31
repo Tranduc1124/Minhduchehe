@@ -604,7 +604,7 @@ uint64_t ds_translate_page(uint64_t page_va) {
 // finishes, which turns the interval between noticing a dead mapping from six seconds
 // into one cycle -- a couple of hundred milliseconds -- at a cost that is a few
 // hundred kernel reads per frame against the ~17,000 the render loop already makes.
-#define DS_VMO_SWEEP_PER_TICK 12
+#define DS_VMO_SWEEP_PER_TICK 32
 #define DS_VMO_SNAP_MAX       16384
 // Backoff before restarting after the map could not be read at all, so a torn or
 // absent map does not become a kread per frame.
@@ -630,6 +630,8 @@ static uint32_t   g_vmoLiveEpochMs = 0;  // when the live buffer finished, for t
 static uint32_t   g_vmoFill       = 0;
 static uint32_t   g_vmoTotal      = 0;
 static uint64_t   g_vmoCursor     = 0;   // 0 means not currently walking
+static uint64_t   g_vmoWalkHdr    = 0;
+static uint64_t   g_vmoWalkStartMs = 0;
 static bool       g_vmoHaveLive   = false;
 
 static struct {
@@ -687,7 +689,7 @@ static int32_t     g_pageIndex[DS_PAGE_CACHE_SLOTS][DS_PAGE_INDEX_WAYS];
 // full kernel vm_map walks repeatedly on every frame.
 #define DS_NEG_BUCKETS 512
 #define DS_NEG_WAYS    4
-#define DS_NEG_TTL_MS  750ULL
+#define DS_NEG_TTL_MS  250ULL
 typedef struct {
     uint64_t pageVA;
     uint64_t failMs;
@@ -1066,16 +1068,26 @@ static bool ds_vmo_walk_tick(uint64_t nowMs) {
             }
             return false;
         }
-        g_vmoTotal  = nentries;
-        g_vmoFill   = 0;
-        g_vmoCursor = kread_ptr(hdr + off_vm_map_header_links_next);
-        if (!K(g_vmoCursor)) return false;
+        g_vmoTotal      = nentries;
+        g_vmoFill       = 0;
+        g_vmoWalkHdr    = hdr;
+        g_vmoWalkStartMs = nowMs;
+        g_vmoCursor     = kread_ptr(hdr + off_vm_map_header_links_next);
+        if (!K(g_vmoCursor) || g_vmoCursor == g_vmoWalkHdr) {
+            g_vmoCursor = 0;
+            g_vmoWalkHdr = 0;
+            return false;
+        }
     }
 
     const int build = 1 - g_vmoLive;
     DSVmoRange *a = g_vmoSnap[build];
     for (uint32_t n = 0; n < DS_VMO_SWEEP_PER_TICK; n++) {
         if (g_vmoFill >= g_vmoTotal) break;
+        if (g_vmoCursor == g_vmoWalkHdr) {
+            g_vmoTotal = g_vmoFill;
+            break;
+        }
         if (!K(g_vmoCursor) || (g_vmoCursor & 0x7ULL) != 0 || !is_kaddr_valid(g_vmoCursor + E_START)) break;
         uint64_t s = kread64(g_vmoCursor + E_START);
         uint64_t e = kread64(g_vmoCursor + E_END);
@@ -1136,10 +1148,11 @@ static void ds_vmo_publish_and_judge(uint64_t nowMs) {
     // Publishing g_vmoLive here is what makes it the buffer every lookup answers from.
     g_vmoLive       = build;
     g_vmoLiveCount  = g_vmoFill;
-    g_vmoLiveEpochMs = (uint32_t)nowMs;
+    g_vmoLiveEpochMs = (uint32_t)(g_vmoWalkStartMs ? g_vmoWalkStartMs : nowMs);
     g_vmoHaveLive   = true;
     g_vmoFill       = 0;
     g_vmoCursor     = 0;   // next tick starts the following pass
+    g_vmoWalkHdr    = 0;
     // Evict negative-cache slots only when expired or when the fresh snapshot
     // shows backing state changed; still-unmapped slots keep shielding misses.
     for (int nb = 0; nb < DS_NEG_BUCKETS; nb++) {
@@ -1439,7 +1452,7 @@ static inline uint64_t ds_page_hit(int i, uint64_t wantVA) {
 }
 
 static uint64_t ds_page_local(uint64_t pageVA) {
-    if (pageVA < 0x100000000ULL || pageVA >= 0x0000008000000000ULL) return 0;
+    if (pageVA < 0x100000000ULL || pageVA >= 0x0000800000000000ULL) return 0;
     ds_lock();
 
     // Cache hits are served before the degrade gate is even looked at, and that
@@ -1501,12 +1514,6 @@ static uint64_t ds_page_local(uint64_t pageVA) {
     bool snapKnown = false;
     uint64_t snapStart = 0, snapEnd = 0, snapEntry = 0;
     const uint64_t snapObj = ds_vmo_lookup_entry(pageVA, &snapKnown, &snapStart, &snapEnd, &snapEntry);
-    if (snapKnown && snapObj == 0) {
-        g_dsDeadAddrMissCount++;
-        ds_neg_cache_set_locked(pageVA, missNowMs, DS_NEG_TTL_MS, 0);
-        ds_unlock();
-        return 0;
-    }
 
     // Prefer an empty slot. Otherwise evict the genuinely coldest one.
     //
@@ -1800,6 +1807,8 @@ void ds_detach(void) {
     g_consecutiveMapFailures = 0;
     g_degraded = false;
     g_vmoCursor = 0;
+    g_vmoWalkHdr = 0;
+    g_vmoWalkStartMs = 0;
     g_vmoFill = 0;
     g_vmoTotal = 0;
     g_vmoHaveLive = false;
@@ -1837,7 +1846,7 @@ bool ds_read_uncached(uint64_t va, void *buf, size_t len) {
     }
 
     const uint64_t pageVA = va & ~((uint64_t)PAGE_SIZE - 1);
-    if (pageVA < 0x100000000ULL || pageVA >= 0x0000008000000000ULL) return false;
+    if (pageVA < 0x100000000ULL || pageVA >= 0x0000800000000000ULL) return false;
     const size_t off = (size_t)(va - pageVA);
     if (off + len > (size_t)PAGE_SIZE) return false;
 
@@ -1878,6 +1887,8 @@ void ds_flush_page_cache(void) {
     g_degraded = false;
     g_consecutiveMapFailures = 0;
     g_vmoCursor = 0;
+    g_vmoWalkHdr = 0;
+    g_vmoWalkStartMs = 0;
     g_vmoFill = 0;
     g_vmoTotal = 0;
     g_vmoHaveLive = false;

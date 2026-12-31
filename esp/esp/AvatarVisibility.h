@@ -7,7 +7,7 @@ namespace AvatarVisibility {
 // Renderer visibility (UmaAvatarSimple.IsVisible at +0x109 in FFVN 1.135.1).
 // Eliminates unspawned pool dummies, hidden corpses, and spectator clones in playerDict
 // without dereferencing read-only global-metadata klass->name/namespaze pages on every frame.
-enum class CheckResult { Visible, Hidden, ReadError };
+enum class CheckResult { Visible, Culled, Hidden, ReadError };
 
 template<class Reader, class Valid>
 CheckResult Check(uint64_t player, Reader read, Valid valid,
@@ -35,7 +35,7 @@ CheckResult Check(uint64_t player, Reader read, Valid valid,
 
     if (avatarVisibleOff != 0) {
         if (!read(avatar + avatarVisibleOff, &visible, sizeof(visible))) return CheckResult::ReadError;
-        if (visible != 1) return CheckResult::Hidden;
+        if (visible != 1) return CheckResult::Culled;
     }
     return CheckResult::Visible;
 }

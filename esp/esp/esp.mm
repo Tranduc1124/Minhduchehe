@@ -1072,7 +1072,33 @@ static uint64_t g_silentCachedWeapon = 0;
 static uint64_t g_silentCachedHandler = 0;
 static uint64_t g_silentCachedInfoOff = 0;
 static std::atomic<uint64_t> g_verifiedCGKJLKPMGDJKlass{0};
+static std::atomic<uint64_t> g_verifiedHitInfoKlassAlt{0};
 static std::atomic<uint64_t> g_rejectedInfoKlass{0};
+
+static inline bool SilentIsVerifiedInfoKlass(uint64_t klass) {
+    if (!klass) return false;
+    return klass == g_verifiedCGKJLKPMGDJKlass.load(std::memory_order_relaxed) ||
+           klass == g_verifiedHitInfoKlassAlt.load(std::memory_order_relaxed);
+}
+
+static inline void SilentRecordVerifiedInfoKlass(uint64_t klass) {
+    if (!klass) return;
+    const uint64_t a = g_verifiedCGKJLKPMGDJKlass.load(std::memory_order_relaxed);
+    if (a == 0) {
+        g_verifiedCGKJLKPMGDJKlass.store(klass, std::memory_order_relaxed);
+    } else if (a != klass) {
+        g_verifiedHitInfoKlassAlt.store(klass, std::memory_order_relaxed);
+    }
+}
+
+extern bool isWeaponDispersionZero;
+extern bool Norecoil;
+
+static inline void ZeroWeaponScatterForAim(uint64_t localPawn) {
+    if ((isWeaponDispersionZero || Norecoil) && isVaildPtr(localPawn)) {
+        ApplyWeaponDispersionControl(0, localPawn, true);
+    }
+}
 static std::atomic<uint64_t> g_lastProbedInfoKlass{0};
 static std::atomic<uint64_t> g_lastProbedInfoKlassMs{0};
 
@@ -1083,10 +1109,8 @@ static inline uint64_t SilentMonotonicMs(void) {
     return (mach_absolute_time() * s_tb.numer / s_tb.denom) / 1000000ULL;
 }
 
-// Reads HandlerInfo (+0x00) Il2CppClass* header:
-// - Match ("JNHPMNJDKEN" / "CGKJLKPMGDJ"): cache and mark verified.
-// - Confirmed Mismatch: cache rejection and return false to block wrong-class writes.
-// - Unreadable metadata page: permit ownership-proven callers while pointer guards hold.
+// Reads HandlerInfo (+0x00) Il2CppClass* header and strictly requires a confirmed
+// JNHPMNJDKEN / CGKJLKPMGDJ metadata match before authorizing any write.
 static inline bool SilentInspectInfoClass(uint64_t aimingInfo,
                                           uint64_t &outKlass,
                                           bool &outNameVerified) {
@@ -1097,8 +1121,7 @@ static inline bool SilentInspectInfoClass(uint64_t aimingInfo,
     if (!isVaildPtr(klass)) return false;
     outKlass = klass;
 
-    const uint64_t verified = g_verifiedCGKJLKPMGDJKlass.load(std::memory_order_relaxed);
-    if (verified != 0 && klass == verified) {
+    if (SilentIsVerifiedInfoKlass(klass)) {
         outNameVerified = true;
         return true;
     }
@@ -1115,16 +1138,15 @@ static inline bool SilentInspectInfoClass(uint64_t aimingInfo,
         g_lastProbedInfoKlassMs.store(nowMs, std::memory_order_relaxed);
         const SilentClassCheckResult chk = SilentCheckAnyHitInfoClass(klass + 0x10);
         if (chk == SilentClassCheckResult::Match) {
-            g_verifiedCGKJLKPMGDJKlass.store(klass, std::memory_order_relaxed);
+            SilentRecordVerifiedInfoKlass(klass);
             outNameVerified = true;
             return true;
         }
         if (chk == SilentClassCheckResult::Mismatch) {
             g_rejectedInfoKlass.store(klass, std::memory_order_relaxed);
-            return false;
         }
     }
-    return true;
+    return false;
 }
 
 // ============================================================
@@ -1324,10 +1346,7 @@ static inline bool SilentRewriteInfoSpan(const DSDirectSpan &spanI,
                                          uint64_t expectedInfoKlass,
                                          const SilentAimDirection::Point &targetPt,
                                          const SilentAimDirection::Point &fallbackOrigin) {
-    const uint64_t verified = g_verifiedCGKJLKPMGDJKlass.load(std::memory_order_relaxed);
-    const uint64_t rejected = g_rejectedInfoKlass.load(std::memory_order_relaxed);
-    if (!spanI.valid() || !expectedInfoKlass || expectedInfoKlass == rejected) return false;
-    if (verified != 0 && expectedInfoKlass != verified) return false;
+    if (!spanI.valid() || !SilentIsVerifiedInfoKlass(expectedInfoKlass)) return false;
     const uint64_t curKlass = spanI.read<uint64_t>(0);
     if (curKlass != expectedInfoKlass) return false;
 
@@ -1385,7 +1404,7 @@ static inline bool SilentDirectRewritePinned(const DSDirectSpan &spanH,
     if (!spanH.valid() || !spanI.valid() || !expectedInfoKlass) return false;
     const uint64_t curWeapon = spanH.read<uint64_t>(SilentAimWeapon::HandlerWeapon);
     if (curWeapon != expectedWeapon) return false;
-    if (infoFieldOff <= 0x38) {
+    if (infoFieldOff >= 0x18 && infoFieldOff + 8 <= spanH.len) {
         const uint64_t curInfo = spanH.read<uint64_t>(infoFieldOff);
         if (curInfo != expectedInfoVA) return false;
     }
@@ -1681,12 +1700,13 @@ static void SilentAimThread(uint64_t localPlayer) {
                 }
 
                 if (isVaildPtr(curW) && isVaildPtr(curH)) {
-                    if (curH != pinnedHandlerVA || curW != pinnedWeaponVA || !spanH.valid()) {
+                    const size_t wantHSpan = (curIOff >= 0x40 && curIOff <= 0x300) ? (size_t)(curIOff + 8) : 0x40;
+                    if (curH != pinnedHandlerVA || curW != pinnedWeaponVA || !spanH.valid() || spanH.len < wantHSpan) {
                         spanH.unpin();
                         unpinInfo();
                         pinnedHandlerVA = 0;
                         pinnedWeaponVA = 0;
-                        if (spanH.pin(curH, 0x40)) {
+                        if (spanH.pin(curH, wantHSpan)) {
                             pinnedHandlerVA = curH;
                             pinnedWeaponVA  = curW;
                         }
@@ -1776,17 +1796,14 @@ static void SilentAimThread(uint64_t localPlayer) {
                                 handlerLost = true;
                                 break;
                             }
-                            if (pinnedInfoOff <= 0x38) {
+                            if (pinnedInfoOff >= 0x18 && pinnedInfoOff + 8 <= spanH.len) {
                                 const uint64_t liveInfo = spanH.read<uint64_t>(pinnedInfoOff);
                                 if (liveInfo != pinnedInfoVA) {
-                                    const uint64_t verifiedK = g_verifiedCGKJLKPMGDJKlass.load(std::memory_order_relaxed);
-                                    const uint64_t rejectedK = g_rejectedInfoKlass.load(std::memory_order_relaxed);
                                     if (!isVaildPtr(liveInfo)) {
                                         // Cleared between shots; keep existing verified pin intact.
                                     } else if (spanI.rebindSamePage(liveInfo, 0x60)) {
                                         const uint64_t newKlass = spanI.read<uint64_t>(0);
-                                        if (isVaildPtr(newKlass) && newKlass != rejectedK &&
-                                            (verifiedK == 0 || newKlass == verifiedK)) {
+                                        if (SilentIsVerifiedInfoKlass(newKlass)) {
                                             pinnedInfoVA = liveInfo;
                                             pinnedInfoKlass = newKlass;
                                         } else {
@@ -1817,8 +1834,6 @@ static void SilentAimThread(uint64_t localPlayer) {
                         }
 
                         if (spanPHits.valid()) {
-                            const uint64_t verifiedK = g_verifiedCGKJLKPMGDJKlass.load(std::memory_order_relaxed);
-                            const uint64_t rejectedK = g_rejectedInfoKlass.load(std::memory_order_relaxed);
                             for (int si = 0; si < 2; si++) {
                                 if (!hitSlots[si].span.valid() || hitSlots[si].klass == 0) continue;
                                 if (ds_direct_epoch() != hitSlots[si].span.epoch) {
@@ -1831,8 +1846,7 @@ static void SilentAimThread(uint64_t localPlayer) {
                                 } else if (isVaildPtr(liveSlotVA) && liveSlotVA != pinnedInfoVA &&
                                            hitSlots[si].span.rebindSamePage(liveSlotVA, 0x60)) {
                                     const uint64_t newKlass = hitSlots[si].span.read<uint64_t>(0);
-                                    if (isVaildPtr(newKlass) && newKlass != rejectedK &&
-                                        (verifiedK == 0 || newKlass == verifiedK)) {
+                                    if (SilentIsVerifiedInfoKlass(newKlass)) {
                                         hitSlots[si].va = liveSlotVA;
                                         hitSlots[si].klass = newKlass;
                                         SilentRewriteInfoSpan(hitSlots[si].span, hitSlots[si].klass, targetPt, fallbackPt);
@@ -1869,8 +1883,7 @@ static void SilentAimThread(uint64_t localPlayer) {
                     continue;
                 }
 
-                // Cooperative yield without XNU timer-coalesced sleep latency when target is active.
-                sched_yield();
+                usleep(250);
                 continue;
             }
 
@@ -1879,7 +1892,7 @@ static void SilentAimThread(uint64_t localPlayer) {
                 SilentForcePrimary(lp, cachedFromNow, targetPos, /*verifyActiveWeapon=*/true);
             }
             forceResolveNow = true;
-            sched_yield();
+            usleep(250);
             continue;
         } else {
             unpinAll();
@@ -2547,6 +2560,7 @@ bool isEspBot = NO; bool isWeapon = NO; bool isCount = YES;
 bool isAlert360 = NO; 
 bool isAlertNum = NO; 
 bool Norecoil = NO;
+bool isWeaponDispersionZero = NO;
 bool isSpeed = NO;           // PlayerAttributes.RunSpeedUpScale boost
 float speedvalue = 1.0f;     // Brutal run scale when Norecoil ON (pref BrutalSpeed)
 float moveSpeedScale = 1.0f; // Speed multiplier (1.0 = off/normal)
@@ -4216,6 +4230,8 @@ void ESPSyncFromPrefs(void) {
 
     isFastReload = ESPPrefsBool(MD_OBF_STR("FastReload"), NO);
     fastReloadSpeed = ESPPrefsFloat(MD_OBF_STR("FastReloadSpeed"), 1.0f);
+    isWeaponDispersionZero = ESPPrefsBool(MD_OBF_STR("WeaponDispersionZero"), NO);
+    Norecoil = ESPPrefsBool(MD_OBF_STR("Norecoil"), NO);
     // Legacy: force-off removed InstantHeal / Fast Weapon Switch prefs.
     if (ESPPrefsBool(MD_OBF_STR("InstantHeal"), NO)) ESPPrefsSetBool(MD_OBF_STR("InstantHeal"), NO);
     if (ESPPrefsBool(MD_OBF_STR("FastWeaponSwitch"), NO)) ESPPrefsSetBool(MD_OBF_STR("FastWeaponSwitch"), NO);
@@ -4979,9 +4995,9 @@ static inline uint64_t ESPPhaseNowUS(void) {
             s_appAimR = aimAssistR; s_appAimG = aimAssistG; s_appAimB = aimAssistB;
         }
 
-        // Keep frame alive when Brutal needs work (ON, still patched, or has saved addrs to restore).
+        // Keep frame alive when Brutal/Dispersion needs work (ON, still patched, or has saved addrs to restore).
         // Critical: user turns Brutal OFF after leave → must NOT early-return before restore.
-        const bool brutalNeedsFrame = Norecoil || g_brutalPatched.load() || g_brutalHasAddrs.load();
+        const bool brutalNeedsFrame = isWeaponDispersionZero || Norecoil || g_brutalPatched.load() || g_brutalHasAddrs.load();
         if (!isESP && !isESP2 && !isAimbot && !isAimAssist && !isAimSilent && !isSpeed && !brutalNeedsFrame) {
             [self clearAllContent];
             if (!self.hidden) self.hidden = YES;
@@ -5777,6 +5793,11 @@ static void EspEmitStatusLine(void) {
         if (pid > 0) task_for_pid(mach_task_self(), pid, &g_target_task);
     }
 
+    const bool wantDispersionZero = (isWeaponDispersionZero || Norecoil);
+    if (!wantDispersionZero) {
+        ApplyWeaponDispersionControl(matchGame, myPawnObject, false);
+    }
+
     if (iAmAlive) {
         static uint64_t rainbowPtrs[7] = {0};
         static NSString *cachedCustomName = nil;
@@ -5810,6 +5831,9 @@ static void EspEmitStatusLine(void) {
 
         bool actualFastReload = isFastReload && (fastReloadSpeed > 1.0f);
         EnableFastReload(myPawnObject, actualFastReload, fastReloadSpeed);
+        if (wantDispersionZero) {
+            ApplyWeaponDispersionControl(matchGame, myPawnObject, true);
+        }
         DisableGameDefaultAimAssist(myPawnObject, isKillGameAA);
 
         // DIAG (once per 5s): confirm the cheat apply-path is actually running.
@@ -6306,8 +6330,14 @@ static void EspEmitStatusLine(void) {
             c.maxHP = snapMaxHP;
         } else {
             hpReadOk = get_CurHPOk(PawnObject, &c.curHP);
-            maxReadOk = false;
-            c.maxHP = 0;
+            maxReadOk = get_MaxHPOk(PawnObject, &c.maxHP);
+            if (!maxReadOk && c.lastGoodMaxHP > 0) {
+                c.maxHP = c.lastGoodMaxHP;
+                maxReadOk = true;
+            }
+            if (!maxReadOk) {
+                c.maxHP = 0;
+            }
         }
         c.isKnocked = get_IsKnockedDown(PawnObject, hpReadOk ? c.curHP : -1);
         c.frame     = g_cacheFrameCounter;
@@ -6568,15 +6598,12 @@ static void EspEmitStatusLine(void) {
             [](uint64_t a, void *p, size_t n) { return _read((long)a, p, (int)n); },
             [](uint64_t a) { return isVaildPtr(a); },
             avatarMgrOff, avatarRecOff, avatarObjOff, avatarVisOff);
-        bool avatarVis = (visRes == AvatarVisibility::CheckResult::Visible);
+        bool avatarVis = (visRes == AvatarVisibility::CheckResult::Visible ||
+                          visRes == AvatarVisibility::CheckResult::Culled);
         if (!avatarVis && !isKnocked && !treatAsVehicle) {
             if (visRes == AvatarVisibility::CheckResult::ReadError && canHold && c.avatarVisOk) {
                 avatarVis = true;
                 pawnRemembered = true;
-            } else if (visRes == AvatarVisibility::CheckResult::Hidden) {
-                markGhostDead(30);
-                rej.noAnchor++;
-                continue;
             } else {
                 esp_count_drop(PawnObject);
                 rej.noAnchor++;
@@ -8284,6 +8311,7 @@ static void EspEmitStatusLine(void) {
                 //   Wall-ON  → allow dir rewrite on real shot.
                 //   Wall-OFF → no spoof (camera LookAt still works).
                 if (!useSilent && fireWindow && didLook && bestTarget != 0) {
+                    ZeroWeaponScatterForAim(myPawnObject);
                     Vector3 fromNow = AimCameraOrigin(myPawnObject, myLocation);
                     // Fire-dir spoof follows AimPos (Head/Neck/Body) — do not force skull.
                     Vector3 hit = ResolveSilentAimWorldPos(bestTarget, aimPosition);
