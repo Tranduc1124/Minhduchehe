@@ -103,10 +103,14 @@ static uint64_t g_sbPanelShadowWrap = 0;
 static uint64_t g_sbPanelView = 0;
 static uint64_t g_sbPanelBlur = 0;
 static uint64_t g_sbPanelHeader = 0;
+static uint64_t g_sbHeaderGrip = 0;
 static uint64_t g_sbHeaderTitle = 0;
 static uint64_t g_sbCloseBtn = 0;
 static uint64_t g_sbSidebar = 0;
 static uint64_t g_sbTabBtns[SBMenuTabCount] = { 0, 0, 0 };
+static uint64_t g_sbIconPanObj = 0;
+static uint64_t g_sbHeaderPanObj = 0;
+static uint64_t g_sbSidebarPanObj = 0;
 
 // Per-tab cached scroll containers (pre-built incrementally while idle, switched via setHidden:).
 static uint64_t g_sbTabScrolls[SBMenuTabCount] = { 0, 0, 0 };
@@ -160,6 +164,7 @@ static uint64_t g_sbInvokeSel = 0;
 static SBMFastPan g_iconPan = { 0 };
 static SBMFastPan g_headerPan = { 0 };
 static BOOL g_loggedPanOnce = NO;
+static BOOL g_loggedPanelPanOnce = NO;
 
 static SBControlBinding g_bindings[SB_MAX_BINDINGS];
 static int g_bindingCount = 0;
@@ -1104,6 +1109,9 @@ static void sbm_refresh_theme_and_sidebar_locked(void) {
     if (r_is_objc_ptr(g_sbHeaderTitle)) {
         sbm_set_label_color_obj(g_sbHeaderTitle, tc->textColor);
     }
+    if (r_is_objc_ptr(g_sbHeaderGrip)) {
+        sbm_set_bg_color(g_sbHeaderGrip, light ? 0.25 : 0.92, light ? 0.22 : 0.90, light ? 0.28 : 0.94, light ? 0.28 : 0.28);
+    }
     if (r_is_objc_ptr(g_sbSidebar)) {
         sbm_set_bg_color(g_sbSidebar, light ? 0.92 : 0.05, light ? 0.90 : 0.04, light ? 0.93 : 0.07, light ? 0.45 : 0.42);
     }
@@ -1278,6 +1286,7 @@ static void sbm_ensure_panel_chrome_locked(void) {
     g_sbPanelShadowWrap = sbm_alloc_init_frame("UIView",
         CGRectMake(g_panelCenter.x - pw * 0.5, g_panelCenter.y - ph * 0.5, pw, ph));
     if (!r_is_objc_ptr(g_sbPanelShadowWrap)) return;
+    r_msg2_main(g_sbPanelShadowWrap, "setUserInteractionEnabled:", 1, 0, 0, 0);
     sbm_set_bg_color(g_sbPanelShadowWrap, 0, 0, 0, 0);
     sbm_set_shadow(r_msg2_main(g_sbPanelShadowWrap, "layer", 0,0,0,0), 0.42, 22.0, 0.0, 10.0);
     if (g_panelScale < 0.998) {
@@ -1287,6 +1296,7 @@ static void sbm_ensure_panel_chrome_locked(void) {
 
     g_sbPanelView = sbm_alloc_init_frame("UIView", CGRectMake(0, 0, pw, ph));
     if (!r_is_objc_ptr(g_sbPanelView)) return;
+    r_msg2_main(g_sbPanelView, "setUserInteractionEnabled:", 1, 0, 0, 0);
     r_msg2_main(g_sbPanelView, "setClipsToBounds:", 1, 0, 0, 0);
     sbm_set_corner(r_msg2_main(g_sbPanelView, "layer", 0,0,0,0), 20.0, YES);
 
@@ -1307,14 +1317,22 @@ static void sbm_ensure_panel_chrome_locked(void) {
     if (r_is_objc_ptr(g_sbPanelHeader)) {
         r_msg2_main(g_sbPanelHeader, "setUserInteractionEnabled:", 1, 0, 0, 0);
         r_msg2_main(g_sbPanelHeader, "setTag:", (uint64_t)kSBTagPanelHeader, 0, 0, 0);
-        sbm_attach_pan(g_sbPanelHeader);
+        g_sbHeaderPanObj = sbm_attach_pan(g_sbPanelHeader);
         r_msg2_main(g_sbPanelView, "addSubview:", g_sbPanelHeader, 0, 0, 0);
+
+        g_sbHeaderGrip = sbm_alloc_init_frame("UIView", CGRectMake((pw - 38.0) * 0.5, 5.0, 38.0, 4.0));
+        if (r_is_objc_ptr(g_sbHeaderGrip)) {
+            r_msg2_main(g_sbHeaderGrip, "setUserInteractionEnabled:", 0, 0, 0, 0);
+            sbm_set_corner(r_msg2_main(g_sbHeaderGrip, "layer", 0,0,0,0), 2.0, NO);
+            r_msg2_main(g_sbPanelHeader, "addSubview:", g_sbHeaderGrip, 0, 0, 0);
+        }
 
         sbm_ensure_logo_image_locked();
         if (r_is_objc_ptr(g_sbLogoImage)) {
             uint64_t hLogo = sbm_alloc_init_frame("UIImageView", CGRectMake(14, 11, 28, 28));
             if (r_is_objc_ptr(hLogo)) {
                 r_msg2_main(hLogo, "setImage:", g_sbLogoImage, 0, 0, 0);
+                r_msg2_main(hLogo, "setUserInteractionEnabled:", 0, 0, 0, 0);
                 r_msg2_main(hLogo, "setClipsToBounds:", 1, 0, 0, 0);
                 sbm_set_corner(r_msg2_main(hLogo, "layer", 0,0,0,0), 8.0, YES);
                 r_msg2_main(g_sbPanelHeader, "addSubview:", hLogo, 0, 0, 0);
@@ -1324,6 +1342,7 @@ static void sbm_ensure_panel_chrome_locked(void) {
 
         g_sbHeaderTitle = sbm_alloc_init_frame("UILabel", CGRectMake(50, 14, 140, 22));
         if (r_is_objc_ptr(g_sbHeaderTitle)) {
+            r_msg2_main(g_sbHeaderTitle, "setUserInteractionEnabled:", 0, 0, 0, 0);
             sbm_set_label_text(g_sbHeaderTitle, "MINDZE");
             sbm_set_label_font(g_sbHeaderTitle, 15.0, UIFontWeightHeavy);
             r_msg2_main(g_sbPanelHeader, "addSubview:", g_sbHeaderTitle, 0, 0, 0);
@@ -1342,11 +1361,14 @@ static void sbm_ensure_panel_chrome_locked(void) {
         }
     }
 
-    // Sidebar
+    // Sidebar (also draggable on empty space while preserving tab button taps)
     double sideW = (pw < 380.0) ? 92.0 : kSBSidebarW;
     double bodyH = ph - kSBHeaderH;
     g_sbSidebar = sbm_alloc_init_frame("UIView", CGRectMake(0, kSBHeaderH, sideW, bodyH));
     if (r_is_objc_ptr(g_sbSidebar)) {
+        r_msg2_main(g_sbSidebar, "setUserInteractionEnabled:", 1, 0, 0, 0);
+        r_msg2_main(g_sbSidebar, "setTag:", (uint64_t)kSBTagPanelHeader, 0, 0, 0);
+        g_sbSidebarPanObj = sbm_attach_pan(g_sbSidebar);
         r_msg2_main(g_sbPanelView, "addSubview:", g_sbSidebar, 0, 0, 0);
         double ty = 12.0;
         for (int i = 0; i < SBMenuTabCount; i++) {
@@ -1480,6 +1502,11 @@ static void sbm_handle_pan_locked(uint64_t pan, NSInteger targetTag) {
             ESPPrefsSync();
         }
     } else {
+        if (!g_loggedPanelPanOnce) {
+            g_loggedPanelPanOnce = YES;
+            NSLog(@"[SBMenu] panel pan st=%ld d=(%.1f,%.1f) cur=(%.1f,%.1f)",
+                  (long)state, delta[0], delta[1], g_panelCenter.x, g_panelCenter.y);
+        }
         CGPoint next = sbm_clamp_panel_point(CGPointMake(g_panelCenter.x + delta[0], g_panelCenter.y + delta[1]));
         sbm_set_panel_center_fast(next);
 
@@ -1583,6 +1610,15 @@ static void sbm_drain_events_locked(void) {
     for (uint64_t i = 0; i < n && i < 64; i++) {
         uint64_t obj = r_msg2_main(copy, "objectAtIndex:", i, 0, 0, 0);
         if (!r_is_objc_ptr(obj)) continue;
+
+        if (obj == g_sbIconPanObj) {
+            lastPanIcon = obj;
+            continue;
+        }
+        if (obj == g_sbHeaderPanObj || obj == g_sbSidebarPanObj) {
+            lastPanHeader = obj;
+            continue;
+        }
 
         BOOL isPan = (r_is_objc_ptr(panCls) && selIsKind &&
                       (r_msg2_main(obj, "isKindOfClass:", panCls, 0, 0, 0) & 0xFF) != 0);
@@ -1888,7 +1924,7 @@ void SBoardMenuBuildLocked(uint64_t windowScene, const double bounds[4]) {
             r_msg2_main(iconBtn, "setUserInteractionEnabled:", 1, 0, 0, 0);
             r_msg2_main(iconBtn, "setTag:", (uint64_t)kSBTagIconBtn, 0, 0, 0);
             sbm_hook_target(iconBtn, UIControlEventTouchUpInside);
-            sbm_attach_pan(iconBtn);
+            g_sbIconPanObj = sbm_attach_pan(iconBtn);
             r_msg2_main(root, "addSubview:", iconBtn, 0, 0, 0);
             g_sbIconBtn = iconBtn;
         }
@@ -1929,6 +1965,10 @@ void SBoardMenuForgetLocalStateEx(BOOL allowRemote) {
     g_iconPan.dragging = NO;
     g_headerPan.dragging = NO;
     g_loggedPanOnce = NO;
+    g_loggedPanelPanOnce = NO;
+    g_sbIconPanObj = 0;
+    g_sbHeaderPanObj = 0;
+    g_sbSidebarPanObj = 0;
     sbm_invalidate_all_tabs_locked(canRemote);
     sbm_clear_style_caches_locked(canRemote);
 
@@ -1940,6 +1980,7 @@ void SBoardMenuForgetLocalStateEx(BOOL allowRemote) {
         sbm_release_main(g_sbPanelView);
         sbm_release_main(g_sbPanelBlur);
         sbm_release_main(g_sbPanelHeader);
+        sbm_release_main(g_sbHeaderGrip);
         sbm_release_main(g_sbHeaderTitle);
         sbm_release_main(g_sbCloseBtn);
         sbm_release_main(g_sbSidebar);
@@ -1965,6 +2006,7 @@ void SBoardMenuForgetLocalStateEx(BOOL allowRemote) {
     g_sbPanelView = 0;
     g_sbPanelBlur = 0;
     g_sbPanelHeader = 0;
+    g_sbHeaderGrip = 0;
     g_sbHeaderTitle = 0;
     g_sbCloseBtn = 0;
     g_sbSidebar = 0;
