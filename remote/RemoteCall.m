@@ -745,6 +745,9 @@ static uint32_t g_RC_disableJopMask = ARM_MACHINE_THREAD_DISABLE_USER_JOP_BIT;
 static uint32_t g_RC_verifiedMachineFlagsOff = 0;
 static uint32_t g_RC_verifiedMachineFlagsMask = ARM_MACHINE_THREAD_DISABLE_USER_JOP_BIT;
 static bool g_RC_preferBorrowedCallThread = false;
+static uint64_t g_RC_borrowedCandOrigFlagsThread = 0;
+static uint32_t g_RC_borrowedCandOrigFlags = 0;
+static bool g_RC_borrowedCandOrigFlagsValid = false;
 
 static void rc_current_os_version(char *outBuf, size_t cap)
 {
@@ -2305,6 +2308,25 @@ uint64_t do_remote_call_stable_addr_internal(int timeout, uint64_t pcAddr, const
                 (unsigned long long)retValue,
                 (unsigned)exc2.exception);
         if (retPC != FAKE_LR_TROJAN) {
+            if (g_RC_borrowedCallThread && is_kaddr_valid(g_RC_callThreadAddr)) {
+                if (g_RC_borrowedCandOrigFlagsValid &&
+                    g_RC_borrowedCandOrigFlagsThread == g_RC_callThreadAddr &&
+                    off_thread_machine_flags != 0) {
+                    kwrite32(g_RC_callThreadAddr + off_thread_machine_flags, g_RC_borrowedCandOrigFlags);
+                    g_RC_borrowedCandOrigFlagsValid = false;
+                    g_RC_borrowedCandOrigFlagsThread = 0;
+                }
+                arm_thread_state64_internal restore = g_RC_callOriginalState;
+                rc_prepare_exception_reply(g_RC_callThreadAddr);
+                reply_with_state(&exc2, &restore);
+                g_RC_borrowedCallThread = false;
+                memset(&g_RC_callOriginalState, 0, sizeof(g_RC_callOriginalState));
+                g_RC_callThreadAddr = 0;
+                g_RC_crossingPoisoned = true;
+                g_RC_wedgeKeepPorts = false;
+                g_RC_success = false;
+                return 0;
+            }
             g_RC_crossingPoisoned = true;
             g_RC_wedgeKeepPorts = true;
             g_RC_success = false;
@@ -3910,7 +3932,7 @@ int init_remote_call(const char* process, bool useMigFilterBypass) {
         NSArray<NSNumber *> *allThreads = collect_all_task_threads(g_RC_taskAddr);
         NSUInteger tailWorkers = 0;
         for (NSNumber *n in [allThreads reverseObjectEnumerator]) {
-            if (tailWorkers >= 2) break;
+            if (tailWorkers >= 6) break;
             uint64_t a = n.unsignedLongLongValue;
             if (is_kaddr_valid(a) && a != g_RC_trojanThreadAddr && a != firstThread &&
                 a != skippedUnresumedThreadAddr &&
@@ -3919,21 +3941,19 @@ int init_remote_call(const char* process, bool useMigFilterBypass) {
                 tailWorkers++;
             }
         }
-        for (NSNumber *n in allThreads) {
-            uint64_t a = n.unsignedLongLongValue;
-            if (is_kaddr_valid(a) && a != g_RC_trojanThreadAddr && a != firstThread &&
-                a != skippedUnresumedThreadAddr &&
-                ![g_RC_threadList containsObject:n] && ![candidates containsObject:n]) {
-                [candidates addObject:n];
-            }
-        }
-        // Keep g_RC_threadList[1] (typically UIEventFetcher in SpringBoard) after
-        // other active threads so gestures stay alive unless needed.
         for (NSNumber *n in g_RC_threadList) {
             uint64_t a = n.unsignedLongLongValue;
             if (is_kaddr_valid(a) && a != g_RC_trojanThreadAddr && a != firstThread &&
                 a != skippedUnresumedThreadAddr &&
                 ![candidates containsObject:n]) {
+                [candidates addObject:n];
+            }
+        }
+        for (NSNumber *n in [allThreads reverseObjectEnumerator]) {
+            uint64_t a = n.unsignedLongLongValue;
+            if (is_kaddr_valid(a) && a != g_RC_trojanThreadAddr && a != firstThread &&
+                a != skippedUnresumedThreadAddr &&
+                ![g_RC_threadList containsObject:n] && ![candidates containsObject:n]) {
                 [candidates addObject:n];
             }
         }
@@ -3987,7 +4007,16 @@ int init_remote_call(const char* process, bool useMigFilterBypass) {
                         (unsigned long)ci, (unsigned long long)cand);
                 continue;
             }
+            g_RC_borrowedCandOrigFlagsValid = false;
+            g_RC_borrowedCandOrigFlagsThread = 0;
+            if (!terminus_is_active() && off_thread_machine_flags != 0) {
+                g_RC_borrowedCandOrigFlags = kread32(cand + off_thread_machine_flags);
+                g_RC_borrowedCandOrigFlagsThread = cand;
+                g_RC_borrowedCandOrigFlagsValid = true;
+            }
             if (!rc_disable_user_jop(cand)) {
+                g_RC_borrowedCandOrigFlagsValid = false;
+                g_RC_borrowedCandOrigFlagsThread = 0;
                 rc_prepare_exception_reply(cand);
                 reply_with_state(&callExc, &callExc.threadState);
                 RC_DIAG("borrowed-park[%lu] thread=0x%llx disable_user_jop failed",
