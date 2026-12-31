@@ -573,7 +573,7 @@ static void sbm_ensure_logo_image_locked(void) {
     if (!buf) return;
     bool wrote = remote_write(buf, png.bytes, png.length);
     if (!wrote) {
-        remote_clear_shmem_cache();
+        remote_invalidate_shmem_range(buf, png.length);
         wrote = remote_write(buf, png.bytes, png.length);
     }
     if (wrote && sbm_session_ok()) {

@@ -1627,7 +1627,7 @@ static BOOL sb_ensure_setcontents_invocation(void) {
                 r_msg2(sInv, "release", 0, 0, 0, 0);
                 return NO;
             }
-            remote_clear_shmem_cache();
+            remote_invalidate_shmem_range(sBuf, 8);
             remote_write64(sBuf, g_iosSbSurf[i]);
             if (remote_read64(sBuf) != g_iosSbSurf[i]) {
                 r_msg2(sInv, "release", 0, 0, 0, 0);

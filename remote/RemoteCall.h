@@ -104,6 +104,7 @@ bool remote_writeStr(uint64_t dst, const char *str);
 // Drop every cached page alias. remote_write() can otherwise write through a
 // mapping that is no longer the target's live page, silently losing the write.
 void remote_clear_shmem_cache(void);
+void remote_invalidate_shmem_range(uint64_t remoteAddr, uint64_t size);
 uint64_t remote_call_trojan_mem(void);
 int destroy_remote_call(void);
 // Drop every piece of local RemoteCall state without trying to IPC the remote

@@ -153,7 +153,6 @@ uint64_t r_dlsym_call_void(const char *fnName,
 static bool r_str_verify(uint64_t buf, size_t expect)
 {
     if (!buf) return false;
-    remote_clear_shmem_cache();
     uint64_t got = r_call_stable(R_TIMEOUT, "strlen", buf, 0, 0, 0, 0, 0, 0, 0);
     return got == (uint64_t)expect;
 }
@@ -166,9 +165,11 @@ uint64_t r_alloc_str(const char *s)
     if (!buf) return 0;
 
     for (int attempt = 0; attempt < 3; attempt++) {
-        // Drop any cached alias for this page before writing, so we never write
-        // into a mapping that is no longer the target's live page.
-        remote_clear_shmem_cache();
+        // Only invalidate the target buffer pages if the prior attempt missed
+        // so pinned surface and heap cache entries stay intact.
+        if (attempt > 0) {
+            remote_invalidate_shmem_range(buf, len + 1);
+        }
         if (remote_writeStr(buf, s) && r_str_verify(buf, len))
             return buf;
     }
@@ -321,7 +322,7 @@ static bool r_write_remote_arg(uint64_t remoteBuf, const void *arg, size_t argSi
     // is checked as well as a C string.
     bool ok = false;
     for (int attempt = 0; attempt < 3; attempt++) {
-        remote_clear_shmem_cache();
+        remote_invalidate_shmem_range(remoteBuf, remoteSize);
         if (!remote_write(remoteBuf, localBuf, remoteSize)) continue;
 
         uint8_t vstack[64];

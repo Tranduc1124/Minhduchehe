@@ -681,12 +681,52 @@ static void clear_remote_shmem_cache(void)
     g_RC_shmemEvictions = 0;
 }
 
+static void release_oldest_shmem_slots(int maxToEvict)
+{
+    for (int n = 0; n < maxToEvict; n++) {
+        int oldestSlot = -1;
+        uint64_t oldestUse = UINT64_MAX;
+        for (int i = 0; i < SHMEM_CACHE_SIZE; i++) {
+            if (!g_RC_shmemCache[i].used) continue;
+            if (g_RC_shmemUseCounter[i] < oldestUse) {
+                oldestUse = g_RC_shmemUseCounter[i];
+                oldestSlot = i;
+            }
+        }
+        if (oldestSlot < 0) break;
+        release_shmem_slot(oldestSlot);
+    }
+}
+
 // Exposed so remote_objc.m can drop a stale alias before injecting a string.
 // The cache is what lets remote_write land in a mapping that is no longer the
 // target's live page; r_alloc_str() in remote/remote_objc.m relies on this.
 void remote_clear_shmem_cache(void)
 {
+    pthread_once(&g_universal_ipc_mutex_once, init_universal_mutex);
+    pthread_mutex_lock(&g_universal_ipc_mutex);
     clear_remote_shmem_cache();
+    pthread_mutex_unlock(&g_universal_ipc_mutex);
+}
+
+void remote_invalidate_shmem_range(uint64_t remoteAddr, uint64_t size)
+{
+    if (!remoteAddr || !size) return;
+    remoteAddr = native_strip(remoteAddr);
+    uint64_t startPage = remoteAddr & ~PAGE_MASK;
+    uint64_t endPage = (remoteAddr + size - 1) & ~PAGE_MASK;
+    if (endPage < startPage) return;
+
+    pthread_once(&g_universal_ipc_mutex_once, init_universal_mutex);
+    pthread_mutex_lock(&g_universal_ipc_mutex);
+    for (int i = 0; i < SHMEM_CACHE_SIZE; i++) {
+        if (!g_RC_shmemCache[i].used) continue;
+        uint64_t p = g_RC_shmemCache[i].remoteAddress;
+        if (p >= startPage && p <= endPage) {
+            release_shmem_slot(i);
+        }
+    }
+    pthread_mutex_unlock(&g_universal_ipc_mutex);
 }
 
 static uint32_t reap_dead_port_names(const char *reason)
@@ -2871,11 +2911,20 @@ struct VMShmem *get_shmem_for_page(uint64_t pageAddr)
     if (!newShmem.localAddress) {
         static volatile uint64_t shmemRetryEvents = 0;
         uint64_t events = __sync_add_and_fetch(&shmemRetryEvents, 1);
-        if (events == 1 || (events % 64) == 0) {
-            printf("[RemoteCall] shmem map failed page=0x%llx; clearing cache and retrying event=%llu\n",
-                   pageAddr, (unsigned long long)events);
+        int usedSlots = 0;
+        for (int i = 0; i < SHMEM_CACHE_SIZE; i++) {
+            if (g_RC_shmemCache[i].used) usedSlots++;
         }
-        clear_remote_shmem_cache();
+        if (usedSlots >= SHMEM_CACHE_SIZE - 16) {
+            if (events == 1 || (events % 64) == 0) {
+                printf("[RemoteCall] shmem map failed page=0x%llx (used=%d); trimming oldest slots event=%llu\n",
+                       pageAddr, usedSlots, (unsigned long long)events);
+            }
+            release_oldest_shmem_slots(16);
+        } else if (events == 1 || (events % 64) == 0) {
+            printf("[RemoteCall] shmem map failed page=0x%llx (used=%d); reaping dead ports event=%llu\n",
+                   pageAddr, usedSlots, (unsigned long long)events);
+        }
         (void)reap_dead_port_names("shmem_retry");
         newShmem = vm_map_remote_page(g_RC_vmMap, pageAddr);
     }

@@ -324,6 +324,43 @@ uint64_t VME_OFFSET(uint64_t vme_offset_raw)
     return vme_offset_raw << 12;
 }
 
+static bool vm_is_v2_submap(uint64_t cand)
+{
+    if (!is_kaddr_valid(cand)) return false;
+    uint64_t hdrW[6] = {0};
+    kreadbuf(cand, hdrW, sizeof(hdrW));
+    uint64_t first  = terminus_canonicalize_ptr(hdrW[0]);
+    uint64_t last   = terminus_canonicalize_ptr(hdrW[1]);
+    uint64_t mStart = hdrW[2];
+    uint64_t mEnd   = hdrW[3];
+    uint32_t nent   = (uint32_t)(hdrW[5] & 0xffffffffULL);
+
+    if (mEnd > mStart && mEnd <= 0x8000000000ULL &&
+        (mStart & (PAGE_SIZE - 1)) == 0 && (mEnd & (PAGE_SIZE - 1)) == 0 &&
+        nent > 0 && nent <= 0x100000u &&
+        is_kaddr_valid(first) && first != cand && is_kaddr_valid(last)) {
+        uint64_t fe[4] = {0};
+        kreadbuf(first, fe, sizeof(fe));
+        if (terminus_canonicalize_ptr(fe[0]) == cand &&
+            fe[3] > fe[2] && fe[2] >= mStart && fe[3] <= mEnd &&
+            (fe[2] & (PAGE_SIZE - 1)) == 0 && (fe[3] & (PAGE_SIZE - 1)) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static void vm_rollback_refcount(uint64_t objAddr, BOOL *bumpedRef)
+{
+    if (!bumpedRef || !*bumpedRef) return;
+    for (int rTry = 0; rTry < 4; rTry++) {
+        uint32_t rc = kread32(objAddr + off_vm_object_ref_count);
+        if (rc <= 1 || rc > 0x00100001u) break;
+        if (kwrite32_expected(objAddr + off_vm_object_ref_count, rc, rc - 1)) break;
+    }
+    *bumpedRef = NO;
+}
+
 static struct VMObject vm_get_object_impl(uint64_t map, uint64_t address, uint64_t knownEntry,
                                           uint64_t expectedStart, uint64_t expectedEnd)
 {
@@ -398,6 +435,17 @@ static struct VMObject vm_get_object_impl(uint64_t map, uint64_t address, uint64
             (terminus_uses_42bit_va() && vmeObject < 0xfffffe1000000000ULL)) {
             vm_set_diag_fail("v2 bad vmeObj=0x%llx raw=0x%llx",
                              (unsigned long long)vmeObject, (unsigned long long)rawObj);
+            return result;
+        }
+        if (vm_is_v2_submap(vmeObject)) {
+            vm_set_diag_fail("v2 reject submap=0x%llx addr=0x%llx",
+                             (unsigned long long)vmeObject, (unsigned long long)address);
+            return result;
+        }
+        uint64_t v2ObjSize = kread64(vmeObject + off_vm_object_vo_un1_vou_size);
+        if (v2ObjSize < PAGE_SIZE || v2ObjSize > 0x200000000ULL) {
+            vm_set_diag_fail("v2 reject implausible obj size=0x%llx obj=0x%llx",
+                             (unsigned long long)v2ObjSize, (unsigned long long)vmeObject);
             return result;
         }
         // iOS 27.2 v2 vm_map_entry packs { vme_alias:12, vme_offset:52 } at +0x30
@@ -524,7 +572,8 @@ static struct VMShmem vm_create_shmem_with_object_locked(struct VMObject *object
     // (e.g. off=0x11cc000 into object size=0x4000).
     uint64_t pageObjectOffset = object->entryOffset & ~PAGE_MASK_K;
     uint64_t objectSize = kread64(object->address + off_vm_object_vo_un1_vou_size);
-    if (objectSize < PAGE_SIZE || pageObjectOffset >= objectSize ||
+    if (objectSize < PAGE_SIZE || objectSize > 0x200000000ULL ||
+        pageObjectOffset >= objectSize ||
         (objectSize - pageObjectOffset) < PAGE_SIZE) {
         vm_set_diag_fail("objSize=0x%llx pageOff=0x%llx obj=0x%llx o10=%llx o20=%llx",
                          (unsigned long long)objectSize, (unsigned long long)pageObjectOffset,
@@ -771,14 +820,15 @@ static struct VMShmem vm_create_shmem_with_object_locked(struct VMObject *object
     if (isV2) {
         origObjRaw = v2Fe[5];
         uint64_t existingObj = terminus_canonicalize_ptr(origObjRaw);
-        if (origObjRaw == 0 || (origObjRaw & 0x3FULL) != 0 || !is_kaddr_valid(existingObj)) {
+        if (origObjRaw == 0 || (origObjRaw & 0x3FULL) != 0 || !is_kaddr_valid(existingObj) ||
+            vm_is_v2_submap(existingObj)) {
             vm_set_diag_fail("v2 existing fe obj invalid raw=0x%llx", (unsigned long long)origObjRaw);
             mach_vm_deallocate(mach_task_self_, localAddr, PAGE_SIZE);
             if (MACH_PORT_VALID(memoryObject)) mach_port_deallocate(mach_task_self_, memoryObject);
             return shmem;
         }
         uint64_t existingVoSz = kread64(existingObj + off_vm_object_vo_un1_vou_size);
-        if (existingVoSz < PAGE_SIZE) {
+        if (existingVoSz < PAGE_SIZE || existingVoSz > 0x200000000ULL) {
             vm_set_diag_fail("v2 fe obj size=0x%llx invalid obj=0x%llx",
                              (unsigned long long)existingVoSz, (unsigned long long)existingObj);
             mach_vm_deallocate(mach_task_self_, localAddr, PAGE_SIZE);
@@ -866,22 +916,46 @@ static struct VMShmem vm_create_shmem_with_object_locked(struct VMObject *object
         return shmem;
     }
 
-    uint64_t liveSize = kread64(object->address + off_vm_object_vo_un1_vou_size);
-    uint32_t refCount = kread32(object->address + off_vm_object_ref_count);
-    if (liveSize < PAGE_SIZE || pageObjectOffset >= liveSize ||
-        (liveSize - pageObjectOffset) < PAGE_SIZE ||
-        refCount == 0 || refCount > 0x00100000u) {
-        vm_set_diag_fail("obj liveSize=0x%llx refCount=%u off=0x%llx",
-                         (unsigned long long)liveSize, refCount, (unsigned long long)pageObjectOffset);
+    if (isV2 && vm_is_v2_submap(cleanObjAddr)) {
+        vm_set_diag_fail("v2 refuse submap obj=0x%llx", (unsigned long long)cleanObjAddr);
+        mach_vm_deallocate(mach_task_self_, localAddr, PAGE_SIZE);
+        if (MACH_PORT_VALID(memoryObject)) mach_port_deallocate(mach_task_self_, memoryObject);
+        return shmem;
+    }
+
+    uint64_t liveSize = 0;
+    uint32_t refCount = 0;
+    BOOL bumpedRef = NO;
+    for (int bumpTry = 0; bumpTry < 4; bumpTry++) {
+        liveSize = kread64(object->address + off_vm_object_vo_un1_vou_size);
+        refCount = kread32(object->address + off_vm_object_ref_count);
+        if (liveSize < PAGE_SIZE || liveSize > 0x200000000ULL ||
+            pageObjectOffset >= liveSize ||
+            (liveSize - pageObjectOffset) < PAGE_SIZE ||
+            refCount == 0 || refCount > 0x00100000u) {
+            vm_set_diag_fail("obj liveSize=0x%llx refCount=%u off=0x%llx",
+                             (unsigned long long)liveSize, refCount, (unsigned long long)pageObjectOffset);
+            mach_vm_deallocate(mach_task_self_, localAddr, PAGE_SIZE);
+            if (MACH_PORT_VALID(memoryObject)) {
+                mach_port_deallocate(mach_task_self_, memoryObject);
+            }
+            return shmem;
+        }
+        if (kwrite32_expected(object->address + off_vm_object_ref_count, refCount, refCount + 1)) {
+            refCount = refCount + 1;
+            bumpedRef = YES;
+            break;
+        }
+    }
+    if (!bumpedRef) {
+        vm_set_diag_fail("refCount cas failed obj=0x%llx rc=%u",
+                         (unsigned long long)object->address, refCount);
         mach_vm_deallocate(mach_task_self_, localAddr, PAGE_SIZE);
         if (MACH_PORT_VALID(memoryObject)) {
             mach_port_deallocate(mach_task_self_, memoryObject);
         }
         return shmem;
     }
-    refCount++;
-    kwrite32(object->address + off_vm_object_ref_count, refCount);
-    BOOL bumpedRef = YES;
 
     // PATCH GRANULARITY, NOT OFFSET. One variable changed this round: how many
     // bytes go into the element. Offsets are untouched.
@@ -926,11 +1000,7 @@ static struct VMShmem vm_create_shmem_with_object_locked(struct VMObject *object
         if (checkPtr != cleanObjAddr) {
             vm_set_diag_fail("v2 obj write mismatch got=0x%llx want=0x%llx",
                              (unsigned long long)checkPtr, (unsigned long long)cleanObjAddr);
-            if (bumpedRef) {
-                uint32_t rc = kread32(object->address + off_vm_object_ref_count);
-                if (rc > 0) kwrite32(object->address + off_vm_object_ref_count, rc - 1);
-                bumpedRef = NO;
-            }
+            vm_rollback_refcount(object->address, &bumpedRef);
             mach_vm_deallocate(mach_task_self_, localAddr, PAGE_SIZE);
             if (MACH_PORT_VALID(memoryObject)) {
                 mach_port_deallocate(mach_task_self_, memoryObject);
@@ -953,11 +1023,7 @@ static struct VMShmem vm_create_shmem_with_object_locked(struct VMObject *object
         uint32_t check = 0;
         kreadbuf(nextAddr + odOff, &check, sizeof(check));
         if (check != newOD) {
-            if (bumpedRef) {
-                uint32_t rc = kread32(object->address + off_vm_object_ref_count);
-                if (rc > 0) kwrite32(object->address + off_vm_object_ref_count, rc - 1);
-                bumpedRef = NO;
-            }
+            vm_rollback_refcount(object->address, &bumpedRef);
             mach_vm_deallocate(mach_task_self_, localAddr, PAGE_SIZE);
             if (MACH_PORT_VALID(memoryObject)) {
                 mach_port_deallocate(mach_task_self_, memoryObject);
@@ -1057,13 +1123,9 @@ static struct VMShmem vm_create_shmem_with_object_locked(struct VMObject *object
             mach_port_deallocate(mach_task_self_, memoryObject);
             memoryObject = MACH_PORT_NULL;
         }
-        // Undo the manual ref bump — otherwise FF keeps a phantom reference
+        // Undo the manual ref bump — otherwise target keeps a phantom reference
         // and later hits vm_page_validate_no_references panic.
-        if (bumpedRef) {
-            uint32_t rc = kread32(object->address + off_vm_object_ref_count);
-            if (rc > 0) kwrite32(object->address + off_vm_object_ref_count, rc - 1);
-            bumpedRef = NO;
-        }
+        vm_rollback_refcount(object->address, &bumpedRef);
     }
     (void)bumpedRef;
 
