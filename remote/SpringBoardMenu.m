@@ -41,22 +41,11 @@ static const CGFloat kSBPanelMaxH = 322.0f;
 static const CGFloat kSBHeaderH = 50.0f;
 static const CGFloat kSBSidebarW = 112.0f;
 
-static const float kSBPresetColors[7][3] = {
-    { 0.00f, 1.00f, 1.00f }, // Cyan
-    { 0.21f, 0.83f, 0.60f }, // Mint
-    { 1.00f, 1.00f, 1.00f }, // White
-    { 1.00f, 0.26f, 0.34f }, // Red
-    { 1.00f, 0.84f, 0.04f }, // Yellow
-    { 0.96f, 0.57f, 0.72f }, // Rose
-    { 1.00f, 0.58f, 0.00f }  // Orange
-};
-
 typedef NS_ENUM(NSInteger, SBMenuTab) {
     SBMenuTabESP = 0,
     SBMenuTabAim = 1,
-    SBMenuTabColor = 2,
-    SBMenuTabSetting = 3,
-    SBMenuTabCount = 4
+    SBMenuTabSetting = 2,
+    SBMenuTabCount = 3
 };
 
 enum {
@@ -66,20 +55,17 @@ enum {
     kSBTagPanelHeader  = 1010,
     kSBTagCloseBtn     = 1011,
     kSBTagCollapseBtn  = 1012,
-    kSBTagResetBtn     = 1013,
-    kSBTagTabBase      = 1100, // +0..3
+    kSBTagTabBase      = 1100, // +0..2
     kSBTagSwitchBase   = 2000, // +idx
     kSBTagSliderBase   = 3000, // +idx
     kSBTagSegBase      = 4000, // +idx
-    kSBTagSwatchBase   = 5000, // + prefixIdx * 16 + presetIdx
 };
 
 typedef enum {
     SBRowSwitch = 0,
     SBRowSlider = 1,
     SBRowSegment = 2,
-    SBRowColor = 3,
-    SBRowButton = 4
+    SBRowButton = 3
 } SBRowKind;
 
 typedef struct {
@@ -97,7 +83,6 @@ typedef struct {
     int isPixels;
     uint64_t control;   // UISwitch / UISlider / UISegmentedControl
     uint64_t valueLbl;  // UILabel for live slider feedback
-    uint64_t preview;   // UIView preview dot for Color rows
 } SBControlBinding;
 
 #define SB_MAX_BINDINGS 48
@@ -120,7 +105,7 @@ static uint64_t g_sbHeaderTitle = 0;
 static uint64_t g_sbHeaderBadge = 0;
 static uint64_t g_sbCloseBtn = 0;
 static uint64_t g_sbSidebar = 0;
-static uint64_t g_sbTabBtns[SBMenuTabCount] = { 0, 0, 0, 0 };
+static uint64_t g_sbTabBtns[SBMenuTabCount] = { 0, 0, 0 };
 static uint64_t g_sbScrollView = 0;
 static uint64_t g_sbScrollContent = 0;
 
@@ -621,7 +606,6 @@ static void sbm_clear_scroll_content_locked(void) {
     for (int i = 0; i < g_bindingCount; i++) {
         if (r_is_objc_ptr(g_bindings[i].control)) sbm_release_main(g_bindings[i].control);
         if (r_is_objc_ptr(g_bindings[i].valueLbl)) sbm_release_main(g_bindings[i].valueLbl);
-        if (r_is_objc_ptr(g_bindings[i].preview)) sbm_release_main(g_bindings[i].preview);
     }
     memset(g_bindings, 0, sizeof(g_bindings));
     g_bindingCount = 0;
@@ -842,78 +826,6 @@ static void sbm_add_segment_locked(const char *en, const char *vi, const char *k
     *ioY += rowH + 7.0;
 }
 
-static void sbm_add_color_group_locked(int prefixIdx, const char *prefix, const char *en, const char *vi,
-                                       float defR, float defG, float defB,
-                                       double *ioY, double contentW, BOOL light, double ar, double ag, double ab) {
-    NSString *modeKey = [NSString stringWithFormat:@"%sColorMode", prefix];
-    NSString *rKey = [NSString stringWithFormat:@"%sColorR", prefix];
-    NSString *gKey = [NSString stringWithFormat:@"%sColorG", prefix];
-    NSString *bKey = [NSString stringWithFormat:@"%sColorB", prefix];
-    int mode = (int)ESPPrefsFloat(modeKey, 0.0f);
-    if (mode < 0 || mode > 1) mode = 0;
-
-    sbm_add_segment_locked(en, vi, modeKey.UTF8String,
-                           sbm_is_vi() ? @[@"Chọn màu", @"Rainbow"] : @[@"Color Picker", @"Rainbow"],
-                           mode, ioY, contentW, light, ar, ag, ab);
-
-    float cr = ESPPrefsFloat(rKey, defR);
-    float cg = ESPPrefsFloat(gKey, defG);
-    float cb = ESPPrefsFloat(bKey, defB);
-
-    double rowH = 44.0;
-    uint64_t card = sbm_alloc_init_frame("UIView", CGRectMake(10, *ioY, contentW - 20, rowH));
-    if (!r_is_objc_ptr(card)) return;
-    sbm_set_bg_color(card, light ? 1.0 : 0.14, light ? 0.98 : 0.12, light ? 0.99 : 0.17, light ? 0.72 : 0.65);
-    uint64_t cardLayer = r_msg2_main(card, "layer", 0, 0, 0, 0);
-    sbm_set_corner(cardLayer, 11.0, YES);
-    sbm_set_border(cardLayer, 0.8, light ? 0.84 : 1.0, light ? 0.78 : 1.0, light ? 0.82 : 1.0, light ? 0.55 : 0.12);
-
-    uint64_t prevDot = sbm_alloc_init_frame("UIView", CGRectMake(12, 9, 26, 26));
-    if (r_is_objc_ptr(prevDot)) {
-        sbm_set_bg_color(prevDot, cr, cg, cb, 1.0);
-        uint64_t pl = r_msg2_main(prevDot, "layer", 0, 0, 0, 0);
-        sbm_set_corner(pl, 8.0, YES);
-        sbm_set_border(pl, 1.2, light ? 0.3 : 1.0, light ? 0.3 : 1.0, light ? 0.3 : 1.0, 0.45);
-        r_msg2_main(card, "addSubview:", prevDot, 0, 0, 0);
-    }
-
-    double x = 50.0;
-    double chip = 26.0;
-    double gap = (contentW - 44.0 - 50.0 - 7.0 * chip) / 6.0;
-    if (gap < 4.0) gap = 4.0;
-    if (gap > 14.0) gap = 14.0;
-
-    for (int i = 0; i < 7; i++) {
-        uint64_t chipBtn = sbm_alloc_init_frame("UIButton", CGRectMake(x + i * (chip + gap), 9, chip, chip));
-        if (r_is_objc_ptr(chipBtn)) {
-            sbm_set_bg_color(chipBtn, kSBPresetColors[i][0], kSBPresetColors[i][1], kSBPresetColors[i][2], 1.0);
-            uint64_t cl = r_msg2_main(chipBtn, "layer", 0, 0, 0, 0);
-            sbm_set_corner(cl, chip * 0.5, NO);
-            sbm_set_border(cl, 1.2, 1.0, 1.0, 1.0, 0.35);
-            NSInteger tag = kSBTagSwatchBase + prefixIdx * 16 + i;
-            r_msg2_main(chipBtn, "setTag:", (uint64_t)tag, 0, 0, 0);
-            sbm_hook_target(chipBtn, UIControlEventTouchUpInside);
-            r_msg2_main(card, "addSubview:", chipBtn, 0, 0, 0);
-            sbm_release_main(chipBtn);
-        }
-    }
-
-    if (g_bindingCount < SB_MAX_BINDINGS && r_is_objc_ptr(prevDot)) {
-        SBControlBinding *b = &g_bindings[g_bindingCount++];
-        memset(b, 0, sizeof(*b));
-        b->kind = SBRowColor;
-        b->tag = kSBTagSwatchBase + prefixIdx * 16;
-        strlcpy(b->key, prefix, sizeof(b->key));
-        b->preview = prevDot; // +1 retained
-    } else {
-        sbm_release_main(prevDot);
-    }
-
-    r_msg2_main(g_sbScrollContent, "addSubview:", card, 0, 0, 0);
-    sbm_release_main(card);
-    *ioY += rowH + 8.0;
-}
-
 static void sbm_add_action_btn_locked(const char *en, const char *vi, NSInteger tag,
                                       double *ioY, double contentW, double ar, double ag, double ab) {
     double rowH = 42.0;
@@ -984,8 +896,8 @@ static void sbm_refresh_theme_and_sidebar_locked(void) {
         sbm_set_bg_color(g_sbSidebar, light ? 0.92 : 0.05, light ? 0.90 : 0.04, light ? 0.93 : 0.07, light ? 0.45 : 0.42);
     }
 
-    static const char *const kTabsEN[SBMenuTabCount] = { "ESP", "Aim", "Colors", "Settings" };
-    static const char *const kTabsVI[SBMenuTabCount] = { "ESP", "Aim", "Màu ESP", "Cài đặt" };
+    static const char *const kTabsEN[SBMenuTabCount] = { "ESP", "Aim", "Settings" };
+    static const char *const kTabsVI[SBMenuTabCount] = { "ESP", "Ngắm", "Cài đặt" };
     for (int i = 0; i < SBMenuTabCount; i++) {
         uint64_t tb = g_sbTabBtns[i];
         if (!r_is_objc_ptr(tb)) continue;
@@ -1016,74 +928,49 @@ static void sbm_populate_tab_locked(SBMenuTab tab) {
     BOOL light = sbm_is_light();
     double ar, ag, ab;
     sbm_current_accent(&ar, &ag, &ab);
-    int menuStyle = (int)ESPPrefsFloat(@"MenuLayoutStyle", 0.0f);
     double y = 10.0;
 
     if (tab == SBMenuTabESP) {
-        sbm_add_section_header_locked("ESP", &y, contentW, ar, ag, ab);
-        if (menuStyle == 0) {
-            sbm_add_switch_locked("Enable ESP", "Bật ESP", "EnableESP", NO, &y, contentW, light, ar, ag, ab);
-            sbm_add_switch_locked("Box ESP", "Khung ESP", "Box", YES, &y, contentW, light, ar, ag, ab);
-            sbm_add_switch_locked("Line ESP", "Đường kẻ", "Line", NO, &y, contentW, light, ar, ag, ab);
-            sbm_add_switch_locked("Bone ESP", "Xương ESP", "Bone", NO, &y, contentW, light, ar, ag, ab);
-            sbm_add_switch_locked("Name ESP", "Tên", "Name", YES, &y, contentW, light, ar, ag, ab);
-            sbm_add_switch_locked("Health ESP", "Thanh Máu", "Health", NO, &y, contentW, light, ar, ag, ab);
-            sbm_add_switch_locked("Distance ESP", "Cự ly", "Distance", YES, &y, contentW, light, ar, ag, ab);
-            sbm_add_switch_locked("Weapon ESP", "Vũ khí", "Weapon", NO, &y, contentW, light, ar, ag, ab);
-            sbm_add_switch_locked("ESP Bot", "Bật vẽ BOT", "EspBot", YES, &y, contentW, light, ar, ag, ab);
-            sbm_add_switch_locked("Check Visible", "Kiểm tra tầm nhìn", "EspCheckVisible", NO, &y, contentW, light, ar, ag, ab);
-            sbm_add_switch_locked("Show Count", "Đếm Người", "Count", YES, &y, contentW, light, ar, ag, ab);
-            sbm_add_switch_locked("Alert 360°", "Cảnh báo 360°", "Alert360", NO, &y, contentW, light, ar, ag, ab);
-            sbm_add_switch_locked("Alert Num", "Số hiệu cảnh báo", "AlertNum", NO, &y, contentW, light, ar, ag, ab);
-
-            sbm_add_slider_locked("ESP Distance", "Tầm xa ESP", "EspDistanceLimit",
-                                  10.0f, 500.0f, 150.0f, NO, YES, NO, &y, contentW, light, ar, ag, ab);
-            sbm_add_segment_locked("Box Style", "Kiểu Box", "BoxMode",
-                                   @[@"2D Box", @"Corner", @"3D Box"],
-                                   (int)ESPPrefsFloat(@"BoxMode", 0.0f),
-                                   &y, contentW, light, ar, ag, ab);
-        } else {
-            sbm_add_switch_locked("Enable ESP (Lite)", "Bật ESP 2 (Lite)", "EnableESP2", NO, &y, contentW, light, ar, ag, ab);
-            sbm_add_switch_locked("Box ESP", "Khung ESP", "Box", YES, &y, contentW, light, ar, ag, ab);
-            sbm_add_switch_locked("Line ESP", "Đường kẻ", "Line", NO, &y, contentW, light, ar, ag, ab);
-            sbm_add_switch_locked("Health ESP", "Thanh Máu", "Health", NO, &y, contentW, light, ar, ag, ab);
-            sbm_add_switch_locked("Show Count", "Đếm Người", "Count", YES, &y, contentW, light, ar, ag, ab);
-        }
+        sbm_add_section_header_locked(sbm_loc("OVERLAY", "HIỂN THỊ"), &y, contentW, ar, ag, ab);
+        sbm_add_switch_locked("Enable ESP", "Bật ESP", "EnableESP", NO, &y, contentW, light, ar, ag, ab);
+        sbm_add_switch_locked("Line", "Đường kẻ", "Line", NO, &y, contentW, light, ar, ag, ab);
+        sbm_add_switch_locked("Box", "Khung hộp", "Box", YES, &y, contentW, light, ar, ag, ab);
+        sbm_add_switch_locked("Health", "Thanh máu", "Health", YES, &y, contentW, light, ar, ag, ab);
+        sbm_add_switch_locked("Name", "Tên", "Name", YES, &y, contentW, light, ar, ag, ab);
+        sbm_add_switch_locked("Distance", "Khoảng cách", "Distance", YES, &y, contentW, light, ar, ag, ab);
+        sbm_add_switch_locked("Player Count", "Đếm người", "Count", YES, &y, contentW, light, ar, ag, ab);
+        sbm_add_switch_locked("ESP Bot", "Bật vẽ BOT", "EspBot", YES, &y, contentW, light, ar, ag, ab);
+        sbm_add_switch_locked("Check Visible", "Kiểm tra tầm nhìn", "EspCheckVisible", NO, &y, contentW, light, ar, ag, ab);
+        sbm_add_slider_locked("ESP Distance", "Tầm xa ESP", "EspDistanceLimit",
+                              10.0f, 500.0f, 150.0f, NO, YES, NO, &y, contentW, light, ar, ag, ab);
     } else if (tab == SBMenuTabAim) {
-        sbm_add_section_header_locked(sbm_loc("AIM SILENT", "AIM SILENT"), &y, contentW, ar, ag, ab);
-        sbm_add_switch_locked("Aim Silent", "Aim Silent (Đạn ma)", "AimSilent", NO, &y, contentW, light, ar, ag, ab);
+        sbm_add_section_header_locked(sbm_loc("AIM", "NGẮM"), &y, contentW, ar, ag, ab);
+        sbm_add_switch_locked("FOV Circle", "Vòng FOV", "ShowFovCircle", YES, &y, contentW, light, ar, ag, ab);
+        sbm_add_slider_locked("FOV Size", "Kích thước FOV", "FovSize",
+                              10.0f, 190.0f, 120.0f, NO, NO, YES, &y, contentW, light, ar, ag, ab);
+        sbm_add_switch_locked("Aim Silent", "Aim Silent", "AimSilent", NO, &y, contentW, light, ar, ag, ab);
         sbm_add_switch_locked("Quick SILENT / HEAD", "Nút tắt/bật nhanh", "FloatAimBtn", YES, &y, contentW, light, ar, ag, ab);
-        sbm_add_switch_locked("Aim Bot", "Aim vào Bot", "AimOnBot", YES, &y, contentW, light, ar, ag, ab);
-        sbm_add_switch_locked("Ignore Knocked", "Bỏ qua Knock", "AimIgnoreKnock", NO, &y, contentW, light, ar, ag, ab);
-        sbm_add_switch_locked("Aim Behind Wall", "Aim sau tường", "AimBehindWall", NO, &y, contentW, light, ar, ag, ab);
-        sbm_add_switch_locked("Disable Game AA", "Tắt Aim Assist gốc", "KillGameAA", YES, &y, contentW, light, ar, ag, ab);
-        sbm_add_switch_locked("Show FOV Circle", "Hiện vòng FOV", "ShowFovCircle", YES, &y, contentW, light, ar, ag, ab);
-        sbm_add_switch_locked("Target Line", "Đường nối mục tiêu", "AimTargetLine", YES, &y, contentW, light, ar, ag, ab);
-
-        sbm_add_segment_locked("Target Bone", "Vùng ngắm", "AimPos",
-                               @[@"Head", @"Neck", @"Body"],
+        sbm_add_switch_locked("Kill Game AA", "Tắt hỗ trợ ngắm game", "KillGameAA", YES, &y, contentW, light, ar, ag, ab);
+        sbm_add_switch_locked("Aim Behind Wall", "Ngắm xuyên tường", "AimBehindWall", NO, &y, contentW, light, ar, ag, ab);
+        sbm_add_switch_locked("Ignore Knocked", "Bỏ qua đã gục", "AimIgnoreKnock", NO, &y, contentW, light, ar, ag, ab);
+        sbm_add_switch_locked("Line to Target", "Đường tới mục tiêu", "AimTargetLine", YES, &y, contentW, light, ar, ag, ab);
+        sbm_add_segment_locked("Aim Position", "Vị trí ngắm", "AimPos",
+                               sbm_is_vi() ? @[@"Đầu", @"Cổ", @"Ngực"] : @[@"Head", @"Neck", @"Chest"],
                                (int)ESPPrefsFloat(@"AimPos", 0.0f),
                                &y, contentW, light, ar, ag, ab);
         sbm_add_slider_locked("Headshot Rate", "Tỉ lệ Headshot", "HeadshotRate",
                               0.0f, 100.0f, 100.0f, YES, NO, NO, &y, contentW, light, ar, ag, ab);
-        sbm_add_slider_locked("Aim FOV", "Phạm vi FOV", "FovSize",
-                              10.0f, 190.0f, 120.0f, NO, NO, YES, &y, contentW, light, ar, ag, ab);
-        sbm_add_slider_locked("Aim Distance", "Tầm xa Aim", "AimDistance",
-                              20.0f, 500.0f, 200.0f, NO, YES, NO, &y, contentW, light, ar, ag, ab);
-    } else if (tab == SBMenuTabColor) {
-        sbm_add_section_header_locked(sbm_loc("ESP COLORS", "MÀU ESP"), &y, contentW, ar, ag, ab);
-        sbm_add_color_group_locked(0, "Box",  "Box Color",  "Màu Box",  0.0f, 1.0f, 1.0f, &y, contentW, light, ar, ag, ab);
-        sbm_add_color_group_locked(1, "Line", "Line Color", "Màu Line", 0.0f, 1.0f, 1.0f, &y, contentW, light, ar, ag, ab);
-        sbm_add_color_group_locked(2, "Bone", "Bone Color", "Màu Bone", 0.0f, 1.0f, 1.0f, &y, contentW, light, ar, ag, ab);
-        sbm_add_color_group_locked(3, "Fov",  "FOV Color",  "Màu FOV",  1.0f, 1.0f, 0.0f, &y, contentW, light, ar, ag, ab);
+        sbm_add_segment_locked("Target", "Ưu tiên mục tiêu", "AimTargetMode",
+                               sbm_is_vi() ? @[@"Tâm", @"Máu thấp", @"Gần nhất"] : @[@"Crosshair", @"Low HP", @"Closest"],
+                               (int)ESPPrefsFloat(@"AimTargetMode", 0.0f),
+                               &y, contentW, light, ar, ag, ab);
+        sbm_add_slider_locked("Aim Distance", "Tầm xa ngắm", "AimDistance",
+                              1.0f, 400.0f, 200.0f, NO, YES, NO, &y, contentW, light, ar, ag, ab);
     } else {
         sbm_add_section_header_locked(sbm_loc("SETTINGS", "CÀI ĐẶT"), &y, contentW, ar, ag, ab);
-        sbm_add_switch_locked("Hide on Capture / Stream", "Ẩn khi quay chụp", "StreamerMode", NO, &y, contentW, light, ar, ag, ab);
+        sbm_add_switch_locked("Hide Screenshot/Recording", "Ẩn khi chụp & quay màn hình", "StreamerMode", NO, &y, contentW, light, ar, ag, ab);
         sbm_add_switch_locked("Lock Icon Position", "Khóa vị trí icon", "LockMenuIcon", NO, &y, contentW, light, ar, ag, ab);
 
-        sbm_add_segment_locked("Menu Mode", "Chế độ Menu", "MenuLayoutStyle",
-                               @[@"Pro", @"Lite"],
-                               menuStyle, &y, contentW, light, ar, ag, ab);
         sbm_add_segment_locked("Language", "Ngôn ngữ", "AppLanguage",
                                @[@"English", @"Tiếng Việt"],
                                sbm_is_vi() ? 1 : 0, &y, contentW, light, ar, ag, ab);
@@ -1339,30 +1226,6 @@ static void sbm_handle_button_tap_locked(NSInteger tag) {
         sbm_populate_tab_locked((SBMenuTab)(tag - kSBTagTabBase));
         return;
     }
-    if (tag >= kSBTagSwatchBase && tag < kSBTagSwatchBase + 64) {
-        int rel = (int)(tag - kSBTagSwatchBase);
-        int prefixIdx = rel / 16;
-        int presetIdx = rel % 16;
-        static const char *const kColorPrefixes[4] = { "Box", "Line", "Bone", "Fov" };
-        if (prefixIdx >= 0 && prefixIdx < 4 && presetIdx >= 0 && presetIdx < 7) {
-            const char *pfx = kColorPrefixes[prefixIdx];
-            float r = kSBPresetColors[presetIdx][0];
-            float g = kSBPresetColors[presetIdx][1];
-            float b = kSBPresetColors[presetIdx][2];
-            ESPPrefsSetFloat([NSString stringWithFormat:@"%sColorR", pfx], r);
-            ESPPrefsSetFloat([NSString stringWithFormat:@"%sColorG", pfx], g);
-            ESPPrefsSetFloat([NSString stringWithFormat:@"%sColorB", pfx], b);
-            ESPPrefsSetFloat([NSString stringWithFormat:@"%sColorMode", pfx], 0.0f);
-            ESPPrefsSync();
-            ESPSyncFromPrefs();
-            for (int k = 0; k < g_bindingCount; k++) {
-                if (g_bindings[k].kind == SBRowColor && strcmp(g_bindings[k].key, pfx) == 0 && r_is_objc_ptr(g_bindings[k].preview)) {
-                    sbm_set_bg_color(g_bindings[k].preview, r, g, b, 1.0);
-                }
-            }
-        }
-        return;
-    }
 }
 
 static void sbm_handle_control_event_locked(uint64_t sender, NSInteger tag) {
@@ -1478,7 +1341,7 @@ static void sbm_drain_events_locked(void) {
     for (int i = 0; i < seenCount; i++) {
         uint64_t ctrl = seenControls[i];
         NSInteger tag = (NSInteger)r_msg2_main(ctrl, "tag", 0, 0, 0, 0);
-        if (tag >= kSBTagSwitchBase && tag < kSBTagSwatchBase) {
+        if (tag >= kSBTagSwitchBase) {
             sbm_handle_control_event_locked(ctrl, tag);
         } else if (tag > 0) {
             sbm_handle_button_tap_locked(tag);
@@ -1731,7 +1594,6 @@ void SBoardMenuForgetLocalState(void) {
         for (int i = 0; i < g_bindingCount; i++) {
             sbm_release_main(g_bindings[i].control);
             sbm_release_main(g_bindings[i].valueLbl);
-            sbm_release_main(g_bindings[i].preview);
         }
     }
     memset(g_bindings, 0, sizeof(g_bindings));
