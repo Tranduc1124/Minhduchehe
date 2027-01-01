@@ -62,6 +62,37 @@ typedef struct {
 
 void SBGetPerfSnapshot(SBPerfSnapshot *out);
 
+typedef struct {
+    CGPathRef   boxPaths[3];
+    int         boxCount;
+    CGPathRef   linePaths[3];
+    int         lineCount;
+    CGPathRef   hpGreenPath;
+    CGPathRef   hpOrangePath;
+    CGPathRef   hpRedPath;
+    CGPathRef   hpTrackPath;
+    CGPathRef   alertPath;
+    CGPathRef   fovPath;
+    CGPathRef   aimPath;
+    CGPathRef   nameBgPath;
+    CGPathRef   nameTextPath;
+    CGPathRef   pillOrderBgPath;
+    CGPathRef   pillOrderTextPath;
+    CGPathRef   pillDistTextPath;
+    CGPathRef   pillDividerPath;
+    const char *counterText;
+    CGRect      counterFrame;
+    double      counterFontSize;
+    double      landW;
+    double      landH;
+} SBDirectFramePaths;
+
+// Off-main-thread fast path: hands CoreGraphics paths directly to the
+// IOSurface publisher without touching UIView/CALayer or dispatch_get_main_queue().
+// Returns 1 if accepted by IOSurface pipeline, 0 if caller should fall back to
+// main-thread SBRemotePushESPFrame().
+int SBRemotePushDirectPaths(const SBDirectFramePaths *paths);
+
 #ifdef __cplusplus
 }
 #endif

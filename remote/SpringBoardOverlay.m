@@ -158,6 +158,7 @@ static inline void sb_ios_release_snapshot(SbIosFrameSnapshot *snap) {
 }
 
 static BOOL     g_iosReady             = NO;
+static SBPerfSnapshot g_sbPerfSnap     = {0};
 static uint64_t g_iosSbSurf[SB_IOS_BUFFERS]  = {0}; // Quad-buffered IOSurfaces in SB process
 static uint64_t g_iosSbBase[SB_IOS_BUFFERS]  = {0}; // Base addresses of the IOSurfaces in SB
 static int      g_iosLastPresentedBuf  = 0;      // Most recently presented SB surface index
@@ -1094,6 +1095,27 @@ static void sb_text_send(int slot, NSString *text,
 
 // The counter's outline as it stands, or NULL when it should not be drawn. Cached
 // by string and size, so CoreText runs on a change and not on a frame.
+static CGPathRef sb_text_glyph_path_for_string(const char *c, CGFloat size, CGRect frame) {
+#if SB_IOSURFACE_RENDER
+    if (!g_sbTextShape && !g_iosReady) return NULL;
+#else
+    if (!g_sbTextShape) return NULL;
+#endif
+    if (!c || !*c || size <= 0.5) return NULL;
+    if (g_sbTextGlyphPath && g_sbTextGlyphFor[0] != 0 &&
+        strcmp(c, g_sbTextGlyphFor) == 0 && g_sbTextGlyphSize == (double)size) {
+        return g_sbTextGlyphPath;
+    }
+    if (g_sbTextGlyphPath) { CGPathRelease(g_sbTextGlyphPath); g_sbTextGlyphPath = NULL; }
+    g_sbTextGlyphFor[0] = 0;
+    CGPathRef built = sb_text_glyphs(c, size, frame);
+    if (!built) return NULL;
+    g_sbTextGlyphPath = built;
+    snprintf(g_sbTextGlyphFor, sizeof(g_sbTextGlyphFor), "%s", c);
+    g_sbTextGlyphSize = (double)size;
+    return g_sbTextGlyphPath;
+}
+
 static CGPathRef sb_text_glyph_path_for_frame(UIView *espView) {
 #if SB_IOSURFACE_RENDER
     if (!g_sbTextShape && !g_iosReady) return NULL;
@@ -1110,42 +1132,7 @@ static CGPathRef sb_text_glyph_path_for_frame(UIView *espView) {
     if (!want.length || src.hidden) return NULL;
     const char *c = want.UTF8String;
     if (!c || !*c) return NULL;
-
-    const CGFloat size = src.fontSize;
-    if (g_sbTextGlyphPath && g_sbTextGlyphFor[0] != 0 &&
-        strcmp(c, g_sbTextGlyphFor) == 0 && g_sbTextGlyphSize == (double)size) {
-        return g_sbTextGlyphPath;
-    }
-    if (g_sbTextGlyphPath) { CGPathRelease(g_sbTextGlyphPath); g_sbTextGlyphPath = NULL; }
-    g_sbTextGlyphFor[0] = 0;
-    CGPathRef built = sb_text_glyphs(c, size, src.frame);
-    if (!built) return NULL;
-    g_sbTextGlyphPath = built;
-    snprintf(g_sbTextGlyphFor, sizeof(g_sbTextGlyphFor), "%s", c);
-    g_sbTextGlyphSize = (double)size;
-    // The target's path now holds the previous string's geometry and there is no
-    // way to clear it, so it has to be replaced. Set on the thread that hands the
-    // geometry over and cleared by the publish that consumes it.
-    // The bounding box is the measurement this whole thing is missing.
-    //
-    // Turning the counter on makes the FOV ring come out as a solid red disc and
-    // turning it off makes the FOV come back, so the cause is the text layer
-    // being drawn over the geometry rather than a run being misrouted: the point
-    // counts in [SB-TEXT] present are 81 to 389, which is one or two glyphs, and
-    // the FOV's 73 point run is not among them.
-    //
-    // What is left is that the glyph path is not the size of a digit. A digit at
-    // 25pt inside a 90 by 33 frame has a box about 15 by 20 at the frame's corner.
-    // A box anywhere near the size of the screen is a broken transform, and a
-    // filled path that big is a red screen. Local arithmetic, no remote call, and
-    // it settles the question either way.
-    const CGRect bb = CGPathGetBoundingBox(g_sbTextGlyphPath);
-    NSLog(@"[SB-TEXT] glyphs \"%s\" size=%.0f frame=%.0f,%.0f,%.0f,%.0f "
-          @"bbox=%.1f,%.1f,%.1f,%.1f",
-          g_sbTextGlyphFor, size, src.frame.origin.x, src.frame.origin.y,
-          src.frame.size.width, src.frame.size.height,
-          bb.origin.x, bb.origin.y, bb.size.width, bb.size.height);
-    return g_sbTextGlyphPath;
+    return sb_text_glyph_path_for_string(c, src.fontSize, src.frame);
 }
 
 // textPath is the counter's outline, or NULL. Passed in rather than fetched, so
@@ -2367,6 +2354,341 @@ static void sb_ios_rasterize_snapshot_worker(SbIosFrameSnapshot *snap) {
 
     g_iosLocalBandMask = bandMask;
 }
+static void sb_ios_kick_worker(SbIosFrameSnapshot *snap) {
+    static dispatch_once_t s_iosQOnce;
+    dispatch_once(&s_iosQOnce, ^{
+        dispatch_queue_attr_t attr = dispatch_queue_attr_make_with_qos_class(
+            DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0);
+        g_iosPubQueue = dispatch_queue_create("com.md.ios.pub", attr);
+    });
+
+    g_sbNextPublishUS = now_us();
+    BOOL needKick = NO;
+    pthread_mutex_lock(&g_iosMailMtx);
+    if (g_iosHasPendingSnap) {
+        sb_ios_release_snapshot(&g_iosPendingSnap);
+        g_sbBusyDrops++;
+    }
+    g_iosPendingSnap = *snap;
+    memset(snap, 0, sizeof(*snap));
+    g_iosHasPendingSnap = 1;
+    if (!g_iosWorkerRunning) {
+        g_iosWorkerRunning = 1;
+        needKick = YES;
+    }
+    pthread_mutex_unlock(&g_iosMailMtx);
+
+    if (needKick && g_iosPubQueue) {
+        dispatch_async(g_iosPubQueue, ^{
+            for (;;) {
+                @autoreleasepool {
+                    SbIosFrameSnapshot work;
+                    pthread_mutex_lock(&g_iosMailMtx);
+                    if (!g_iosHasPendingSnap || __atomic_load_n(&g_sbExiting, __ATOMIC_ACQUIRE)) {
+                        if (g_iosHasPendingSnap) {
+                            sb_ios_release_snapshot(&g_iosPendingSnap);
+                            g_iosHasPendingSnap = 0;
+                        }
+                        g_iosWorkerRunning = 0;
+                        pthread_mutex_unlock(&g_iosMailMtx);
+                        break;
+                    }
+                    work = g_iosPendingSnap;
+                    memset(&g_iosPendingSnap, 0, sizeof(g_iosPendingSnap));
+                    g_iosHasPendingSnap = 0;
+                    pthread_mutex_unlock(&g_iosMailMtx);
+
+                    if (work.gen != __atomic_load_n(&g_iosSessionGen, __ATOMIC_ACQUIRE)) {
+                        sb_ios_release_snapshot(&work);
+                        continue;
+                    }
+
+                    const uint64_t tPubStart = now_us();
+                    const uint64_t dispUS = (tPubStart > work.acquireUS) ? (tPubStart - work.acquireUS) : 0;
+
+                    uint64_t slotMask = 0;
+                    uint32_t slotSubCount = 0;
+                    uint64_t renderUS = 0;
+                    uint32_t rasterGen = 0;
+                    BOOL wantClearOnly = NO;
+
+                    pthread_mutex_lock(&g_iosRenderMtx);
+                    @try {
+                        if (g_iosReady && g_iosLocalBuf != NULL &&
+                            work.gen == __atomic_load_n(&g_iosSessionGen, __ATOMIC_ACQUIRE)) {
+                            const uint64_t tRender0 = now_us();
+                            sb_ios_rasterize_snapshot_worker(&work);
+                            renderUS = now_us() - tRender0;
+                            slotMask = work.bandMask;
+                            slotSubCount = work.subCount;
+                            rasterGen = work.gen;
+                            wantClearOnly = (slotMask == 0 && g_iosLastPresentedMask != 0);
+                        }
+                    } @finally {
+                        sb_ios_release_snapshot(&work);
+                        pthread_mutex_unlock(&g_iosRenderMtx);
+                    }
+
+                    if (!rasterGen || (slotMask == 0 && !wantClearOnly) ||
+                        __atomic_load_n(&g_sbExiting, __ATOMIC_ACQUIRE)) {
+                        continue;
+                    }
+
+                    const uint64_t tLockWait0 = now_us();
+                    pthread_mutex_lock(&g_sbIoLock);
+                    const uint64_t lockUS = now_us() - tLockWait0;
+                    pthread_mutex_lock(&g_iosRenderMtx);
+                    @try {
+                        BOOL canUpload = (!__atomic_load_n(&g_sbExiting, __ATOMIC_ACQUIRE) &&
+                                          g_sbOverlayOn &&
+                                          remote_call_has_local_state() &&
+                                          remote_call_current_success() &&
+                                          g_iosReady &&
+                                          g_iosLocalBuf != NULL &&
+                                          rasterGen == __atomic_load_n(&g_iosSessionGen, __ATOMIC_ACQUIRE) &&
+                                          g_iosLocalBandMask == slotMask);
+                        int bufIdx = (g_iosLastPresentedBuf + 1) % SB_IOS_BUFFERS;
+                        if (canUpload) {
+                            if (slotMask == 0) {
+                                for (int k = 1; k <= SB_IOS_BUFFERS; k++) {
+                                    int cand = (g_iosLastPresentedBuf + k) % SB_IOS_BUFFERS;
+                                    if (g_iosPrevRemoteBandMask[cand] == 0) {
+                                        bufIdx = cand;
+                                        break;
+                                    }
+                                }
+                            }
+                            if (!g_iosSbBase[bufIdx] || !g_iosSbSurf[bufIdx]) canUpload = NO;
+                        }
+                        uint64_t uploadMask = canUpload ? (slotMask | g_iosPrevRemoteBandMask[bufIdx]) : 0;
+                        if (canUpload && uploadMask != 0) {
+                            const bool lockOk = sb_ios_lock_surface_fast(g_iosSbSurf[bufIdx]);
+                            const uint64_t tWrite0 = now_us();
+                            bool wOk = lockOk && remote_call_current_success();
+                            size_t writeLen = 0;
+                            if (wOk) {
+                                size_t rStart = 0, rEnd = 0;
+                                uint64_t runRem = uploadMask;
+                                while (sb_next_band_run(&runRem, g_iosBpr, g_iosH, g_iosLocalSize, &rStart, &rEnd)) {
+                                    size_t chunk = rEnd - rStart;
+                                    if (!remote_write(g_iosSbBase[bufIdx] + rStart,
+                                                      (const uint8_t *)g_iosLocalBuf + rStart,
+                                                      chunk) ||
+                                        !remote_call_current_success()) {
+                                        wOk = false;
+                                        break;
+                                    }
+                                    writeLen += chunk;
+                                }
+                                if (wOk) __sync_synchronize();
+                            }
+                            const uint64_t writeUS = now_us() - tWrite0;
+                            if (!wOk || !remote_call_current_success()) {
+                                if (lockOk && remote_call_current_success()) {
+                                    sb_ios_unlock_surface(g_iosSbSurf[bufIdx]);
+                                }
+                                __atomic_add_fetch(&g_iosRepublishReqSeq, 1, __ATOMIC_RELEASE);
+                                if (++g_sbConsecFail >= 3) {
+                                    NSLog(@"[PUSH-DEAD] IOSurface remote_write failed %d times — rebuilding",
+                                          g_sbConsecFail);
+                                    sb_reset_broken_session_locked(2000000ULL);
+                                }
+                            } else {
+                                g_sbConsecFail = 0;
+                                g_iosPrevRemoteBandMask[bufIdx] = slotMask;
+
+                                const uint64_t tPres0 = now_us();
+                                sb_invoke_ios_present_cached(bufIdx);
+                                const uint64_t presentUS = now_us() - tPres0;
+                                if (remote_call_current_success()) {
+                                    g_iosLastPresentedBuf = bufIdx;
+                                    g_iosLastPresentedMask = slotMask;
+                                } else {
+                                    __atomic_add_fetch(&g_iosRepublishReqSeq, 1, __ATOMIC_RELEASE);
+                                }
+                                const uint64_t pubUS = now_us() - tPubStart;
+
+                                g_sbSummaryUpdates++;
+                                g_sbLastPublishUS = now_us();
+                                g_sbRearmBackoffUS = 5000000ULL;
+                                g_sbLastSubpaths = slotSubCount;
+                                g_sbLastCalls = 3;
+                                g_sbWinMergeUS += renderUS;
+                                g_sbWinDispUS += dispUS;
+                                g_sbWinLockUS += lockUS;
+                                g_sbWinDecodeUS += writeUS;
+                                g_sbWinPresentUS += presentUS;
+                                g_sbWinPubUS += pubUS;
+                                if (pubUS > g_sbWinPubMaxUS) g_sbWinPubMaxUS = pubUS;
+
+                                static uint64_t s_iosWinStartUS = 0;
+                                static uint64_t s_iosWinUpd = 0, s_iosWinDrops = 0;
+                                static uint64_t s_iosWinRender = 0, s_iosWinWrite = 0, s_iosWinPres = 0, s_iosWinLock = 0, s_iosWinPub = 0;
+                                const uint64_t nowS = now_us();
+                                if (nowS - s_iosWinStartUS >= 1000000ULL) {
+                                    const uint64_t winUS = nowS - s_iosWinStartUS;
+                                    const uint64_t updWin = g_sbSummaryUpdates - s_iosWinUpd;
+                                    const double hz = (double)updWin * 1e6 / (double)winUS;
+                                    const double bdropHz = (double)(g_sbBusyDrops - s_iosWinDrops) * 1e6 / (double)winUS;
+                                    const double n = updWin ? (double)updWin : 1.0;
+                                    const double avgRenderMS = (double)(g_sbWinMergeUS - s_iosWinRender) / n / 1000.0;
+                                    const double avgWriteMS  = (double)(g_sbWinDecodeUS - s_iosWinWrite) / n / 1000.0;
+                                    const double avgPresMS   = (double)(g_sbWinPresentUS - s_iosWinPres) / n / 1000.0;
+                                    const double avgLockMS   = (double)(g_sbWinLockUS - s_iosWinLock) / n / 1000.0;
+                                    const double avgPubMS    = (double)(g_sbWinPubUS - s_iosWinPub) / n / 1000.0;
+                                    s_iosWinStartUS = nowS;
+                                    s_iosWinUpd = g_sbSummaryUpdates;
+                                    s_iosWinDrops = g_sbBusyDrops;
+                                    s_iosWinRender = g_sbWinMergeUS;
+                                    s_iosWinWrite = g_sbWinDecodeUS;
+                                    s_iosWinPres = g_sbWinPresentUS;
+                                    s_iosWinLock = g_sbWinLockUS;
+                                    s_iosWinPub = g_sbWinPubUS;
+                                    g_sbPerfSnap.iosReady  = 1;
+                                    g_sbPerfSnap.hz        = hz;
+                                    g_sbPerfSnap.bdropHz   = bdropHz;
+                                    g_sbPerfSnap.renderMS  = avgRenderMS;
+                                    g_sbPerfSnap.writeMS   = avgWriteMS;
+                                    g_sbPerfSnap.presentMS = avgPresMS;
+                                    g_sbPerfSnap.lockMS    = avgLockMS;
+                                    g_sbPerfSnap.pubMS     = avgPubMS;
+                                    g_sbPerfSnap.dirtyKB   = (uint32_t)(writeLen / 1024);
+                                    g_sbPerfSnap.subCount  = slotSubCount;
+                                    NSLog(@"[SB-PUSH] IOSURFACE-QB hz=%.1f bdropsHz=%.1f ups=%llu "
+                                          @"render=%.2fms write=%.2fms present=%.2fms lock=%.2fms pubavg=%.2fms "
+                                          @"dirtyKB=%zu layers=%u buf=%d",
+                                          hz, bdropHz,
+                                          (unsigned long long)g_sbSummaryUpdates,
+                                          avgRenderMS, avgWriteMS, avgPresMS, avgLockMS, avgPubMS,
+                                          writeLen / 1024, (unsigned)slotSubCount, bufIdx);
+                                }
+                            }
+                        } else if (canUpload && slotMask == 0 && g_iosLastPresentedMask != 0) {
+                            const uint64_t tPres0 = now_us();
+                            sb_invoke_ios_present_only(bufIdx);
+                            const uint64_t presentUS = now_us() - tPres0;
+                            if (remote_call_current_success()) {
+                                g_iosLastPresentedBuf = bufIdx;
+                                g_iosLastPresentedMask = 0;
+                                g_sbSummaryUpdates++;
+                                g_sbLastPublishUS = now_us();
+                                g_sbWinPresentUS += presentUS;
+                            } else {
+                                __atomic_add_fetch(&g_iosRepublishReqSeq, 1, __ATOMIC_RELEASE);
+                            }
+                        }
+                    } @finally {
+                        pthread_mutex_unlock(&g_iosRenderMtx);
+                        pthread_mutex_unlock(&g_sbIoLock);
+                    }
+                }
+            }
+        });
+    }
+}
+
+int SBRemotePushDirectPaths(const SBDirectFramePaths *paths) {
+    if (!paths) return 0;
+    if (!g_sbOverlayOn) {
+        if (!g_sbBuilding && g_sbEverOn && now_us() > g_sbRearmAfterUS) {
+            g_sbRearmAfterUS = now_us() + 3000000ULL;
+            g_sbConsecFail = 0;
+            dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+                (void)SBoardStartOverlay();
+            });
+        }
+        return 1;
+    }
+    if (!g_iosReady || g_iosLocalSize == 0) return 0;
+
+    const uint64_t tGate = now_us();
+    g_sbSummaryAttempts++;
+    g_sbLastPublishUS = tGate;
+
+    SbIosFrameSnapshot snap;
+    memset(&snap, 0, sizeof(snap));
+    int curHasContent = 0;
+    uint32_t subCount = 0;
+
+#define SB_TAKE_DIRECT_PATH(srcPath, dstField) do { \
+    CGPathRef _sp = (srcPath); \
+    if (_sp && !CGPathIsEmpty(_sp)) { \
+        CGPathRef _cp = CGPathCreateCopy(_sp); \
+        if (_cp) { snap.dstField = _cp; curHasContent = 1; subCount++; } \
+    } \
+} while (0)
+
+    for (int i = 0; i < paths->boxCount && i < 3; i++) {
+        if (paths->boxPaths[i] && !CGPathIsEmpty(paths->boxPaths[i])) {
+            CGPathRef cp = CGPathCreateCopy(paths->boxPaths[i]);
+            if (cp) { snap.boxPaths[snap.boxCount++] = cp; curHasContent = 1; subCount++; }
+        }
+    }
+    for (int i = 0; i < paths->lineCount && i < 3; i++) {
+        if (paths->linePaths[i] && !CGPathIsEmpty(paths->linePaths[i])) {
+            CGPathRef cp = CGPathCreateCopy(paths->linePaths[i]);
+            if (cp) { snap.linePaths[snap.lineCount++] = cp; curHasContent = 1; subCount++; }
+        }
+    }
+    SB_TAKE_DIRECT_PATH(paths->hpGreenPath,       hpGreenPath);
+    SB_TAKE_DIRECT_PATH(paths->hpOrangePath,      hpOrangePath);
+    SB_TAKE_DIRECT_PATH(paths->hpRedPath,         hpRedPath);
+    SB_TAKE_DIRECT_PATH(paths->hpTrackPath,       hpTrackPath);
+    SB_TAKE_DIRECT_PATH(paths->alertPath,         alertPath);
+    SB_TAKE_DIRECT_PATH(paths->fovPath,           fovPath);
+    SB_TAKE_DIRECT_PATH(paths->aimPath,           aimPath);
+    SB_TAKE_DIRECT_PATH(paths->nameBgPath,        nameBgPath);
+    SB_TAKE_DIRECT_PATH(paths->nameTextPath,      nameTextPath);
+    SB_TAKE_DIRECT_PATH(paths->pillOrderBgPath,   pillOrderBgPath);
+    SB_TAKE_DIRECT_PATH(paths->pillOrderTextPath, pillOrderTextPath);
+    SB_TAKE_DIRECT_PATH(paths->pillDistTextPath,  pillDistTextPath);
+    SB_TAKE_DIRECT_PATH(paths->pillDividerPath,   pillDividerPath);
+#undef SB_TAKE_DIRECT_PATH
+
+    if (paths->counterText && paths->counterText[0]) {
+        CGPathRef cp = sb_text_glyph_path_for_string(paths->counterText,
+                                                     (CGFloat)paths->counterFontSize,
+                                                     paths->counterFrame);
+        if (cp && !CGPathIsEmpty(cp)) {
+            snap.counterPath = CGPathRetain(cp);
+            curHasContent = 1;
+            subCount++;
+        }
+    }
+
+    const uint32_t repSeq = __atomic_load_n(&g_iosRepublishReqSeq, __ATOMIC_ACQUIRE);
+    const BOOL forceRepublish = (repSeq != g_iosRepublishAckSeq);
+    if (!curHasContent && g_iosStagedValid && !g_iosStagedHasContent && !forceRepublish) {
+        sb_ios_release_snapshot(&snap);
+        g_sbSummarySkips++;
+        return 1;
+    }
+
+    g_iosStagedValid = 1;
+    g_iosStagedHasContent = curHasContent;
+    g_iosRepublishAckSeq = repSeq;
+
+    snap.landW = (paths->landW > 0.0) ? paths->landW : g_iosLandW;
+    snap.landH = (paths->landH > 0.0) ? paths->landH : g_iosLandH;
+    snap.bandMask = 0;
+    snap.hasContent = curHasContent;
+    snap.subCount = subCount;
+    snap.gen = __atomic_load_n(&g_iosSessionGen, __ATOMIC_ACQUIRE);
+    snap.acquireUS = tGate;
+
+    sb_ios_kick_worker(&snap);
+    return 1;
+}
+
+static void sb_ios_enqueue_view_snapshot(UIView *espView, uint64_t tGate) {
+    g_sbLastPublishUS = tGate;
+    SbIosFrameSnapshot snap;
+    if (!sb_ios_capture_snapshot(espView, &snap)) {
+        g_sbSummarySkips++;
+        return;
+    }
+    sb_ios_kick_worker(&snap);
+}
 #endif
 
 static int sb_open_session(void) {
@@ -2533,8 +2855,6 @@ static void sb_cost_probe(void) {
         sb_reset_broken_session_locked(2000000ULL);
     }
 }
-
-static SBPerfSnapshot g_sbPerfSnap = {0};
 
 void SBGetPerfSnapshot(SBPerfSnapshot *out) {
     if (!out) return;
@@ -3801,246 +4121,7 @@ void SBRemotePushESPFrame(UIView *espView) {
     static int s_remoteBusy = 0;
 #if SB_IOSURFACE_RENDER
     if (g_iosReady) {
-        g_sbLastPublishUS = tGate;
-        static dispatch_once_t s_iosQOnce;
-        dispatch_once(&s_iosQOnce, ^{
-            dispatch_queue_attr_t attr = dispatch_queue_attr_make_with_qos_class(
-                DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0);
-            g_iosPubQueue = dispatch_queue_create("com.md.ios.pub", attr);
-        });
-
-        SbIosFrameSnapshot snap;
-        if (!sb_ios_capture_snapshot(espView, &snap)) {
-            g_sbSummarySkips++;
-            return;
-        }
-
-        g_sbNextPublishUS = t;
-        BOOL needKick = NO;
-        pthread_mutex_lock(&g_iosMailMtx);
-        if (g_iosHasPendingSnap) {
-            sb_ios_release_snapshot(&g_iosPendingSnap);
-            g_sbBusyDrops++;
-        }
-        g_iosPendingSnap = snap;
-        g_iosHasPendingSnap = 1;
-        if (!g_iosWorkerRunning) {
-            g_iosWorkerRunning = 1;
-            needKick = YES;
-        }
-        pthread_mutex_unlock(&g_iosMailMtx);
-
-        if (needKick && g_iosPubQueue) {
-            dispatch_async(g_iosPubQueue, ^{
-                for (;;) {
-                    @autoreleasepool {
-                        SbIosFrameSnapshot work;
-                        pthread_mutex_lock(&g_iosMailMtx);
-                        if (!g_iosHasPendingSnap || __atomic_load_n(&g_sbExiting, __ATOMIC_ACQUIRE)) {
-                            if (g_iosHasPendingSnap) {
-                                sb_ios_release_snapshot(&g_iosPendingSnap);
-                                g_iosHasPendingSnap = 0;
-                            }
-                            g_iosWorkerRunning = 0;
-                            pthread_mutex_unlock(&g_iosMailMtx);
-                            break;
-                        }
-                        work = g_iosPendingSnap;
-                        memset(&g_iosPendingSnap, 0, sizeof(g_iosPendingSnap));
-                        g_iosHasPendingSnap = 0;
-                        pthread_mutex_unlock(&g_iosMailMtx);
-
-                        if (work.gen != __atomic_load_n(&g_iosSessionGen, __ATOMIC_ACQUIRE)) {
-                            sb_ios_release_snapshot(&work);
-                            continue;
-                        }
-
-                        const uint64_t tPubStart = now_us();
-                        const uint64_t dispUS = (tPubStart > work.acquireUS) ? (tPubStart - work.acquireUS) : 0;
-
-                        // Phase 1: rasterize local buffer under g_iosRenderMtx only so
-                        // sbm_poll_step / menu drags never stall on CPU CoreGraphics work.
-                        uint64_t slotMask = 0;
-                        uint32_t slotSubCount = 0;
-                        uint64_t renderUS = 0;
-                        uint32_t rasterGen = 0;
-                        BOOL wantClearOnly = NO;
-
-                        pthread_mutex_lock(&g_iosRenderMtx);
-                        @try {
-                            if (g_iosReady && g_iosLocalBuf != NULL &&
-                                work.gen == __atomic_load_n(&g_iosSessionGen, __ATOMIC_ACQUIRE)) {
-                                const uint64_t tRender0 = now_us();
-                                sb_ios_rasterize_snapshot_worker(&work);
-                                renderUS = now_us() - tRender0;
-                                slotMask = work.bandMask;
-                                slotSubCount = work.subCount;
-                                rasterGen = work.gen;
-                                wantClearOnly = (slotMask == 0 && g_iosLastPresentedMask != 0);
-                            }
-                        } @finally {
-                            sb_ios_release_snapshot(&work);
-                            pthread_mutex_unlock(&g_iosRenderMtx);
-                        }
-
-                        if (!rasterGen || (slotMask == 0 && !wantClearOnly) ||
-                            __atomic_load_n(&g_sbExiting, __ATOMIC_ACQUIRE)) {
-                            continue;
-                        }
-
-                        // Phase 2: acquire g_sbIoLock -> g_iosRenderMtx strictly in global
-                        // lock order only for IPC surface upload and presentation.
-                        const uint64_t tLockWait0 = now_us();
-                        pthread_mutex_lock(&g_sbIoLock);
-                        const uint64_t lockUS = now_us() - tLockWait0;
-                        pthread_mutex_lock(&g_iosRenderMtx);
-                        @try {
-                            BOOL canUpload = (!__atomic_load_n(&g_sbExiting, __ATOMIC_ACQUIRE) &&
-                                              g_sbOverlayOn &&
-                                              remote_call_has_local_state() &&
-                                              remote_call_current_success() &&
-                                              g_iosReady &&
-                                              g_iosLocalBuf != NULL &&
-                                              rasterGen == __atomic_load_n(&g_iosSessionGen, __ATOMIC_ACQUIRE) &&
-                                              g_iosLocalBandMask == slotMask);
-                            int bufIdx = (g_iosLastPresentedBuf + 1) % SB_IOS_BUFFERS;
-                            if (canUpload) {
-                                if (slotMask == 0) {
-                                    for (int k = 1; k <= SB_IOS_BUFFERS; k++) {
-                                        int cand = (g_iosLastPresentedBuf + k) % SB_IOS_BUFFERS;
-                                        if (g_iosPrevRemoteBandMask[cand] == 0) {
-                                            bufIdx = cand;
-                                            break;
-                                        }
-                                    }
-                                }
-                                if (!g_iosSbBase[bufIdx] || !g_iosSbSurf[bufIdx]) canUpload = NO;
-                            }
-                            uint64_t uploadMask = canUpload ? (slotMask | g_iosPrevRemoteBandMask[bufIdx]) : 0;
-                            if (canUpload && uploadMask != 0) {
-                                const bool lockOk = sb_ios_lock_surface_fast(g_iosSbSurf[bufIdx]);
-                                const uint64_t tWrite0 = now_us();
-                                bool wOk = lockOk && remote_call_current_success();
-                                size_t writeLen = 0;
-                                if (wOk) {
-                                    size_t rStart = 0, rEnd = 0;
-                                    uint64_t runRem = uploadMask;
-                                    while (sb_next_band_run(&runRem, g_iosBpr, g_iosH, g_iosLocalSize, &rStart, &rEnd)) {
-                                        size_t chunk = rEnd - rStart;
-                                        if (!remote_write(g_iosSbBase[bufIdx] + rStart,
-                                                          (const uint8_t *)g_iosLocalBuf + rStart,
-                                                          chunk) ||
-                                            !remote_call_current_success()) {
-                                            wOk = false;
-                                            break;
-                                        }
-                                        writeLen += chunk;
-                                    }
-                                    if (wOk) __sync_synchronize();
-                                }
-                                const uint64_t writeUS = now_us() - tWrite0;
-                                if (!wOk || !remote_call_current_success()) {
-                                    if (lockOk && remote_call_current_success()) {
-                                        sb_ios_unlock_surface(g_iosSbSurf[bufIdx]);
-                                    }
-                                    __atomic_add_fetch(&g_iosRepublishReqSeq, 1, __ATOMIC_RELEASE);
-                                    if (++g_sbConsecFail >= 3) {
-                                        NSLog(@"[PUSH-DEAD] IOSurface remote_write failed %d times — rebuilding",
-                                              g_sbConsecFail);
-                                        sb_reset_broken_session_locked(2000000ULL);
-                                    }
-                                } else {
-                                    g_sbConsecFail = 0;
-                                    g_iosPrevRemoteBandMask[bufIdx] = slotMask;
-
-                                    const uint64_t tPres0 = now_us();
-                                    sb_invoke_ios_present_cached(bufIdx);
-                                    const uint64_t presentUS = now_us() - tPres0;
-                                    if (remote_call_current_success()) {
-                                        g_iosLastPresentedBuf = bufIdx;
-                                        g_iosLastPresentedMask = slotMask;
-                                    } else {
-                                        __atomic_add_fetch(&g_iosRepublishReqSeq, 1, __ATOMIC_RELEASE);
-                                    }
-                                    const uint64_t pubUS = now_us() - tPubStart;
-
-                                    g_sbSummaryUpdates++;
-                                    g_sbLastPublishUS = now_us();
-                                    g_sbRearmBackoffUS = 5000000ULL;
-                                    g_sbLastSubpaths = slotSubCount;
-                                    g_sbLastCalls = 3;
-                                    g_sbWinMergeUS += renderUS;
-                                    g_sbWinDispUS += dispUS;
-                                    g_sbWinLockUS += lockUS;
-                                    g_sbWinDecodeUS += writeUS;
-                                    g_sbWinPresentUS += presentUS;
-                                    g_sbWinPubUS += pubUS;
-                                    if (pubUS > g_sbWinPubMaxUS) g_sbWinPubMaxUS = pubUS;
-
-                                    static uint64_t s_iosWinStartUS = 0;
-                                    static uint64_t s_iosWinUpd = 0, s_iosWinDrops = 0;
-                                    static uint64_t s_iosWinRender = 0, s_iosWinWrite = 0, s_iosWinPres = 0, s_iosWinLock = 0, s_iosWinPub = 0;
-                                    const uint64_t nowS = now_us();
-                                    if (nowS - s_iosWinStartUS >= 1000000ULL) {
-                                        const uint64_t winUS = nowS - s_iosWinStartUS;
-                                        const uint64_t updWin = g_sbSummaryUpdates - s_iosWinUpd;
-                                        const double hz = (double)updWin * 1e6 / (double)winUS;
-                                        const double bdropHz = (double)(g_sbBusyDrops - s_iosWinDrops) * 1e6 / (double)winUS;
-                                        const double n = updWin ? (double)updWin : 1.0;
-                                        const double avgRenderMS = (double)(g_sbWinMergeUS - s_iosWinRender) / n / 1000.0;
-                                        const double avgWriteMS  = (double)(g_sbWinDecodeUS - s_iosWinWrite) / n / 1000.0;
-                                        const double avgPresMS   = (double)(g_sbWinPresentUS - s_iosWinPres) / n / 1000.0;
-                                        const double avgLockMS   = (double)(g_sbWinLockUS - s_iosWinLock) / n / 1000.0;
-                                        const double avgPubMS    = (double)(g_sbWinPubUS - s_iosWinPub) / n / 1000.0;
-                                        s_iosWinStartUS = nowS;
-                                        s_iosWinUpd = g_sbSummaryUpdates;
-                                        s_iosWinDrops = g_sbBusyDrops;
-                                        s_iosWinRender = g_sbWinMergeUS;
-                                        s_iosWinWrite = g_sbWinDecodeUS;
-                                        s_iosWinPres = g_sbWinPresentUS;
-                                        s_iosWinLock = g_sbWinLockUS;
-                                        s_iosWinPub = g_sbWinPubUS;
-                                        g_sbPerfSnap.iosReady  = 1;
-                                        g_sbPerfSnap.hz        = hz;
-                                        g_sbPerfSnap.bdropHz   = bdropHz;
-                                        g_sbPerfSnap.renderMS  = avgRenderMS;
-                                        g_sbPerfSnap.writeMS   = avgWriteMS;
-                                        g_sbPerfSnap.presentMS = avgPresMS;
-                                        g_sbPerfSnap.lockMS    = avgLockMS;
-                                        g_sbPerfSnap.pubMS     = avgPubMS;
-                                        g_sbPerfSnap.dirtyKB   = (uint32_t)(writeLen / 1024);
-                                        g_sbPerfSnap.subCount  = slotSubCount;
-                                        NSLog(@"[SB-PUSH] IOSURFACE-QB hz=%.1f bdropsHz=%.1f ups=%llu "
-                                              @"render=%.2fms write=%.2fms present=%.2fms lock=%.2fms pubavg=%.2fms "
-                                              @"dirtyKB=%zu layers=%u buf=%d",
-                                              hz, bdropHz,
-                                              (unsigned long long)g_sbSummaryUpdates,
-                                              avgRenderMS, avgWriteMS, avgPresMS, avgLockMS, avgPubMS,
-                                              writeLen / 1024, (unsigned)slotSubCount, bufIdx);
-                                    }
-                                }
-                            } else if (canUpload && slotMask == 0 && g_iosLastPresentedMask != 0) {
-                                const uint64_t tPres0 = now_us();
-                                sb_invoke_ios_present_only(bufIdx);
-                                const uint64_t presentUS = now_us() - tPres0;
-                                if (remote_call_current_success()) {
-                                    g_iosLastPresentedBuf = bufIdx;
-                                    g_iosLastPresentedMask = 0;
-                                    g_sbSummaryUpdates++;
-                                    g_sbLastPublishUS = now_us();
-                                    g_sbWinPresentUS += presentUS;
-                                } else {
-                                    __atomic_add_fetch(&g_iosRepublishReqSeq, 1, __ATOMIC_RELEASE);
-                                }
-                            }
-                        } @finally {
-                            pthread_mutex_unlock(&g_iosRenderMtx);
-                            pthread_mutex_unlock(&g_sbIoLock);
-                        }
-                    }
-                }
-            });
-        }
+        sb_ios_enqueue_view_snapshot(espView, tGate);
         return;
     }
 #endif

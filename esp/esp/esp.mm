@@ -89,9 +89,9 @@ void ClearProBoxScreenForPawn(uint64_t pawn);
 // The interval used to be a literal 16 ms. It is now read from EspTickHz so the
 // app can offer it, and dispatch_source_set_timer can be called again on a
 // running source, so changing it does not mean rebuilding the view.
-// Locked 60 Hz cadence with DISPATCH_TIMER_STRICT: 1:1 VBlank pacing on 60 Hz
-// displays and 1:2 on 120 Hz displays without beat-frequency judder or XNU coalescing.
-#define ESP_LOCKED_TICK_HZ 60.0f
+// Dedicated mach_wait_until pthread cadence (120 Hz = 8.33 ms): immune to XNU
+// background dispatch_source / main-queue timer coalescing while another app is foreground.
+#define ESP_LOCKED_TICK_HZ 120.0f
 
 static inline uint64_t ESPTickIntervalNS(void) {
     return (uint64_t)(1000000000.0 / (double)ESP_LOCKED_TICK_HZ);
@@ -4471,19 +4471,19 @@ void ESPSyncFromPrefs(void) {
 - (void)addImage:(UIImage *)image frame:(CGRect)frame;
 @end
 
+static std::atomic<float> g_espViewW{390.0f};
+static std::atomic<float> g_espViewH{844.0f};
+static std::atomic<bool>  g_espLocalVisible{false};
+static std::atomic<bool>  g_espRenderThreadRun{false};
+static std::thread        g_espRenderThread;
+
 @implementation ESP_View
 
-// Added so the app's Stop button has something to call. Before this the only
-// stop in the tree was SetHUDEnabled(NO), which kills the separate -hud
-// process; the session that actually draws lives in this process, so the
-// button reported success while ESP kept drawing.
-//
-// Cancelling the timer is what makes the stop stick: it is the 60fps loop that
-// keeps mirroring frames into SpringBoard. A dispatch source has to be
-// cancelled before it is released, otherwise the cancel is a no-op.
-//
-// Main thread: the timer was created on the main queue.
 - (void)stopRendering {
+    g_espRenderThreadRun.store(false, std::memory_order_release);
+    if (g_espRenderThread.joinable()) {
+        try { g_espRenderThread.join(); } catch (...) {}
+    }
     SilentAimStop();
     AimLockStop();
     if (_frameTimer) {
@@ -4717,39 +4717,67 @@ static void ESPDiagHeartbeat(void) {
         
         [self configureRenderingLayers];
 
-        // GCD timer — NOT CADisplayLink. CADisplayLink is paused by
-        // iOS when the app is backgrounded (game in foreground), so ESP froze.
-        // A dispatch_source timer on the main queue keeps firing while the
-        // process is alive (audio KeepAlive), so the overlay keeps rendering
-        // over the game.
-        //
-        // The interval comes from the EspTickHz pref, clamped to 30-60 Hz.
-        // dispatch_source_set_timer can be called again on a running source,
-        // so changing it does not need the view rebuilt.
-        // DISPATCH_TIMER_STRICT prevents XNU background timer coalescing from
-        // batching or stretching our 8.33 ms cadence while another app is foreground.
-        self.frameTimer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER,
-                                                 0,
-                                                 DISPATCH_TIMER_STRICT,
-                                                 dispatch_get_main_queue());
-        if (self.frameTimer) {
-            uint64_t intervalNS = ESPTickIntervalNS();
-            dispatch_source_set_timer(self.frameTimer,
-                                      dispatch_time(DISPATCH_TIME_NOW, (int64_t)intervalNS),
-                                      intervalNS,
-                                      0);
-            __weak ESP_View *wself = self;
-            dispatch_source_set_event_handler(self.frameTimer, ^{
-                [wself updateFrame];
-            });
-            dispatch_resume(self.frameTimer);
+        g_espViewW.store((float)frame.size.width, std::memory_order_relaxed);
+        g_espViewH.store((float)frame.size.height, std::memory_order_relaxed);
+        g_espLocalVisible.store(NO, std::memory_order_relaxed);
+
+        // Dedicated QOS_CLASS_USER_INTERACTIVE pthread paced by mach_wait_until():
+        // bypasses XNU background main-queue dispatch_source throttling (which dropped
+        // background FPS to 5-35 Hz even with <2ms frame cost).
+        if (g_espRenderThread.joinable()) {
+            g_espRenderThreadRun.store(false, std::memory_order_release);
+            try { g_espRenderThread.join(); } catch (...) {}
         }
+        g_espRenderThreadRun.store(true, std::memory_order_release);
+        __weak ESP_View *wself = self;
+        g_espRenderThread = std::thread([wself]() {
+            pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
+            mach_timebase_info_data_t tb{};
+            mach_timebase_info(&tb);
+            const uint64_t intervalNS = ESPTickIntervalNS();
+            const uint64_t stepTicks = (tb.numer > 0)
+                ? (uint64_t)(((__uint128_t)intervalNS * tb.denom) / tb.numer)
+                : intervalNS;
+            uint64_t nextDeadline = mach_absolute_time() + stepTicks;
+            while (g_espRenderThreadRun.load(std::memory_order_acquire)) {
+                mach_wait_until(nextDeadline);
+                const uint64_t nowTicks = mach_absolute_time();
+                nextDeadline += stepTicks;
+                if (nowTicks > nextDeadline + stepTicks * 2ULL) {
+                    nextDeadline = nowTicks + stepTicks;
+                }
+                if (!g_espRenderThreadRun.load(std::memory_order_acquire)) break;
+                @autoreleasepool {
+                    ESP_View *strongSelf = wself;
+                    if (!strongSelf) break;
+                    if (!g_espLocalVisible.load(std::memory_order_relaxed) && SBoardOverlayIsOn()) {
+                        if (![strongSelf renderFrameOffMain]) {
+                            dispatch_sync(dispatch_get_main_queue(), ^{
+                                [strongSelf updateFrame];
+                            });
+                        }
+                    } else {
+                        dispatch_sync(dispatch_get_main_queue(), ^{
+                            [strongSelf updateFrame];
+                        });
+                    }
+                }
+            }
+        });
     }
     return self;
 }
 
+- (void)didMoveToWindow {
+    [super didMoveToWindow];
+    g_espLocalVisible.store(self.window != nil && self.window.alpha >= 0.01f, std::memory_order_relaxed);
+}
+
 - (void)layoutSubviews {
     [super layoutSubviews];
+    g_espViewW.store((float)self.bounds.size.width, std::memory_order_relaxed);
+    g_espViewH.store((float)self.bounds.size.height, std::memory_order_relaxed);
+    g_espLocalVisible.store(self.window != nil && self.window.alpha >= 0.01f, std::memory_order_relaxed);
     _secureTextField.frame = self.bounds;
     _secureCanvas.frame = self.bounds;
 }
@@ -4929,6 +4957,252 @@ static inline uint64_t ESPPhaseNowUS(void) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{ mach_timebase_info(&tb); });
     return (mach_absolute_time() * tb.numer / tb.denom) / 1000ULL;
+}
+
+// Direct off-main-thread frame tick for SpringBoard IOSurface mirror mode.
+// Zero dispatch_get_main_queue() / CATransaction / CAShapeLayer work.
+- (BOOL)renderFrameOffMain {
+    @autoreleasepool {
+        if (!MDShieldInlineCapCheck() || !MDShieldVerifyRenderTick()) {
+            return YES;
+        }
+        static CFTimeInterval lastPrefSync = 0;
+        CFTimeInterval now = CACurrentMediaTime();
+        if (now - lastPrefSync > 0.25) {
+            ESPSyncFromPrefs();
+            lastPrefSync = now;
+        }
+        ESPDiagHeartbeat();
+
+        {
+            static pid_t s_attachedPid = -1;
+            static int s_reattachCooldown = 0;
+            bool needAttach = (Moudule_Base == (uint64_t)-1 || Moudule_Base == 0 ||
+                               !ds_attached() || ds_pid() != s_attachedPid);
+            if (needAttach) {
+                if (s_attachedPid != -1) {
+                    SilentAimStop();
+                    AimLockClear();
+                    ResetGameLogicProcessState();
+                    gAimLockTarget = 0;
+                    gAimLockLostFrames = 0;
+                    s_lockHoldFrames = 0;
+                    s_lastAimPawn = 0;
+                    g_target_task = 0;
+                    g_rainbowInit = 0;
+                    g_rainbowPawn = 0;
+                    g_rainbowOrigNick = 0;
+                    g_rainbowOrigNickDisp = 0;
+                    g_gvdPatched = false;
+                    g_aaLegitBoostActive = false;
+                    s_lastLiveMatch = 0;
+                    s_lastMatchDiag = 0;
+                    s_lastMatchGame = 0;
+                    s_locPawn = 0;
+                    s_locUid = 0;
+                    s_locPid = 0;
+                    s_locTeam = 0;
+                    s_espCountN = 0;
+                    memset(g_playerCache, 0, sizeof(g_playerCache));
+                    {
+                        std::lock_guard<std::recursive_mutex> ptLk(g_posTrackMtx);
+                        for (int pi = 0; pi < kPawnSlotCount; pi++) g_posTrack[pi] = PosTrack{};
+                    }
+                    EspStabilizerReset();
+                    SBClearESPNameLayers();
+                }
+                if (s_reattachCooldown > 0) {
+                    s_reattachCooldown--;
+                } else {
+                    GameOffsetsReload();
+                    uintptr_t base = (uintptr_t)GameTargetModuleBase();
+                    if (base != 0 && ds_attached()) {
+                        Moudule_Base = (uint64_t)base;
+                        s_attachedPid = ds_pid();
+                        gEngine = (void *)1;
+                        NSLog(MD_OBF_STR("[ESP] Attached to target PID=%d, base=0x%llx"), ds_pid(), (unsigned long long)Moudule_Base);
+                    } else {
+                        Moudule_Base = 0;
+                        s_attachedPid = -1;
+                        s_reattachCooldown = 60;
+                    }
+                }
+            }
+        }
+
+        const uint64_t tPhase0 = ESPPhaseNowUS();
+        const CGFloat bw = (CGFloat)g_espViewW.load(std::memory_order_relaxed);
+        const CGFloat bh = (CGFloat)g_espViewH.load(std::memory_order_relaxed);
+        CGFloat viewWidth  = (bw > bh) ? bw : bh;
+        CGFloat viewHeight = (bw > bh) ? bh : bw;
+        if (viewWidth < 1.0) viewWidth = 844.0;
+        if (viewHeight < 1.0) viewHeight = 390.0;
+        CGFloat matrixVpW = viewWidth;
+        CGFloat matrixVpH = viewHeight;
+        float halfWidth = (float)(viewWidth * 0.5);
+        float halfHeight = (float)(viewHeight * 0.5);
+        CGPoint screenCenter = CGPointMake(halfWidth, halfHeight);
+
+        ESPGeometryBuffers buffers = ESPGeometryBuffersCreate();
+        g_PlayerDrawIndex = 1;
+        BeginTransformFrame();
+        ds_begin_read_transaction();
+        ESPFrameStats stats = [self renderESPWithBuffers:&buffers viewWidth:viewWidth viewHeight:viewHeight matrixVpWidth:matrixVpW matrixVpHeight:matrixVpH screenCenter:screenCenter];
+        const uint64_t tPhase1 = ESPPhaseNowUS();
+        const uint64_t tDsEnd0 = ESPPhaseNowUS();
+        ds_end_read_transaction();
+        const uint64_t tDsEnd1 = ESPPhaseNowUS();
+        g_hbLastReal = stats.realCount;
+        g_hbLastBot  = stats.botCount;
+
+        static int s_offReadErrHold = 0;
+        if (stats.readErrorHold && s_offReadErrHold < 8) {
+            s_offReadErrHold++;
+            if (stats.aimAssistPath) { CGPathRelease(stats.aimAssistPath); stats.aimAssistPath = NULL; }
+            ESPGeometryBuffersRelease(&buffers);
+            return YES;
+        }
+        s_offReadErrHold = 0;
+
+        const bool showVisuals = (isESP || isESP2);
+        const BOOL fovBoundsAim = isShowFovCircle && (isAimSilent || (isAimbot && aimSphereMode == 0));
+        static CGMutablePathRef s_offFovPath = NULL;
+        static BOOL s_offHasFov = NO;
+        static BOOL s_offFovBounds = NO;
+        static float s_offFovSize = -1.0f;
+        static CGFloat s_offFovW = -1.0, s_offFovH = -1.0;
+        if (!s_offFovPath || s_offFovBounds != fovBoundsAim ||
+            fabsf(s_offFovSize - fovSize) > 0.01f ||
+            fabs(s_offFovW - viewWidth) > 0.5 ||
+            fabs(s_offFovH - viewHeight) > 0.5) {
+            if (s_offFovPath) CGPathRelease(s_offFovPath);
+            s_offFovPath = CGPathCreateMutable();
+            s_offHasFov = RenderFOVCirclePath(s_offFovPath, viewWidth, viewHeight, fovBoundsAim, fovSize);
+            s_offFovBounds = fovBoundsAim;
+            s_offFovSize = fovSize;
+            s_offFovW = viewWidth;
+            s_offFovH = viewHeight;
+        }
+
+        char countBuf[24] = {0};
+        if (isCount && showVisuals) {
+            if (stats.realCount == 0 && stats.botCount == 0 && !stats.inMatch) {
+                snprintf(countBuf, sizeof(countBuf), "--");
+            } else {
+                snprintf(countBuf, sizeof(countBuf), "%d", stats.realCount + stats.botCount);
+            }
+        }
+
+        SBDirectFramePaths dp{};
+        if (showVisuals) {
+            if (buffers.boxDirty && buffers.boxPath)               dp.boxPaths[dp.boxCount++] = buffers.boxPath;
+            if (buffers.boxBotDirty && buffers.boxBotPath)         dp.boxPaths[dp.boxCount++] = buffers.boxBotPath;
+            if (buffers.boxKnockedDirty && buffers.boxKnockedPath) dp.boxPaths[dp.boxCount++] = buffers.boxKnockedPath;
+            if (buffers.snaplineDirty && buffers.snaplinePath)               dp.linePaths[dp.lineCount++] = buffers.snaplinePath;
+            if (buffers.snaplineBotDirty && buffers.snaplineBotPath)         dp.linePaths[dp.lineCount++] = buffers.snaplineBotPath;
+            if (buffers.snaplineKnockedDirty && buffers.snaplineKnockedPath) dp.linePaths[dp.lineCount++] = buffers.snaplineKnockedPath;
+            if (buffers.hpFillGreenDirty)   dp.hpGreenPath  = buffers.hpFillGreenPath;
+            if (buffers.hpFillOrangeDirty)  dp.hpOrangePath = buffers.hpFillOrangePath;
+            if (buffers.hpFillRedDirty)     dp.hpRedPath    = buffers.hpFillRedPath;
+            if (buffers.bgFillBlackDirty)   dp.hpTrackPath  = buffers.bgFillBlackPath;
+            if (buffers.alertDirty)         dp.alertPath    = buffers.alertPath;
+            if (buffers.nameBgPath)         dp.nameBgPath   = buffers.nameBgPath;
+            if (buffers.nameTextDirty)      dp.nameTextPath = buffers.nameTextPath;
+            if (buffers.pillOrderBgDirty)   dp.pillOrderBgPath   = buffers.pillOrderBgPath;
+            if (buffers.pillOrderTextDirty) dp.pillOrderTextPath = buffers.pillOrderTextPath;
+            if (buffers.pillDistTextDirty)  dp.pillDistTextPath  = buffers.pillDistTextPath;
+            if (buffers.pillDividerDirty)   dp.pillDividerPath   = buffers.pillDividerPath;
+        }
+        if (s_offHasFov && s_offFovPath) dp.fovPath = s_offFovPath;
+        if (stats.aimAssistPath && isAimTargetLine && (showVisuals || isShowFovCircle) && !CGPathIsEmpty(stats.aimAssistPath)) {
+            dp.aimPath = stats.aimAssistPath;
+        }
+        if (countBuf[0]) {
+            dp.counterText = countBuf;
+            dp.counterFontSize = 28.0;
+            dp.counterFrame = CGRectMake(halfWidth - 50.0, 4.0, 100.0, 34.0);
+        }
+        dp.landW = (double)viewWidth;
+        dp.landH = (double)viewHeight;
+
+        const uint64_t tPhase2 = ESPPhaseNowUS();
+        const int pushed = SBRemotePushDirectPaths(&dp);
+        const uint64_t tPhase3 = ESPPhaseNowUS();
+
+        if (stats.aimAssistPath) {
+            CGPathRelease(stats.aimAssistPath);
+            stats.aimAssistPath = NULL;
+        }
+        ESPGeometryBuffersRelease(&buffers);
+
+        if (!pushed) return NO;
+
+        {
+            static uint64_t s_phUS = 0;
+            static uint32_t s_phFrames = 0;
+            static uint64_t s_phRender = 0, s_phLayer = 0, s_phPush = 0;
+            static uint64_t s_phDsEnd = 0, s_phDsEndMax = 0;
+            s_phFrames++;
+            s_phRender  += (tPhase1 - tPhase0);
+            s_phDsEnd   += (tDsEnd1 - tDsEnd0);
+            if ((tDsEnd1 - tDsEnd0) > s_phDsEndMax) s_phDsEndMax = (tDsEnd1 - tDsEnd0);
+            s_phLayer   += (tPhase2 - tPhase1);
+            s_phPush    += (tPhase3 - tPhase2);
+            if (tPhase3 > s_phUS + 1000000ULL) {
+                const uint32_t n = s_phFrames ? s_phFrames : 1;
+                const double rdMS  = (double)s_phRender / (double)n / 1000.0;
+                const double dseMS = (double)s_phDsEnd / (double)n / 1000.0;
+                const double dseMaxMS = (double)s_phDsEndMax / 1000.0;
+                const double lyMS  = (double)s_phLayer / (double)n / 1000.0;
+                const double puMS  = (double)s_phPush / (double)n / 1000.0;
+                static uint32_t s_liveLogDiv = 0;
+                if ((++s_liveLogDiv & 1u) == 1u) {
+                    kernel_boot_log_fn logFn = kernelBootLog;
+                    if (logFn) {
+                        SBPerfSnapshot sbSnap{};
+                        SBGetPerfSnapshot(&sbSnap);
+                        RCPerfSnapshot rcSnap{};
+                        RCGetPerfSnapshot(&rcSnap);
+                        DSPageCacheStats cs{};
+                        ds_page_cache_stats(&cs);
+                        static uint64_t s_prevHits = 0, s_prevMiss = 0, s_prevRem = 0;
+                        const uint64_t dH = cs.hits - s_prevHits;
+                        const uint64_t dM = cs.misses - s_prevMiss;
+                        const uint64_t dR = cs.remaps - s_prevRem;
+                        s_prevHits = cs.hits; s_prevMiss = cs.misses; s_prevRem = cs.remaps;
+                        NSString *perfLine = [NSString stringWithFormat:
+                            @"[PERF] fps=%u rd=%.1f dse=%.1f(m%.1f) ly=%.1f pu=%.1f | sb=%s %.1fhz ren=%.1f wr=%.1f prs=%.1f lck=%.1f drp=%.1f %uKB | rc=%u/s %uus(%u/%u/%u)",
+                            (unsigned)s_phFrames, rdMS, dseMS, dseMaxMS, lyMS, puMS,
+                            sbSnap.iosReady ? "IOS" : "CGP",
+                            sbSnap.hz, sbSnap.renderMS, sbSnap.writeMS, sbSnap.presentMS, sbSnap.lockMS, sbSnap.bdropHz,
+                            (unsigned)sbSnap.dirtyKB,
+                            (unsigned)rcSnap.callsPerSec, (unsigned)rcSnap.perCallUS,
+                            (unsigned)rcSnap.w1US, (unsigned)rcSnap.pacUS, (unsigned)rcSnap.w2US];
+                        NSString *stateLine = [NSString stringWithFormat:
+                            @"[STATE] pid=%d mg=%d mt=%d lp=%d dc=%d snap=%d g=%d | mem=%d h=%llu m=%llu rem=%llu deg=%d | pin=%d",
+                            (int)ds_pid(),
+                            (int)(s_lastMatchGame != 0),
+                            (int)(s_lastLiveMatch != 0),
+                            (int)(s_locPawn != 0),
+                            g_st.dictCount, g_st.snapN, g_st.gate,
+                            cs.liveSlots, (unsigned long long)dH, (unsigned long long)dM, (unsigned long long)dR,
+                            cs.degradeActive,
+                            (int)g_silentPinnedHealthy.load(std::memory_order_relaxed)];
+                        dispatch_async(dispatch_get_main_queue(), ^{
+                            logFn(perfLine);
+                            logFn(stateLine);
+                        });
+                    }
+                }
+                s_phUS = tPhase3;
+                s_phFrames = 0;
+                s_phRender = s_phLayer = s_phPush = 0;
+                s_phDsEnd = 0;
+                s_phDsEndMax = 0;
+            }
+        }
+        return YES;
+    }
 }
 
 - (void)updateFrame {
@@ -5682,6 +5956,7 @@ static void EspEmitStatusLine(void) {
     g_cacheFrameCounter++;          // Tăng frame counter mỗi lần render (dùng cho cache)
 
     auto clearAlertNumLayers = [&]() {
+        if (![NSThread isMainThread]) return;
         self.alertNumBGLayer.path = nil;
         self.alertNumGreenLayer.path = nil;
         self.alertNumOrangeLayer.path = nil;
@@ -7429,7 +7704,7 @@ static void EspEmitStatusLine(void) {
                 hipP = s.head;
                 hipP.y -= s.treatAsVehicle ? 1.05f : 0.85f;
             }
-            const BOOL hostVisible = (self.window != nil && self.window.alpha >= 0.01f);
+            const BOOL hostVisible = g_espLocalVisible.load(std::memory_order_relaxed);
             ESPSetCurrentDispDelta(s.dispDelta.x, s.dispDelta.y, s.dispDelta.z);
             RenderESPForPawnEx(buffers,
                                hostVisible ? ESPViewAddTextCallback : NULL,
@@ -8547,10 +8822,12 @@ static void EspEmitStatusLine(void) {
         CGPathAddPath(aNumBGPath, NULL, buffers->nameBgPath);
     }
 
-    self.alertNumBGLayer.path = CGPathIsEmpty(aNumBGPath) ? nil : aNumBGPath;
-    self.alertNumGreenLayer.path = CGPathIsEmpty(aNumGPath) ? nil : aNumGPath;
-    self.alertNumOrangeLayer.path = CGPathIsEmpty(aNumOPath) ? nil : aNumOPath;
-    self.alertNumRedLayer.path = CGPathIsEmpty(aNumRPath) ? nil : aNumRPath;
+    if ([NSThread isMainThread]) {
+        self.alertNumBGLayer.path = CGPathIsEmpty(aNumBGPath) ? nil : aNumBGPath;
+        self.alertNumGreenLayer.path = CGPathIsEmpty(aNumGPath) ? nil : aNumGPath;
+        self.alertNumOrangeLayer.path = CGPathIsEmpty(aNumOPath) ? nil : aNumOPath;
+        self.alertNumRedLayer.path = CGPathIsEmpty(aNumRPath) ? nil : aNumRPath;
+    }
 
     CGPathRelease(aNumBGPath);
     CGPathRelease(aNumGPath);
