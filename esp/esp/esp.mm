@@ -6272,6 +6272,9 @@ static void EspEmitStatusLine(void) {
     // Simple dump-backed player dict walk (MINDOKERNEL parity):
     // Prefer Match+0x148 (Dictionary<byte,Player>, stride 24, value @ 16) first,
     // with fallback to Match+kMatchPlayerDict (0x128, stride 0x28, value @ 0x20).
+    // Once Match+0x148 is proven live for the current match, never silently flip to
+    // Match+0x128 on a single-frame transient read miss (causes 21 <-> 1 flicker).
+    static uint64_t s_byteDictLiveMatch = 0;
     uint64_t usedEntryStride = kDictEntryStrideBytePlayer ? kDictEntryStrideBytePlayer : 0x28;
     uint64_t usedEntryValueOff = kDictEntryValueOffByte ? kDictEntryValueOffByte : 0x20;
     const uint64_t byteDictOff = kPlayerMatchByteDict ? kPlayerMatchByteDict : 0x148ULL;
@@ -6283,6 +6286,11 @@ static void EspEmitStatusLine(void) {
         dictCount > 0 && byteDictCap >= dictCount && byteDictCap <= 1024) {
         usedEntryStride = 24;
         usedEntryValueOff = 16;
+        s_byteDictLiveMatch = match;
+    } else if (s_byteDictLiveMatch == match &&
+               (!isVaildPtr(playerDict) || !isVaildPtr(entriesArr) || byteDictCap <= 0)) {
+        stats.readErrorHold = true;
+        return stats;
     } else {
         playerDict = ReadAddr<uint64_t>(match + kMatchPlayerDict);
         if (!isVaildPtr(playerDict)) {
@@ -6871,10 +6879,11 @@ static void EspEmitStatusLine(void) {
         bool hasLiveBone = looksLikeWorldPos(liveHead) || looksLikeWorldPos(liveHip);
         bool pawnRemembered = false;
         // Brief read-miss hold prevents transient external page-remap misses from
-        // blinking a live player's box, while confirmed dead/recycled pawns
+        // blinking a live player's box, while confirmed dead/recycled/hidden pawns
         // exit immediately (CurHP<=0 && !isKnocked never held).
+        // Scaled to 16 frames (~133ms at 120 Hz, matching the prior 6 frames at 45 Hz).
         const bool canHold = !cacheMiss && c.lastGoodFrame > 0 &&
-            (g_cacheFrameCounter - c.lastGoodFrame) <= 6 &&
+            (g_cacheFrameCounter - c.lastGoodFrame) <= 16 &&
             looksLikeWorldPos(c.lastGoodHead) &&
             (!hpReadOk || CurHP > 0 || isKnocked) &&
             (s_deadPawn[deadSlot] != PawnObject || g_cacheFrameCounter >= s_deadUntilFrame[deadSlot]);

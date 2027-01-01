@@ -1590,9 +1590,17 @@ static uint64_t ds_page_local(uint64_t pageVA) {
     }
 
     // Hold lock through remap — Fl0rk does not remove lock around map.
-    struct VMShmem page = (snapKnown && snapEntry != 0 && snapObj != 0)
+    const bool usedHint = (snapKnown && snapEntry != 0 && snapObj != 0);
+    struct VMShmem page = usedHint
         ? vm_map_remote_page_with_hint(g_ff_map, pageVA, snapEntry, snapStart, snapEnd)
         : vm_map_remote_page(g_ff_map, pageVA);
+    if (!page.localAddress && usedHint) {
+        if (page.port) {
+            mach_port_deallocate(mach_task_self_, (mach_port_name_t)page.port);
+            page.port = 0;
+        }
+        page = vm_map_remote_page(g_ff_map, pageVA);
+    }
     if (!page.localAddress) {
         if (page.port) {
             mach_port_deallocate(mach_task_self_, (mach_port_name_t)page.port);
@@ -1603,7 +1611,7 @@ static uint64_t ds_page_local(uint64_t pageVA) {
             ds_neg_cache_set_locked(pageVA, ds_now_ms(), DS_NEG_TTL_MS, 0);
         } else {
             g_consecutiveMapFailures++;
-            ds_neg_cache_set_locked(pageVA, ds_now_ms(), 300ULL, snapObj);
+            ds_neg_cache_set_locked(pageVA, ds_now_ms(), 20ULL, snapObj);
         }
         if (g_consecutiveMapFailures >= DS_FAIL_DEGRADE_THRESHOLD) {
             g_degraded = true;
