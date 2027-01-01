@@ -706,6 +706,8 @@ static uint64_t g_lastDispAttrs = 0;
 static uint32_t g_dispThrottleTick = 0;
 static uint64_t g_lastCombatActiveWeapon = 0;
 static uint32_t g_combatThrottleTick = 0;
+static uint64_t g_lastMedkitActiveWeapon = 0;
+static uint32_t g_medkitThrottleTick = 0;
 static std::atomic<uint32_t> g_activeModMask{0};
 
 static void RefreshActiveMaskLocked(void) {
@@ -856,6 +858,9 @@ static void StateClearTagLocked(uint8_t tag) {
             g_lastCombatActiveWeapon = 0;
             g_combatThrottleTick = 0;
         }
+    } else if (tag == kTagFastMedkit) {
+        g_lastMedkitActiveWeapon = 0;
+        g_medkitThrottleTick = 0;
     }
     RefreshActiveMaskLocked();
 }
@@ -949,7 +954,6 @@ static void ZeroWeaponDispersionFields(uint64_t weapon, uint64_t localPlayerPawn
         ? ReadAddr<uint64_t>(weapon + (uint64_t)kWeaponGunFeelProfile) : 0;
     if (kWeaponCsvData != 0 && (isVaildPtr(csvData) || isVaildPtr(profile))) {
         StateSaveAndSetFloatInRange(kTagDispersion, weapon + 0x110ULL, 0.0f, 0.0001f, 50.0f); // ScatterMax
-        StateSaveAndSetIntInRange  (kTagDispersion, weapon + 0x11CULL, 999,  0,       50);    // ScatterNum
         StateSaveAndSetFloatInRange(kTagDispersion, weapon + 0x124ULL, 0.0f, 0.0001f, 50.0f); // ScatterSpeed
         StateSaveAndSetFloatInRange(kTagDispersion, weapon + 0x128ULL, 0.0f, 0.0001f, 50.0f); // ScatterSpeedCrouch
         StateSaveAndSetFloatInRange(kTagDispersion, weapon + 0x12CULL, 0.0f, 0.0001f, 50.0f); // MinScatter
@@ -1055,6 +1059,8 @@ static void ClearWeaponCombatSavedStateLocked(void) {
     g_dispThrottleTick = 0;
     g_lastCombatActiveWeapon = 0;
     g_combatThrottleTick = 0;
+    g_lastMedkitActiveWeapon = 0;
+    g_medkitThrottleTick = 0;
     g_activeModMask.store(0, std::memory_order_relaxed);
     pthread_mutex_unlock(&g_stateMtx);
 }
@@ -1108,7 +1114,6 @@ void ApplyWeaponDispersionControl(uint64_t matchGame, uint64_t localPlayerPawn, 
         StateSaveAndSetFloatInRange(kTagDispersion, attrs + 0x1A0ULL,  0.0f, -2.0f, 10.0f);
         if (kAttrsBuffWeaponScatterScale)    ZeroScaleObject(ReadAddr<uint64_t>(attrs + (uint64_t)kAttrsBuffWeaponScatterScale));
         if (kAttrsBuffEcaWeaponScatterScale) ZeroScaleObject(ReadAddr<uint64_t>(attrs + (uint64_t)kAttrsBuffEcaWeaponScatterScale));
-        if (kAttrsBuffEcaScatterNumScale)    ZeroScaleObject(ReadAddr<uint64_t>(attrs + (uint64_t)kAttrsBuffEcaScatterNumScale));
         if (kAttrsBuffEcaScatterMaxScale)    ZeroScaleObject(ReadAddr<uint64_t>(attrs + (uint64_t)kAttrsBuffEcaScatterMaxScale));
     }
 
@@ -1228,12 +1233,87 @@ void ApplyCombatStateMods(uint64_t matchGame, uint64_t localPlayerPawn,
         }
     }
 
-    if (fastMedkit && kPlayerAttributes != 0 && kAttrsMedkitFasterRate != 0) {
+    if (fastMedkit) {
         g_lastMatchByTag[kTagFastMedkit] = matchGame;
-        uint64_t attrs = ReadAddr<uint64_t>(localPlayerPawn + (uint64_t)kPlayerAttributes);
-        if (isVaildPtr(attrs)) {
-            StateSaveAndSetFloatInRange(kTagFastMedkit, attrs + (uint64_t)kAttrsMedkitFasterRate,
-                                        0.75f, 0.25f, 5.0f);
+        auto isFlagOne = [&](uint64_t off) -> bool {
+            return off != 0 && ReadAddr<uint8_t>(localPlayerPawn + off) == 1;
+        };
+        int32_t prepType = (kPlayerPrepTimerType != 0)
+            ? ReadAddr<int32_t>(localPlayerPawn + (uint64_t)kPlayerPrepTimerType) : 0;
+        const bool curing =
+            isFlagOne((uint64_t)kPlayerIsCuring) ||
+            isFlagOne((uint64_t)kPlayerIsPreparing) ||
+            isFlagOne((uint64_t)kPlayerIsEating) ||
+            isFlagOne((uint64_t)kPlayerIsRepairing) ||
+            (prepType > 0 && prepType < 32);
+
+        if (curing && kPlayerNetPrepDuration != 0) {
+            float dur = ReadAddr<float>(localPlayerPawn + (uint64_t)kPlayerNetPrepDuration);
+            if (isfinite(dur) && dur > 0.75f && dur < 30.0f) {
+                WriteAddr<float>(localPlayerPawn + (uint64_t)kPlayerNetPrepDuration, 0.75f);
+            }
+        }
+
+        if (curing && isVaildPtr(matchGame) && kBaseGameUIScene != 0 && kPrepTimerTotalTime != 0) {
+            uint64_t uiScene = ReadAddr<uint64_t>(matchGame + (uint64_t)kBaseGameUIScene);
+            if (isVaildPtr(uiScene)) {
+                const uint64_t ctrlOffs[2] = {
+                    (uint64_t)kUIInGameScenePrepareCtrl,
+                    (uint64_t)kUIInGameSceneQuickUseMedkit,
+                };
+                for (size_t ci = 0; ci < 2; ci++) {
+                    if (ctrlOffs[ci] == 0) continue;
+                    uint64_t ctrl = ReadAddr<uint64_t>(uiScene + ctrlOffs[ci]);
+                    if (!isVaildPtr(ctrl)) continue;
+                    if (!GameOffsetsCheckObjectClass(ctrl, "UIHudPreparationTimerController")) continue;
+                    float tot = ReadAddr<float>(ctrl + (uint64_t)kPrepTimerTotalTime);
+                    if (isfinite(tot) && tot > 0.75f && tot < 30.0f) {
+                        WriteAddr<float>(ctrl + (uint64_t)kPrepTimerTotalTime, 0.75f);
+                    }
+                    if (kPrepTimerStage1Time != 0) {
+                        float s1 = ReadAddr<float>(ctrl + (uint64_t)kPrepTimerStage1Time);
+                        if (isfinite(s1) && s1 > 0.25f && s1 < 30.0f) {
+                            WriteAddr<float>(ctrl + (uint64_t)kPrepTimerStage1Time, 0.25f);
+                        }
+                    }
+                }
+            }
+        }
+
+        const bool needMedWeaponWalk =
+            (kWeaponFirstAidRepItem != 0 || kWeaponRepairRepItem != 0) &&
+            (curing || !g_tagActive[kTagFastMedkit] ||
+             activeWeapon != g_lastMedkitActiveWeapon || ((++g_medkitThrottleTick) % 16u) == 0u);
+        if (needMedWeaponWalk) {
+            g_lastMedkitActiveWeapon = activeWeapon;
+            uint64_t medWeapons[kMaxTrackedItems];
+            size_t medWeaponCount = 0;
+            CollectLocalWeapons(localPlayerPawn, medWeapons, &medWeaponCount);
+            for (size_t i = 0; i < medWeaponCount; i++) {
+                uint64_t w = medWeapons[i];
+                if (!IsOwnedWeapon(w, localPlayerPawn)) continue;
+                if (kWeaponFirstAidRepItem != 0) {
+                    uint64_t aid = ReadAddr<uint64_t>(w + (uint64_t)kWeaponFirstAidRepItem);
+                    if (isVaildPtr(aid) && GameOffsetsCheckObjectClass(aid, "UGCFirstAidKitRepItem")) {
+                        if (kUGCFirstAidDuration != 0) {
+                            StateSaveAndSetIntInRange(kTagFastMedkit, aid + (uint64_t)kUGCFirstAidDuration,
+                                                      750, 800, 30000);
+                        }
+                        if (kUGCFirstAidPretime != 0) {
+                            StateSaveAndSetIntInRange(kTagFastMedkit, aid + (uint64_t)kUGCFirstAidPretime,
+                                                      0, 1, 10000);
+                        }
+                    }
+                }
+                if (kWeaponRepairRepItem != 0) {
+                    uint64_t repKit = ReadAddr<uint64_t>(w + (uint64_t)kWeaponRepairRepItem);
+                    if (isVaildPtr(repKit) && GameOffsetsCheckObjectClass(repKit, "UGCRepairArmorKitRepItem") &&
+                        kUGCRepairPreTime != 0) {
+                        StateSaveAndSetFloatInRange(kTagFastMedkit, repKit + (uint64_t)kUGCRepairPreTime,
+                                                    0.0f, 0.001f, 30.0f);
+                    }
+                }
+            }
         }
         g_tagActive[kTagFastMedkit] = true;
     }
