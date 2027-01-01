@@ -826,24 +826,31 @@ uint64_t Il2CppFindHandlerInfoOffset(uint64_t handlerObj) {
     uint64_t klass = ds_read64(handlerObj);
     if (!il2cppPtrOk(klass)) return 0;
 
-    static struct { uint64_t klass; uint64_t off; } s_cache[32];
+    const pid_t pid = ds_pid();
+    const double nowS = CACurrentMediaTime();
+
+    static struct {
+        pid_t pid;
+        uint64_t klass;
+        uint64_t off;
+        double negUntil;
+    } s_cache[64];
     static int s_cacheN = 0;
     static pthread_mutex_t s_cacheMtx = PTHREAD_MUTEX_INITIALIZER;
 
     pthread_mutex_lock(&s_cacheMtx);
     for (int i = 0; i < s_cacheN; i++) {
-        if (s_cache[i].klass == klass) {
-            uint64_t cached = s_cache[i].off;
-            pthread_mutex_unlock(&s_cacheMtx);
+        if (s_cache[i].pid == pid && s_cache[i].klass == klass) {
+            const uint64_t cached = s_cache[i].off;
             if (cached != 0) {
-                uint64_t cand = ds_read64(handlerObj + cached);
-                uint64_t ck = ds_read64(cand);
-                char cname[32]{};
-                if (Il2CppReadClassName(ck, cname, sizeof(cname)) && strcmp(cname, "JNHPMNJDKEN") == 0) {
-                    return cached;
-                }
+                pthread_mutex_unlock(&s_cacheMtx);
+                return cached;
             }
-            return cached;
+            if (nowS < s_cache[i].negUntil) {
+                pthread_mutex_unlock(&s_cacheMtx);
+                return 0;
+            }
+            break;
         }
     }
     pthread_mutex_unlock(&s_cacheMtx);
@@ -865,19 +872,36 @@ uint64_t Il2CppFindHandlerInfoOffset(uint64_t handlerObj) {
     if (foundOff == 0) {
         foundOff = Il2CppFindPointerFieldByTargetClass(handlerObj, "JNHPMNJDKEN", 0x28, 0x18, 0x2C0);
     }
-    if (foundOff != 0) {
-        pthread_mutex_lock(&s_cacheMtx);
-        bool exists = false;
-        for (int i = 0; i < s_cacheN; i++) {
-            if (s_cache[i].klass == klass) { s_cache[i].off = foundOff; exists = true; break; }
+
+    pthread_mutex_lock(&s_cacheMtx);
+    int slot = -1;
+    int oldestNegSlot = -1;
+    double oldestNegTime = 1e30;
+    for (int i = 0; i < s_cacheN; i++) {
+        if (s_cache[i].pid != pid) {
+            if (slot < 0) slot = i;
+            continue;
         }
-        if (!exists && s_cacheN < 32) {
-            s_cache[s_cacheN].klass = klass;
-            s_cache[s_cacheN].off = foundOff;
-            s_cacheN++;
+        if (s_cache[i].klass == klass) {
+            slot = i;
+            break;
         }
-        pthread_mutex_unlock(&s_cacheMtx);
+        if (s_cache[i].off == 0 && s_cache[i].negUntil < oldestNegTime) {
+            oldestNegTime = s_cache[i].negUntil;
+            oldestNegSlot = i;
+        }
     }
+    if (slot < 0) {
+        if (s_cacheN < 64) slot = s_cacheN++;
+        else if (oldestNegSlot >= 0) slot = oldestNegSlot;
+    }
+    if (slot >= 0) {
+        s_cache[slot].pid = pid;
+        s_cache[slot].klass = klass;
+        s_cache[slot].off = foundOff;
+        s_cache[slot].negUntil = (foundOff == 0) ? (nowS + 0.40) : 0.0;
+    }
+    pthread_mutex_unlock(&s_cacheMtx);
     return foundOff;
 }
 

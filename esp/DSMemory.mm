@@ -595,8 +595,9 @@ uint64_t ds_translate_page(uint64_t page_va) {
 // into one cycle -- a couple of hundred milliseconds -- at a cost that is a few
 // hundred kernel reads per frame against the ~17,000 the render loop already makes.
 static inline uint32_t ds_vmo_sweep_budget(void) {
-    return terminus_is_active() ? 96U : 48U;
+    return terminus_is_active() ? 48U : 12U;
 }
+#define DS_VMO_PASS_COOLDOWN_MS() (terminus_is_active() ? 350ULL : 700ULL)
 #define DS_VMO_SNAP_MAX       16384
 // Backoff before restarting after the map could not be read at all, so a torn or
 // absent map does not become a kread per frame.
@@ -624,6 +625,7 @@ static uint32_t   g_vmoTotal      = 0;
 static uint64_t   g_vmoCursor     = 0;   // 0 means not currently walking
 static uint64_t   g_vmoWalkHdr    = 0;
 static uint64_t   g_vmoWalkStartMs = 0;
+static uint64_t   g_vmoNextPassMs  = 0;
 static bool       g_vmoHaveLive   = false;
 
 static struct {
@@ -674,9 +676,9 @@ static struct {
 // same as g_pageCache itself.
 // 4-way set-associative page -> slot accelerator so hash collisions between
 // active pages stay O(1) instead of falling back to a 2048-slot linear scan.
-#define DS_PAGE_INDEX_WAYS 4
+#define DS_PAGE_INDEX_WAYS 8
 static int32_t     g_pageIndex[DS_PAGE_CACHE_SLOTS][DS_PAGE_INDEX_WAYS];
-static uint8_t     g_pageIndexOverflow[DS_PAGE_CACHE_SLOTS];
+static uint16_t    g_pageBucketCount[DS_PAGE_CACHE_SLOTS];
 static int         g_pageLiveCount = 0;
 
 // Short-lived negative page cache so unmapped/dead VA reads do not trigger
@@ -702,13 +704,13 @@ static inline void ds_page_index_set(uint64_t pageVA, int slot) {
     for (int w = 0; w < DS_PAGE_INDEX_WAYS; w++) {
         if (g_pageIndex[h][w] == (int32_t)slot) return;
     }
+    g_pageBucketCount[h]++;
     for (int w = 0; w < DS_PAGE_INDEX_WAYS; w++) {
         if (g_pageIndex[h][w] < 0) { g_pageIndex[h][w] = (int32_t)slot; return; }
     }
     for (int w = 0; w < DS_PAGE_INDEX_WAYS - 1; w++) {
         g_pageIndex[h][w] = g_pageIndex[h][w + 1];
     }
-    g_pageIndexOverflow[h] = 1;
     g_pageIndex[h][DS_PAGE_INDEX_WAYS - 1] = (int32_t)slot;
 }
 
@@ -717,6 +719,7 @@ static inline void ds_page_index_drop(int slot) {
     const uint64_t pva = g_pageCache[slot].pageVA;
     if (pva == 0) return;
     const int h = ds_page_index_hash(pva);
+    if (g_pageBucketCount[h] > 0) g_pageBucketCount[h]--;
     for (int w = 0; w < DS_PAGE_INDEX_WAYS; w++) {
         if (g_pageIndex[h][w] == (int32_t)slot) g_pageIndex[h][w] = -1;
     }
@@ -1022,10 +1025,10 @@ static bool ds_vmo_walk_tick(uint64_t nowMs) {
     // 256 live slots as unmapped.
     if (!K(g_ff_task)) return false;
 
-    // Start a pass if none is running. g_vmoCursor == 0 is that state, which is why a
-    // completed pass clears it and lets the next tick begin another: the walk is
-    // continuous by construction rather than by a timer that can be starved.
+    // Start a pass if none is running, after the inter-pass rest window so completed
+    // sweeps do not re-walk the entire vm_map on every consecutive frame.
     if (g_vmoCursor == 0) {
+        if (g_vmoHaveLive && nowMs < g_vmoNextPassMs) return false;
         const uint64_t map = kread_ptr(g_ff_task + off_task_map);
         if (!K(map) || !is_kaddr_valid(map + off_vm_map_hdr)) {
             g_vmoFill = 0;
@@ -1183,8 +1186,9 @@ static void ds_vmo_publish_and_judge(uint64_t nowMs) {
     g_vmoLiveEpochMs = (uint32_t)(g_vmoWalkStartMs ? g_vmoWalkStartMs : nowMs);
     g_vmoHaveLive   = true;
     g_vmoFill       = 0;
-    g_vmoCursor     = 0;   // next tick starts the following pass
+    g_vmoCursor     = 0;   // next tick starts the following pass after cooldown
     g_vmoWalkHdr    = 0;
+    g_vmoNextPassMs = nowMs + DS_VMO_PASS_COOLDOWN_MS();
     // Evict negative-cache slots only when expired or when the fresh snapshot
     // shows backing state changed; still-unmapped slots keep shielding misses.
     for (int nb = 0; nb < DS_NEG_BUCKETS; nb++) {
@@ -1526,7 +1530,7 @@ static uint64_t ds_page_local(uint64_t pageVA) {
     }
 
     const int hMiss = ds_page_index_hash(pageVA);
-    if (g_pageIndexOverflow[hMiss]) {
+    if (g_pageBucketCount[hMiss] > DS_PAGE_INDEX_WAYS) {
         for (int i = 0; i < DS_PAGE_CACHE_SLOTS; i++) {
             const uint64_t aHit = ds_page_hit(i, pageVA);
             if (aHit) {
@@ -1810,7 +1814,7 @@ void ds_detach(void) {
         }
     }
     memset(g_negCache, 0, sizeof(g_negCache));
-    memset(g_pageIndexOverflow, 0, sizeof(g_pageIndexOverflow));
+    memset(g_pageBucketCount, 0, sizeof(g_pageBucketCount));
     g_pageLiveCount = 0;
     g_pageCacheNext = 0;
     g_consecutiveMapFailures = 0;
@@ -1818,6 +1822,7 @@ void ds_detach(void) {
     g_vmoCursor = 0;
     g_vmoWalkHdr = 0;
     g_vmoWalkStartMs = 0;
+    g_vmoNextPassMs = 0;
     g_vmoFill = 0;
     g_vmoTotal = 0;
     g_vmoHaveLive = false;
@@ -1887,7 +1892,7 @@ void ds_flush_page_cache(void) {
         }
     }
     memset(g_negCache, 0, sizeof(g_negCache));
-    memset(g_pageIndexOverflow, 0, sizeof(g_pageIndexOverflow));
+    memset(g_pageBucketCount, 0, sizeof(g_pageBucketCount));
     g_pageLiveCount = 0;
     g_pageCacheNext = 0;
     g_pageUseCounter++;
@@ -1900,6 +1905,7 @@ void ds_flush_page_cache(void) {
     g_vmoCursor = 0;
     g_vmoWalkHdr = 0;
     g_vmoWalkStartMs = 0;
+    g_vmoNextPassMs = 0;
     g_vmoFill = 0;
     g_vmoTotal = 0;
     g_vmoHaveLive = false;

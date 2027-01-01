@@ -91,6 +91,18 @@ uint64_t ResolveHandlerInfo(uint64_t local, Reader read, ClassCheck classCheck, 
         return allowUnreadable && dirSlotHasActiveUnitDir(candInfo);
     };
 
+    const uint64_t fastOffs[2] = { HandlerInfo, HandlerShotgunInfo };
+    for (int i = 0; i < 2; i++) {
+        const uint64_t off = fastOffs[i];
+        if (off == 0) continue;
+        uint64_t info = 0, infoKlass = 0;
+        if (read(handler + off, info) && valid(info) &&
+            read(info, infoKlass) && verifyInfoClass(info, infoKlass, false)) {
+            if (outInfoOff) *outInfoOff = off;
+            return info;
+        }
+    }
+
     const uint64_t dynOff = Il2CppFindHandlerInfoOffset(handler);
     const uint64_t candOffs[3] = {
         HandlerInfo,
@@ -98,20 +110,25 @@ uint64_t ResolveHandlerInfo(uint64_t local, Reader read, ClassCheck classCheck, 
         (dynOff != 0 && dynOff != HandlerInfo && dynOff != HandlerShotgunInfo) ? dynOff : 0
     };
 
-    // Pass 1: confirmed class match (TypeInfo RVA or metadata name).
+    if (candOffs[2] != 0) {
+        uint64_t info = 0, infoKlass = 0;
+        if (read(handler + candOffs[2], info) && valid(info) &&
+            read(info, infoKlass) && verifyInfoClass(info, infoKlass, false)) {
+            if (outInfoOff) *outInfoOff = candOffs[2];
+            return info;
+        }
+    }
+
     // Pass 2: if metadata/TypeInfo are both unreadable, allow only slots that already contain
     // a finite unit direction vector (never zero/uninitialized slots that might be NULL ptrs).
-    for (int pass = 0; pass < 2; pass++) {
-        const bool allowUnreadable = (pass == 1);
-        for (int i = 0; i < 3; i++) {
-            const uint64_t off = candOffs[i];
-            if (off == 0) continue;
-            uint64_t info = 0, infoKlass = 0;
-            if (read(handler + off, info) && valid(info) &&
-                read(info, infoKlass) && verifyInfoClass(info, infoKlass, allowUnreadable)) {
-                if (outInfoOff) *outInfoOff = off;
-                return info;
-            }
+    for (int i = 0; i < 3; i++) {
+        const uint64_t off = candOffs[i];
+        if (off == 0) continue;
+        uint64_t info = 0, infoKlass = 0;
+        if (read(handler + off, info) && valid(info) &&
+            read(info, infoKlass) && verifyInfoClass(info, infoKlass, true)) {
+            if (outInfoOff) *outInfoOff = off;
+            return info;
         }
     }
     return 0;

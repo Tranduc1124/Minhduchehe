@@ -866,6 +866,7 @@ static Vector3           g_silentTargetVel{0, 0, 0};
 static Vector3           g_silentFromLoc{0, 0, 0};
 static uint64_t          g_silentPosUpdateUS = 0;
 static std::atomic<bool> g_silentFiringHint{false};
+static std::atomic<bool> g_silentPinnedHealthy{false};
 static bool              g_silentHasTarget = false;
 static uint64_t          g_silentLockedEnemy = 0;
 static uint64_t          g_silentLocalPlayer = 0;
@@ -1573,6 +1574,9 @@ static void SilentAimThread(uint64_t localPlayer) {
 
     uint64_t lastFallbackRefreshUS = 0;
     uint64_t lastResolveUS = 0;
+    uint64_t lastUnpinnedProbeUS = 0;
+    uint64_t rejectedInfoVA = 0;
+    uint64_t rejectedInfoUntilUS = 0;
     bool forceResolveNow = true;
     bool forceRebindInfoOnly = false;
     uint64_t pendingInfoVA = 0;
@@ -1683,8 +1687,14 @@ static void SilentAimThread(uint64_t localPlayer) {
                     spanI.pin(pendingInfoVA, 0x60)) {
                     pinnedInfoVA = pendingInfoVA;
                     pinnedInfoKlass = curK;
+                    rejectedInfoVA = 0;
+                    rejectedInfoUntilUS = 0;
                 } else {
                     unpinInfo();
+                    if (isVaildPtr(pendingInfoVA)) {
+                        rejectedInfoVA = pendingInfoVA;
+                        rejectedInfoUntilUS = nowUS + 250000ULL;
+                    }
                 }
                 pendingInfoVA = 0;
             }
@@ -1705,7 +1715,10 @@ static void SilentAimThread(uint64_t localPlayer) {
             }
 
             // 2. Ensure weapon handler (+0x80) and info (+0x28) are resolved and pinned.
-            if (forceResolveNow || !spanH.valid() || (nowUS - lastResolveUS >= 12000ULL)) {
+            const uint64_t resolveIntervalUS = (spanH.valid() && spanI.valid())
+                ? (firingActive ? 25000ULL : 55000ULL)
+                : (firingActive ? 12000ULL : 35000ULL);
+            if (forceResolveNow || (nowUS - lastResolveUS >= resolveIntervalUS)) {
                 lastResolveUS = nowUS;
                 forceResolveNow = false;
                 SilentForcePrimary(lp, cachedFromNow, targetPos, /*verifyActiveWeapon=*/true);
@@ -1786,7 +1799,9 @@ static void SilentAimThread(uint64_t localPlayer) {
 
             // 3. Direct lock-free shared-memory nanosecond watch burst!
             //    Catches WeaponHandler +0x28 AND Player +0xF18/0xF20 simultaneously without locks.
-            if ((spanH.valid() || spanPHits.valid()) && !IsZeroVec(targetPos)) {
+            const bool haveAnyPin = (spanH.valid() || spanPHits.valid());
+            g_silentPinnedHealthy.store(haveAnyPin, std::memory_order_relaxed);
+            if (haveAnyPin && !IsZeroVec(targetPos)) {
                 const SilentAimDirection::Point targetPt{targetPos.x, targetPos.y, targetPos.z};
                 const SilentAimDirection::Point fallbackPt{cachedFromNow.x, cachedFromNow.y, cachedFromNow.z};
                 bool handlerLost = false;
@@ -1794,7 +1809,7 @@ static void SilentAimThread(uint64_t localPlayer) {
                 bool needOffPageInfoPin = false;
                 uint64_t offPageInfoTarget = 0;
                 const bool firingSpin = g_silentFiringHint.load(std::memory_order_relaxed);
-                const int spinCount = firingSpin ? 512 : 64;
+                const int spinCount = firingSpin ? 96 : 24;
 
                 if ((!spanH.valid() || ds_direct_epoch() == spanH.epoch) &&
                     (!spanI.valid() || ds_direct_epoch() == spanI.epoch) &&
@@ -1820,8 +1835,9 @@ static void SilentAimThread(uint64_t localPlayer) {
                             if (pinnedInfoOff >= 0x18 && pinnedInfoOff + 8 <= spanH.len) {
                                 const uint64_t liveInfo = spanH.read<uint64_t>(pinnedInfoOff);
                                 if (liveInfo != pinnedInfoVA) {
-                                    if (!isVaildPtr(liveInfo)) {
-                                        // Cleared between shots; keep existing verified pin intact.
+                                    if (!isVaildPtr(liveInfo) ||
+                                        (liveInfo == rejectedInfoVA && nowUS < rejectedInfoUntilUS)) {
+                                        // Cleared between shots or recently rejected; keep existing pin/cooldown.
                                     } else if (spanI.rebindSamePage(liveInfo, 0x60)) {
                                         const uint64_t newKlass = spanI.read<uint64_t>(0);
                                         if (SilentIsVerifiedInfoKlass(newKlass)) {
@@ -1887,7 +1903,9 @@ static void SilentAimThread(uint64_t localPlayer) {
 
                 if (epochBroken) {
                     unpinAll();
+                    g_silentPinnedHealthy.store(false, std::memory_order_relaxed);
                     forceResolveNow = true;
+                    std::this_thread::sleep_for(std::chrono::microseconds(firingSpin ? 250 : 2000));
                     continue;
                 }
                 if (handlerLost) {
@@ -1896,40 +1914,48 @@ static void SilentAimThread(uint64_t localPlayer) {
                     pinnedHandlerVA = 0;
                     pinnedWeaponVA = 0;
                     forceResolveNow = true;
+                    std::this_thread::sleep_for(std::chrono::microseconds(firingSpin ? 250 : 2000));
                     continue;
                 }
                 if (needOffPageInfoPin) {
                     forceRebindInfoOnly = true;
                     pendingInfoVA = offPageInfoTarget;
+                    std::this_thread::sleep_for(std::chrono::microseconds(firingSpin ? 250 : 2000));
                     continue;
                 }
 
-                if (g_silentFiringHint.load(std::memory_order_relaxed)) {
-                    sched_yield();
+                if (firingSpin) {
+                    std::this_thread::sleep_for(std::chrono::microseconds(180));
                 } else {
-                    std::this_thread::sleep_for(std::chrono::microseconds(1200));
+                    std::this_thread::sleep_for(std::chrono::microseconds(2000));
                 }
                 continue;
             }
 
-            // Fallback when neither weapon handler nor Player HitObjectInfo has pinned yet:
-            if (!IsZeroVec(targetPos)) {
+            // Throttled fallback when neither weapon handler nor Player HitObjectInfo is pinned yet.
+            const uint64_t unpinnedCooldownUS = firingActive ? 12000ULL : 35000ULL;
+            if (!IsZeroVec(targetPos) && (nowUS - lastUnpinnedProbeUS >= unpinnedCooldownUS)) {
+                lastUnpinnedProbeUS = nowUS;
                 SilentForcePrimary(lp, cachedFromNow, targetPos, /*verifyActiveWeapon=*/true);
+                forceResolveNow = true;
             }
-            forceResolveNow = true;
-            sched_yield();
+            std::this_thread::sleep_for(std::chrono::microseconds(firingActive ? 400 : 3000));
             continue;
         } else {
             unpinAll();
+            g_silentPinnedHealthy.store(false, std::memory_order_relaxed);
             forceResolveNow = true;
             forceRebindInfoOnly = false;
             pendingInfoVA = 0;
+            rejectedInfoVA = 0;
+            rejectedInfoUntilUS = 0;
             g_lastAimingInfo = 0;
             cachedFromNow = Vector3{0, 0, 0};
             std::this_thread::sleep_for(std::chrono::milliseconds(4));
             continue;
         }
     }
+    g_silentPinnedHealthy.store(false, std::memory_order_relaxed);
     unpinAll();
 }
 
@@ -1976,8 +2002,8 @@ static void SilentAimSetTarget(uint64_t localPlayer, uint64_t enemy, const Vecto
         g_silentLocalPlayer = localPlayer;
         g_silentAimPosMode = posMode;
     }
-    SilentForcePrimary(localPlayer, fromLoc, bonePos);
     if (!g_silentKeepRunning.load(std::memory_order_relaxed)) {
+        SilentForcePrimary(localPlayer, fromLoc, bonePos);
         g_silentKeepRunning = true;
         if (g_silentThread.joinable()) {
             try { g_silentThread.join(); } catch (...) {}
@@ -1988,6 +2014,7 @@ static void SilentAimSetTarget(uint64_t localPlayer, uint64_t enemy, const Vecto
 
 static void SilentAimClearTarget(void) {
     g_silentFiringHint.store(false, std::memory_order_relaxed);
+    g_silentPinnedHealthy.store(false, std::memory_order_relaxed);
     std::lock_guard<std::mutex> lk(g_silentMtx);
     g_silentHasTarget = false;
     g_silentLockedEnemy = 0;
@@ -2001,6 +2028,7 @@ static void SilentAimClearTarget(void) {
 
 static void SilentAimStop(void) {
     g_silentFiringHint.store(false, std::memory_order_relaxed);
+    g_silentPinnedHealthy.store(false, std::memory_order_relaxed);
     g_silentKeepRunning = false;
     if (g_silentThread.joinable()) {
         try { g_silentThread.join(); } catch (...) {}
@@ -6187,6 +6215,15 @@ static void EspEmitStatusLine(void) {
     float matrixPre[16];
     const bool hasMatrixPre = GetViewMatrixInto(camera, matrixPre);
 
+    if (isVaildPtr(localRefPawn)) {
+        const uint64_t liveUid = ReadAddr<uint64_t>(localRefPawn + kUserID);
+        if (liveUid) s_locUid = liveUid;
+        const COW_GamePlay_PlayerID_o liveId =
+            ReadAddr<COW_GamePlay_PlayerID_o>(localRefPawn + kPlayerID);
+        if (liveId.m_Value) s_locPid = liveId.m_Value;
+        if (liveId.m_TeamID) s_locTeam = liveId.m_TeamID;
+    }
+
     for (int i = 0; i < loopCount; i++) {
         if (dictLive >= liveBudget) { dictStopLive = 1; break; }
         dictIters++;
@@ -6274,28 +6311,23 @@ static void EspEmitStatusLine(void) {
         // bug as the DSMemory degrade latch, and it is what makes the number
         // stop depending on whether the local player happens to be alive.
         // ---------------------------------------------------------------------
+        uint64_t pawnUid = 0;
         {
-            if (isVaildPtr(localRefPawn)) {
-                const uint64_t liveUid = ReadAddr<uint64_t>(localRefPawn + kUserID);
-                if (liveUid) s_locUid = liveUid;
-                const COW_GamePlay_PlayerID_o liveId =
-                    ReadAddr<COW_GamePlay_PlayerID_o>(localRefPawn + kPlayerID);
-                if (liveId.m_Value) s_locPid = liveId.m_Value;
-                if (liveId.m_TeamID) s_locTeam = liveId.m_TeamID;
-            }
-
             // Self: pointer first (live or cached), then the two stable identities.
             // Any one matching is enough, and esp_count_drop immediately purges any
             // 3-frame hold slot if the local pawn slipped through on an earlier frame.
             bool isSelf = false;
             if (PawnObject == myPawnObject || (s_locPawn && PawnObject == s_locPawn)) {
                 isSelf = true;
-            } else if (s_locUid) {
-                isSelf = (ReadAddr<uint64_t>(PawnObject + kUserID) == s_locUid);
+            } else {
+                pawnUid = ReadAddr<uint64_t>(PawnObject + kUserID);
+                if (s_locUid && pawnUid == s_locUid) {
+                    isSelf = true;
+                }
             }
-            if (!isSelf && s_locPid) {
-                isSelf = (ReadAddr<COW_GamePlay_PlayerID_o>(PawnObject + kPlayerID).m_Value
-                          == s_locPid);
+            COW_GamePlay_PlayerID_o pawnPid = ReadAddr<COW_GamePlay_PlayerID_o>(PawnObject + kPlayerID);
+            if (!isSelf && s_locPid && pawnPid.m_Value == s_locPid) {
+                isSelf = true;
             }
             if (isSelf) { esp_count_drop(PawnObject); selfSkipped++; rej.self++; continue; }
 
@@ -6330,8 +6362,7 @@ static void EspEmitStatusLine(void) {
             const bool teamCacheMiss = (c.pawn != PawnObject);
             if (teamCacheMiss) c.team = 0;
             if (teamCacheMiss || c.team == 0 || ((g_cacheFrameCounter & 7) == 0)) {
-                const int t =
-                    ReadAddr<COW_GamePlay_PlayerID_o>(PawnObject + kPlayerID).m_TeamID;
+                const int t = pawnPid.m_TeamID;
                 if (t) c.team = t;
             }
             // Unknown team: not counted. The self case, which is the one the
@@ -6768,7 +6799,7 @@ static void EspEmitStatusLine(void) {
         // collect pass instead of bypassing positionCache per entity.
         Vector3 aimPos = headBonePos;
         bool canAimThisPawn = false;
-        if (isAimbot || useAssist || useSilent) {
+        if (useAim && (!useLocalDistance || tempDisForAim <= aimDistance + 5.0f)) {
             Vector3 bone = (aimPosition == 0)
                 ? headBonePos
                 : ResolveCachedAimBoneWorld(PawnObject, aimPosition, headBonePos, liveHip);
@@ -6839,7 +6870,7 @@ static void EspEmitStatusLine(void) {
             // Head, Hip, Ankles, and the ViewMatrix stay 100% phase-locked on every frame.
             EspPawnSnap &s = snaps[snapN++];
             s.pawn = PawnObject;
-            s.uid = ReadAddr<uint64_t>(PawnObject + kUserID);
+            s.uid = pawnUid ? pawnUid : ReadAddr<uint64_t>(PawnObject + kUserID);
             s.head = headBonePos;
             s.hip = espHipPos;
             s.dispDelta = Vector3{0.0f, 0.0f, 0.0f};
@@ -7485,20 +7516,6 @@ static void EspEmitStatusLine(void) {
 
             if (!canConsiderForAim) continue;
 
-            // After the early-out, not before it. This is the LOS gate for one
-            // candidate, and in wall-off mode it is not a local computation:
-            // GameClearLosToEnemy walks the IceWall aim-assist list, up to 31
-            // candidate objects times two pointer reads each, plus the
-            // last-weapon-target read. Off-screen and behind-camera pawns -- most of
-            // them in a fifty to a hundred player match, where the ring is a few
-            // dozen pixels on a 390pt-tall viewport -- can never reach posLos: its
-            // only consumer is the bucket update further down, which is behind this
-            // continue. Nothing between the old and the new position reads it, so
-            // moving it is exactly equivalent for every candidate that survives.
-            const bool posLos = allowThroughWall
-                ? true
-                : GameClearLosToEnemy(myPawnObject, PawnObject, aimPos);
-
             float deltaX = 0.f, deltaY = 0.f, distSq = 0.f;
             if (inFront) {
                 deltaX = w2sAim.x - screenCenter.x;
@@ -7535,6 +7552,10 @@ static void EspEmitStatusLine(void) {
             }
 
             if (!inRange) continue;
+
+            const bool posLos = allowThroughWall
+                ? true
+                : GameClearLosToEnemy(myPawnObject, PawnObject, aimPos);
 
             float distanceNorm = dis / safeAimDistance;
             float score = 0.0f;
@@ -8276,11 +8297,10 @@ static void EspEmitStatusLine(void) {
             s_lastAimPawn = bestTarget;
             bestHeadPos = silentBone;
 
-            // SilentAimThread handles the high-frequency lock-free direction rewrite
+            // SilentAimThread handles high-frequency lock-free direction rewrites
             // between frames; keep main-thread work lightweight so the main queue
             // never stalls ESP rendering or contends for g_pageCacheLock.
-            const int bursts = silentFireWindow ? 2 : 1;
-            for (int burst = 0; burst < bursts; burst++) {
+            if (silentFireWindow || !g_silentPinnedHealthy.load(std::memory_order_relaxed)) {
                 AimSyncFireHit(myPawnObject, fromNow, silentBone);
             }
 
