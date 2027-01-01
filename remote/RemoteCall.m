@@ -2605,7 +2605,9 @@ static bool restore_trojan_thread_timeout(arm_thread_state64_internal *state, in
     mach_port_t trojanPort = MACH_PORT_NULL;
     bool deallocTrojanPort = false;
     if (canSuspendViaCallThread) {
-        trojanPort = (mach_port_t)task_find_port_for_thread(g_RC_taskAddr, g_RC_trojanThreadAddr);
+        trojanPort = terminus_is_active()
+            ? MACH_PORT_NULL
+            : (mach_port_t)task_find_port_for_thread(g_RC_taskAddr, g_RC_trojanThreadAddr);
         if (trojanPort == MACH_PORT_NULL && rc_local_sym("mach_thread_self") != 0) {
             uint64_t selfPort = do_remote_call_temp(100, "mach_thread_self", 0, 0, 0, 0, 0, 0, 0, 0);
             if (g_RC_success && selfPort != 0 && selfPort != (uint64_t)-1) {
