@@ -702,36 +702,8 @@ void GameOffsetsResolveRuntime(uint64_t matchGame, uint64_t match, uint64_t loca
                 else if (strcmp(name, "m_GameModeSetting") == 0) { updated.MatchGameModeSetting = off; resolvedCount++; }
                 else if (strcmp(name, "m_CameraControllerManager") == 0) { updated.CameraControllerManager = off; resolvedCount++; }
                 else if (strcmp(name, "m_SceneLoaded") == 0) { updated.MatchGameSceneLoaded = off; resolvedCount++; }
-                else if (strcmp(name, "m_UIScene") == 0) { updated.BaseGameUIScene = off; resolvedCount++; }
                 return true;
             });
-            if (updated.BaseGameUIScene != 0) {
-                uint64_t uiScene = ds_read64(matchGame + updated.BaseGameUIScene);
-                uint64_t uiKlass = il2cppPtrOk(uiScene) ? ds_read64(uiScene) : 0;
-                if (il2cppPtrOk(uiKlass)) {
-                    Il2CppWalkClassFields(uiKlass, 5, [&](const char *name, uint64_t off) -> bool {
-                        if (strcmp(name, "m_PrepareCtrl") == 0) { updated.UIInGameScenePrepareCtrl = off; resolvedCount++; }
-                        else if (strcmp(name, "m_UIHudQuickUseMedkitController") == 0) { updated.UIInGameSceneQuickUseMedkit = off; resolvedCount++; }
-                        return true;
-                    });
-                    if (updated.UIInGameScenePrepareCtrl != 0) {
-                        uint64_t prepCtrl = ds_read64(uiScene + updated.UIInGameScenePrepareCtrl);
-                        uint64_t prepKlass = il2cppPtrOk(prepCtrl) ? ds_read64(prepCtrl) : 0;
-                        if (il2cppPtrOk(prepKlass)) {
-                            Il2CppWalkClassFields(prepKlass, 4, [&](const char *name, uint64_t off) -> bool {
-                                if (strcmp(name, "m_StartTime") == 0) { updated.PrepTimerStartTime = off; resolvedCount++; }
-                                else if (strcmp(name, "m_TotalTime") == 0) { updated.PrepTimerTotalTime = off; resolvedCount++; }
-                                else if (strcmp(name, "m_ContextType") == 0) { updated.PrepTimerContextType = off; resolvedCount++; }
-                                else if (strcmp(name, "m_Stage1Time") == 0) { updated.PrepTimerStage1Time = off; resolvedCount++; }
-                                else if (strcmp(name, "m_IsPrepareFinished") == 0) { updated.PrepTimerIsFinished = off; resolvedCount++; }
-                                else if (strcmp(name, "m_CurrentProgressSpeed") == 0) { updated.PrepTimerProgressSpeed = off; resolvedCount++; }
-                                else if (strcmp(name, "m_CurrentProgressRate") == 0) { updated.PrepTimerProgressRate = off; resolvedCount++; }
-                                return true;
-                            });
-                        }
-                    }
-                }
-            }
         }
     }
 

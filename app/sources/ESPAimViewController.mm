@@ -317,7 +317,6 @@ typedef NS_ENUM(NSInteger, ESPSection) {
                 @[ @"s", MDText(MD_OBF_STR("No Recoil"),          MD_OBF_STR("Không giật")),     MD_OBF_STR("WeaponNoRecoil"),   @NO ],
                 @[ @"s", MDText(MD_OBF_STR("Dual Weapon"),        MD_OBF_STR("Súng đôi")),       MD_OBF_STR("DualWeapon"),       @NO ],
                 @[ @"s", MDText(MD_OBF_STR("Fast Weapon Switch"), MD_OBF_STR("Đổi súng nhanh")), MD_OBF_STR("FastWeaponSwitch"), @NO ],
-                @[ @"s", MDText(MD_OBF_STR("Fast Medkit"),        MD_OBF_STR("Hồi máu nhanh")),  MD_OBF_STR("FastMedkit"),       @NO ],
             ];
     }
     return @[];

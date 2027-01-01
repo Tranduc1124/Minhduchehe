@@ -59,7 +59,7 @@ void EnableFastReload(uint64_t localPlayerPawn, bool isEnabled, float speedMult)
 void DisableGameDefaultAimAssist(uint64_t localPlayerPawn, bool disable);
 void ApplyWeaponDispersionControl(uint64_t matchGame, uint64_t localPlayerPawn, bool enable);
 void ApplyCombatStateMods(uint64_t matchGame, uint64_t localPlayerPawn,
-                          bool dualWeapon, bool fastSwitch, bool fastMedkit);
+                          bool dualWeapon, bool fastSwitch);
 bool WeaponCombatModsNeedFrame(void);
 void ResetGameLogicProcessState(void);
 
