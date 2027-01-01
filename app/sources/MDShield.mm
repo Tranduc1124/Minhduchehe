@@ -1795,11 +1795,31 @@ BOOL MDShieldVerifyRenderTick(void) {
     if (!MDShieldFastTokenOK()) return NO;
 
     static std::atomic<double> sLastHeavyCheck{0.0};
+    static std::atomic<bool> sLiveOK{true};
+    static std::atomic<bool> sCheckInFlight{false};
+    static dispatch_queue_t sVerifyQueue = nil;
+    static dispatch_once_t sVerifyOnce;
+    dispatch_once(&sVerifyOnce, ^{
+        dispatch_queue_attr_t attr = dispatch_queue_attr_make_with_qos_class(
+            DISPATCH_QUEUE_SERIAL, QOS_CLASS_UTILITY, 0);
+        sVerifyQueue = dispatch_queue_create("com.md.shield.verify", attr);
+    });
+
     double now = CACurrentMediaTime();
     double prev = sLastHeavyCheck.load(std::memory_order_relaxed);
-    if (now - prev >= 2.5) {
-        sLastHeavyCheck.store(now, std::memory_order_relaxed);
-        return MDShieldVerifyLive(0x9003u);
+    if (now - prev >= 5.0) {
+        if (sLastHeavyCheck.compare_exchange_strong(prev, now, std::memory_order_relaxed)) {
+            bool expected = false;
+            if (sCheckInFlight.compare_exchange_strong(expected, true, std::memory_order_acq_rel)) {
+                dispatch_async(sVerifyQueue, ^{
+                    @autoreleasepool {
+                        BOOL ok = MDShieldVerifyLive(0x9003u);
+                        sLiveOK.store(ok ? true : false, std::memory_order_release);
+                        sCheckInFlight.store(false, std::memory_order_release);
+                    }
+                });
+            }
+        }
     }
-    return YES;
+    return sLiveOK.load(std::memory_order_acquire) ? YES : NO;
 }
