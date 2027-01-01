@@ -1330,7 +1330,7 @@ void ds_begin_read_transaction(void) {
         const uint64_t nowMs = ds_now_ms();
         g_txnNowMs = nowMs;
         static uint64_t s_lastLivenessCheckMs = 0;
-        if (K(g_ff_task) && (nowMs - s_lastLivenessCheckMs >= 200ULL)) {
+        if (K(g_ff_task) && (nowMs - s_lastLivenessCheckMs >= 500ULL)) {
             s_lastLivenessCheckMs = nowMs;
             if (!ds_verify_target_alive_in_kernel()) {
                 NSLog(@"[DS] Target PID %d exited or task/vm_map torn down in kernel — auto-detaching", g_ff_pid);

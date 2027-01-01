@@ -1571,7 +1571,13 @@ static inline void AimSyncFireHit(uint64_t localPawn, const Vector3 &fromLoc, co
 //  MDPBNKPCGNG$$IONEHPNFAJD consumes +0x40!
 // ============================================================
 static void SilentAimThread(uint64_t localPlayer) {
-    pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
+    pthread_set_qos_class_self_np(QOS_CLASS_USER_INITIATED, 0);
+    mach_timebase_info_data_t s_wtb{};
+    mach_timebase_info(&s_wtb);
+    auto watchNowUS = [&]() -> uint64_t {
+        const uint64_t t = mach_absolute_time();
+        return (s_wtb.denom > 0) ? (uint64_t)(((__uint128_t)t * s_wtb.numer) / (s_wtb.denom * 1000ULL)) : (t / 1000ULL);
+    };
 
     uint64_t lastFallbackRefreshUS = 0;
     uint64_t lastResolveUS = 0;
@@ -1716,9 +1722,12 @@ static void SilentAimThread(uint64_t localPlayer) {
             }
 
             // 2. Ensure weapon handler (+0x80) and info (+0x28) are resolved and pinned.
+            // Once both spans are pinned, spanH already detects weapon/info pointer changes
+            // directly in shared memory on every iteration, so steady-state re-resolution
+            // can stay relaxed to avoid g_pageCacheLock contention with the render thread.
             const uint64_t resolveIntervalUS = (spanH.valid() && spanI.valid())
-                ? (firingActive ? 25000ULL : 55000ULL)
-                : (firingActive ? 12000ULL : 35000ULL);
+                ? (firingActive ? 120000ULL : 250000ULL)
+                : (firingActive ? 10000ULL : 30000ULL);
             if (forceResolveNow || (nowUS - lastResolveUS >= resolveIntervalUS)) {
                 lastResolveUS = nowUS;
                 forceResolveNow = false;
@@ -1808,15 +1817,20 @@ static void SilentAimThread(uint64_t localPlayer) {
                 bool handlerLost = false;
                 bool epochBroken = false;
                 bool needOffPageInfoPin = false;
+                bool needOffPageSlotPin = false;
                 uint64_t offPageInfoTarget = 0;
                 const bool firingSpin = g_silentFiringHint.load(std::memory_order_relaxed);
-                const int spinCount = firingSpin ? 96 : 24;
+                const uint64_t burstBudgetUS = firingSpin ? 1500ULL : 500ULL;
+                const uint64_t burstEndUS = watchNowUS() + burstBudgetUS;
 
                 if ((!spanH.valid() || ds_direct_epoch() == spanH.epoch) &&
                     (!spanI.valid() || ds_direct_epoch() == spanI.epoch) &&
                     (!spanPHits.valid() || ds_direct_epoch() == spanPHits.epoch)) {
                     DSDirectGuard guard;
-                    for (int spin = 0; spin < spinCount; spin++) {
+                    for (int spin = 0; spin < 4096; spin++) {
+                        if ((spin & 31) == 31 && watchNowUS() >= burstEndUS) {
+                            break;
+                        }
                         if (!g_silentHasTarget || s_lastLiveMatch == 0 || lp != s_locPawn) {
                             break;
                         }
@@ -1873,25 +1887,36 @@ static void SilentAimThread(uint64_t localPlayer) {
 
                         if (spanPHits.valid()) {
                             for (int si = 0; si < 2; si++) {
-                                if (!hitSlots[si].span.valid() || hitSlots[si].klass == 0) continue;
-                                if (ds_direct_epoch() != hitSlots[si].span.epoch) {
-                                    epochBroken = true;
+                                const uint64_t liveSlotVA = spanPHits.read<uint64_t>((size_t)si * 8u);
+                                if (hitSlots[si].span.valid() && hitSlots[si].klass != 0) {
+                                    if (ds_direct_epoch() != hitSlots[si].span.epoch) {
+                                        epochBroken = true;
+                                        break;
+                                    }
+                                    if (liveSlotVA == hitSlots[si].va) {
+                                        SilentRewriteInfoSpan(hitSlots[si].span, hitSlots[si].klass, targetPt, fallbackPt);
+                                    } else if (isVaildPtr(liveSlotVA) && liveSlotVA != pinnedInfoVA) {
+                                        if (hitSlots[si].span.rebindSamePage(liveSlotVA, 0x60)) {
+                                            const uint64_t newKlass = hitSlots[si].span.read<uint64_t>(0);
+                                            if (SilentIsVerifiedInfoKlass(newKlass)) {
+                                                hitSlots[si].va = liveSlotVA;
+                                                hitSlots[si].klass = newKlass;
+                                                SilentRewriteInfoSpan(hitSlots[si].span, hitSlots[si].klass, targetPt, fallbackPt);
+                                            } else {
+                                                needOffPageSlotPin = true;
+                                                break;
+                                            }
+                                        } else {
+                                            needOffPageSlotPin = true;
+                                            break;
+                                        }
+                                    }
+                                } else if (isVaildPtr(liveSlotVA) && liveSlotVA != pinnedInfoVA) {
+                                    needOffPageSlotPin = true;
                                     break;
                                 }
-                                const uint64_t liveSlotVA = spanPHits.read<uint64_t>((size_t)si * 8u);
-                                if (liveSlotVA == hitSlots[si].va) {
-                                    SilentRewriteInfoSpan(hitSlots[si].span, hitSlots[si].klass, targetPt, fallbackPt);
-                                } else if (isVaildPtr(liveSlotVA) && liveSlotVA != pinnedInfoVA &&
-                                           hitSlots[si].span.rebindSamePage(liveSlotVA, 0x60)) {
-                                    const uint64_t newKlass = hitSlots[si].span.read<uint64_t>(0);
-                                    if (SilentIsVerifiedInfoKlass(newKlass)) {
-                                        hitSlots[si].va = liveSlotVA;
-                                        hitSlots[si].klass = newKlass;
-                                        SilentRewriteInfoSpan(hitSlots[si].span, hitSlots[si].klass, targetPt, fallbackPt);
-                                    }
-                                }
                             }
-                            if (epochBroken) break;
+                            if (epochBroken || needOffPageSlotPin) break;
                         }
 
                         #if defined(__aarch64__) || defined(__arm64__)
@@ -1906,7 +1931,7 @@ static void SilentAimThread(uint64_t localPlayer) {
                     unpinAll();
                     g_silentPinnedHealthy.store(false, std::memory_order_relaxed);
                     forceResolveNow = true;
-                    std::this_thread::sleep_for(std::chrono::microseconds(firingSpin ? 250 : 2000));
+                    sched_yield();
                     continue;
                 }
                 if (handlerLost) {
@@ -1915,20 +1940,22 @@ static void SilentAimThread(uint64_t localPlayer) {
                     pinnedHandlerVA = 0;
                     pinnedWeaponVA = 0;
                     forceResolveNow = true;
-                    std::this_thread::sleep_for(std::chrono::microseconds(firingSpin ? 250 : 2000));
+                    sched_yield();
                     continue;
                 }
                 if (needOffPageInfoPin) {
                     forceRebindInfoOnly = true;
                     pendingInfoVA = offPageInfoTarget;
-                    std::this_thread::sleep_for(std::chrono::microseconds(firingSpin ? 250 : 2000));
+                    continue;
+                }
+                if (needOffPageSlotPin) {
                     continue;
                 }
 
                 if (firingSpin) {
-                    std::this_thread::sleep_for(std::chrono::microseconds(150));
+                    sched_yield();
                 } else {
-                    std::this_thread::sleep_for(std::chrono::microseconds(500));
+                    std::this_thread::sleep_for(std::chrono::microseconds(40));
                 }
                 continue;
             }

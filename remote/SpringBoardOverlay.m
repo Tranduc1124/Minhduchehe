@@ -2632,13 +2632,6 @@ static void sb_ios_kick_worker(SbIosFrameSnapshot *snap) {
                                     g_sbPerfSnap.pubMS     = avgPubMS;
                                     g_sbPerfSnap.dirtyKB   = (uint32_t)(writeLen / 1024);
                                     g_sbPerfSnap.subCount  = slotSubCount;
-                                    NSLog(@"[SB-PUSH] IOSURFACE-QB hz=%.1f bdropsHz=%.1f ups=%llu "
-                                          @"render=%.2fms write=%.2fms present=%.2fms lock=%.2fms pubavg=%.2fms "
-                                          @"dirtyKB=%zu layers=%u buf=%d",
-                                          hz, bdropHz,
-                                          (unsigned long long)g_sbSummaryUpdates,
-                                          avgRenderMS, avgWriteMS, avgPresMS, avgLockMS, avgPubMS,
-                                          writeLen / 1024, (unsigned)slotSubCount, bufIdx);
                                 }
                             }
                         } else if (canUpload && slotMask == 0 && g_iosLastPresentedMask != 0) {
@@ -2658,6 +2651,21 @@ static void sb_ios_kick_worker(SbIosFrameSnapshot *snap) {
                     } @finally {
                         pthread_mutex_unlock(&g_iosRenderMtx);
                         pthread_mutex_unlock(&g_sbIoLock);
+                    }
+                    {
+                        static uint64_t s_lastSbPushLogUS = 0;
+                        const uint64_t nowLogUS = now_us();
+                        if (nowLogUS - s_lastSbPushLogUS >= 5000000ULL) {
+                            s_lastSbPushLogUS = nowLogUS;
+                            NSLog(@"[SB-PUSH] IOSURFACE-QB hz=%.1f bdropsHz=%.1f ups=%llu "
+                                  @"render=%.2fms write=%.2fms present=%.2fms lock=%.2fms pubavg=%.2fms "
+                                  @"dirtyKB=%u layers=%u",
+                                  g_sbPerfSnap.hz, g_sbPerfSnap.bdropHz,
+                                  (unsigned long long)g_sbSummaryUpdates,
+                                  g_sbPerfSnap.renderMS, g_sbPerfSnap.writeMS, g_sbPerfSnap.presentMS,
+                                  g_sbPerfSnap.lockMS, g_sbPerfSnap.pubMS,
+                                  (unsigned)g_sbPerfSnap.dirtyKB, (unsigned)g_sbPerfSnap.subCount);
+                        }
                     }
                 }
             }
