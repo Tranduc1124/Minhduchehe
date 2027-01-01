@@ -1238,51 +1238,89 @@ void ApplyCombatStateMods(uint64_t matchGame, uint64_t localPlayerPawn,
         auto isFlagOne = [&](uint64_t off) -> bool {
             return off != 0 && ReadAddr<uint8_t>(localPlayerPawn + off) == 1;
         };
-        int32_t prepType = (kPlayerPrepTimerType != 0)
+        const int32_t prepType = (kPlayerPrepTimerType != 0)
             ? ReadAddr<int32_t>(localPlayerPawn + (uint64_t)kPlayerPrepTimerType) : 0;
-        const bool curing =
+        const int32_t netPrepType = (kPlayerNetPrepType != 0)
+            ? ReadAddr<int32_t>(localPlayerPawn + (uint64_t)kPlayerNetPrepType) : 0;
+        const bool playerCuring =
             isFlagOne((uint64_t)kPlayerIsCuring) ||
             isFlagOne((uint64_t)kPlayerIsPreparing) ||
             isFlagOne((uint64_t)kPlayerIsEating) ||
             isFlagOne((uint64_t)kPlayerIsRepairing) ||
-            (prepType > 0 && prepType < 32);
+            (prepType > 0 && prepType < 32) ||
+            (netPrepType > 0 && netPrepType < 32);
 
-        if (curing && kPlayerNetPrepDuration != 0) {
-            float dur = ReadAddr<float>(localPlayerPawn + (uint64_t)kPlayerNetPrepDuration);
-            if (isfinite(dur) && dur > 0.75f && dur < 30.0f) {
-                WriteAddr<float>(localPlayerPawn + (uint64_t)kPlayerNetPrepDuration, 0.75f);
-            }
-        }
-
-        if (curing && isVaildPtr(matchGame) && kBaseGameUIScene != 0 && kPrepTimerTotalTime != 0) {
+        bool uiPrepActive = false;
+        uint64_t prepCtrlAddr = 0;
+        int32_t prepCtxType = 0;
+        uint8_t prepFinished = 0;
+        if (isVaildPtr(matchGame) && kBaseGameUIScene != 0 && kPrepTimerTotalTime != 0) {
             uint64_t uiScene = ReadAddr<uint64_t>(matchGame + (uint64_t)kBaseGameUIScene);
             if (isVaildPtr(uiScene)) {
-                const uint64_t ctrlOffs[2] = {
-                    (uint64_t)kUIInGameScenePrepareCtrl,
-                    (uint64_t)kUIInGameSceneQuickUseMedkit,
-                };
-                for (size_t ci = 0; ci < 2; ci++) {
-                    if (ctrlOffs[ci] == 0) continue;
-                    uint64_t ctrl = ReadAddr<uint64_t>(uiScene + ctrlOffs[ci]);
-                    if (!isVaildPtr(ctrl)) continue;
-                    if (!GameOffsetsCheckObjectClass(ctrl, "UIHudPreparationTimerController")) continue;
-                    float tot = ReadAddr<float>(ctrl + (uint64_t)kPrepTimerTotalTime);
-                    if (isfinite(tot) && tot > 0.75f && tot < 30.0f) {
-                        WriteAddr<float>(ctrl + (uint64_t)kPrepTimerTotalTime, 0.75f);
+                if (kUIInGameScenePrepareCtrl != 0) {
+                    uint64_t ctrl = ReadAddr<uint64_t>(uiScene + (uint64_t)kUIInGameScenePrepareCtrl);
+                    if (isVaildPtr(ctrl) && GameOffsetsCheckObjectClass(ctrl, "UIHudPreparationTimerController")) {
+                        prepCtrlAddr = ctrl;
+                        prepCtxType = kPrepTimerContextType
+                            ? ReadAddr<int32_t>(ctrl + (uint64_t)kPrepTimerContextType) : 0;
+                        prepFinished = kPrepTimerIsFinished
+                            ? ReadAddr<uint8_t>(ctrl + (uint64_t)kPrepTimerIsFinished) : 0;
+                        if (prepCtxType > 0 && prepCtxType < 32 && prepFinished == 0) {
+                            uiPrepActive = true;
+                        }
+                        if (uiPrepActive || playerCuring) {
+                            float tot = ReadAddr<float>(ctrl + (uint64_t)kPrepTimerTotalTime);
+                            if (isfinite(tot) && tot > 0.75f && tot < 30.0f) {
+                                WriteAddr<float>(ctrl + (uint64_t)kPrepTimerTotalTime, 0.75f);
+                            }
+                            if (kPrepTimerStage1Time != 0) {
+                                float s1 = ReadAddr<float>(ctrl + (uint64_t)kPrepTimerStage1Time);
+                                if (isfinite(s1) && s1 > 0.25f && s1 < 30.0f) {
+                                    WriteAddr<float>(ctrl + (uint64_t)kPrepTimerStage1Time, 0.25f);
+                                }
+                            }
+                        }
                     }
-                    if (kPrepTimerStage1Time != 0) {
-                        float s1 = ReadAddr<float>(ctrl + (uint64_t)kPrepTimerStage1Time);
-                        if (isfinite(s1) && s1 > 0.25f && s1 < 30.0f) {
-                            WriteAddr<float>(ctrl + (uint64_t)kPrepTimerStage1Time, 0.25f);
+                }
+                if (kUIInGameSceneQuickUseMedkit != 0 && (uiPrepActive || playerCuring)) {
+                    uint64_t qCtrl = ReadAddr<uint64_t>(uiScene + (uint64_t)kUIInGameSceneQuickUseMedkit);
+                    if (isVaildPtr(qCtrl) && GameOffsetsCheckObjectClass(qCtrl, "UIHudQuickUseMedkitController")) {
+                        float tot = ReadAddr<float>(qCtrl + (uint64_t)kPrepTimerTotalTime);
+                        if (isfinite(tot) && tot > 0.75f && tot < 30.0f) {
+                            WriteAddr<float>(qCtrl + (uint64_t)kPrepTimerTotalTime, 0.75f);
                         }
                     }
                 }
             }
         }
 
+        const bool anyCuring = playerCuring || uiPrepActive;
+        if (anyCuring && kPlayerNetPrepDuration != 0) {
+            float dur = ReadAddr<float>(localPlayerPawn + (uint64_t)kPlayerNetPrepDuration);
+            if (isfinite(dur) && dur > 0.75f && dur < 30.0f) {
+                WriteAddr<float>(localPlayerPawn + (uint64_t)kPlayerNetPrepDuration, 0.75f);
+            }
+        }
+
+        if (anyCuring) {
+            static uint32_t s_medDiagTick = 0;
+            if ((s_medDiagTick++ % 60u) == 0u) {
+                float netDur = kPlayerNetPrepDuration ? ReadAddr<float>(localPlayerPawn + (uint64_t)kPlayerNetPrepDuration) : -1.0f;
+                float uiTot = prepCtrlAddr && kPrepTimerTotalTime ? ReadAddr<float>(prepCtrlAddr + (uint64_t)kPrepTimerTotalTime) : -1.0f;
+                float uiSpd = prepCtrlAddr && kPrepTimerProgressSpeed ? ReadAddr<float>(prepCtrlAddr + (uint64_t)kPrepTimerProgressSpeed) : -1.0f;
+                uint64_t attrs = kPlayerAttributes ? ReadAddr<uint64_t>(localPlayerPawn + (uint64_t)kPlayerAttributes) : 0;
+                float aD4 = isVaildPtr(attrs) ? ReadAddr<float>(attrs + 0xD4ULL) : -1.0f;
+                float aD8 = isVaildPtr(attrs) ? ReadAddr<float>(attrs + 0xD8ULL) : -1.0f;
+                float a104 = isVaildPtr(attrs) ? ReadAddr<float>(attrs + 0x104ULL) : -1.0f;
+                NSLog(@"[MEDKIT-DIAG] pt=%d npt=%d ctx=%d fin=%u dur=%.3f uiTot=%.3f uiSpd=%.3f aD4=%.3f aD8=%.3f a104=%.3f",
+                      prepType, netPrepType, prepCtxType, (unsigned)prepFinished,
+                      netDur, uiTot, uiSpd, aD4, aD8, a104);
+            }
+        }
+
         const bool needMedWeaponWalk =
-            (kWeaponFirstAidRepItem != 0 || kWeaponRepairRepItem != 0) &&
-            (curing || !g_tagActive[kTagFastMedkit] ||
+            (kWeaponConsumableCsv != 0 || kWeaponFirstAidRepItem != 0 || kWeaponRepairRepItem != 0) &&
+            (anyCuring || !g_tagActive[kTagFastMedkit] ||
              activeWeapon != g_lastMedkitActiveWeapon || ((++g_medkitThrottleTick) % 16u) == 0u);
         if (needMedWeaponWalk) {
             g_lastMedkitActiveWeapon = activeWeapon;
@@ -1292,6 +1330,23 @@ void ApplyCombatStateMods(uint64_t matchGame, uint64_t localPlayerPawn,
             for (size_t i = 0; i < medWeaponCount; i++) {
                 uint64_t w = medWeapons[i];
                 if (!IsOwnedWeapon(w, localPlayerPawn)) continue;
+                if (kWeaponConsumableCsv != 0 && GameOffsetsCheckObjectClass(w, "DABIMLKLHHE")) {
+                    uint64_t csv = ReadAddr<uint64_t>(w + (uint64_t)kWeaponConsumableCsv);
+                    if (isVaildPtr(csv) && GameOffsetsCheckObjectClass(csv, "GFDOGFLJPKO")) {
+                        if (kWeaponConsumableCsvFloatA != 0) {
+                            StateSaveAndSetFloatInRange(kTagFastMedkit, csv + (uint64_t)kWeaponConsumableCsvFloatA,
+                                                        0.75f, 0.80f, 15.0f);
+                        }
+                        if (kWeaponConsumableCsvFloatB != 0) {
+                            StateSaveAndSetFloatInRange(kTagFastMedkit, csv + (uint64_t)kWeaponConsumableCsvFloatB,
+                                                        0.75f, 0.80f, 15.0f);
+                        }
+                        if (kWeaponConsumableCsvFloatC != 0) {
+                            StateSaveAndSetFloatInRange(kTagFastMedkit, csv + (uint64_t)kWeaponConsumableCsvFloatC,
+                                                        0.75f, 0.80f, 15.0f);
+                        }
+                    }
+                }
                 if (kWeaponFirstAidRepItem != 0) {
                     uint64_t aid = ReadAddr<uint64_t>(w + (uint64_t)kWeaponFirstAidRepItem);
                     if (isVaildPtr(aid) && GameOffsetsCheckObjectClass(aid, "UGCFirstAidKitRepItem")) {
