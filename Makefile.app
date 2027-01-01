@@ -8,7 +8,7 @@ else
 export THEOS ?= /home/minhduc/theos
 endif
 
-ARCHS := arm64
+ARCHS ?= arm64
 ifneq ($(wildcard $(THEOS)/sdks/iPhoneOS18.6.sdk),)
 TARGET ?= iphone:clang:18.6:15.0
 else
@@ -23,12 +23,12 @@ BRAND ?= mindze
 ifeq ($(BRAND),vanhdz)
 APPLICATION_NAME := MINDOXVanhDz
 DISPLAY_NAME := MINDO X VanhDz
-IPA_NAME := MINDO_X_VanhDz.ipa
+IPA_NAME ?= MINDO_X_VanhDz.ipa
 BRAND_DEFINE := -DMD_BRAND_VANHDZ=1
 else
 APPLICATION_NAME := Mindze
 DISPLAY_NAME := Mindze
-IPA_NAME := Mindze.ipa
+IPA_NAME ?= Mindze.ipa
 BRAND_DEFINE := -DMD_BRAND_VANHDZ=0
 endif
 $(APPLICATION_NAME)_USE_MODULES := 0
@@ -88,7 +88,13 @@ $(APPLICATION_NAME)_OBJCXXFLAGS += -std=c++17 -fvisibility=hidden -fvisibility-i
 $(APPLICATION_NAME)_FRAMEWORKS += Foundation CoreGraphics CoreServices QuartzCore IOKit UIKit CoreText AVFoundation AVKit CoreMedia CFNetwork Security SystemConfiguration MobileCoreServices UniformTypeIdentifiers SafariServices
 $(APPLICATION_NAME)_PRIVATE_FRAMEWORKS += BackBoardServices GraphicsServices SpringBoardServices IOSurface
 $(APPLICATION_NAME)_LIBRARIES += c++ z compression
-$(APPLICATION_NAME)_LDFLAGS += $(abspath vendor/APIClient/libAPIClient.a) -Wl,-headerpad_max_install_names -Wl,-bind_at_load -Wl,-exported_symbol,_main -Wl,-x
+APICLIENT_LIB := $(abspath vendor/APIClient/libAPIClient.a)
+ifneq ($(UNAME_S),Linux)
+ifneq ($(filter arm64e,$(ARCHS)),)
+APICLIENT_LIB := $(abspath .theos/md_seal_build/libAPIClient_arm64e.a)
+endif
+endif
+$(APPLICATION_NAME)_LDFLAGS += $(APICLIENT_LIB) -Wl,-headerpad_max_install_names -Wl,-bind_at_load -Wl,-exported_symbol,_main -Wl,-x
 
 $(APPLICATION_NAME)_CODESIGN_FLAGS += -S
 $(APPLICATION_NAME)_RESOURCE_DIRS = ./app/layout/Resources ./app/Font ./kexploit/terminus/resources
@@ -100,6 +106,9 @@ before-all::
 	@mkdir -p .theos/md_seal_build
 	@if [ ! -f .theos/md_seal_build/md_build_seal.json ] || [ ! -f .theos/md_seal_build/md_build_seal.h ] || ! grep -q offsets_magic .theos/md_seal_build/md_build_seal.json 2>/dev/null; then \
 		python3 scripts/gen_seal_material.py .theos/md_seal_build; \
+	fi
+	@if [ "$(UNAME_S)" != "Linux" ] && echo "$(ARCHS)" | grep -qw arm64e; then \
+		python3 scripts/prep_arm64e_lib.py vendor/APIClient/libAPIClient.a .theos/md_seal_build/libAPIClient_arm64e.a; \
 	fi
 
 before-package::

@@ -936,6 +936,9 @@ typedef struct {
 static bool rc_rank_cand_higher(const RcFlagsCand *a, const RcFlagsCand *b)
 {
     if (a->inCoreWindow != b->inCoreWindow) return a->inCoreWindow;
+    bool aCleanMask = (a->sw1 < 0x10000U && a->sw2 < 0x10000U && a->tw < 0x10000U);
+    bool bCleanMask = (b->sw1 < 0x10000U && b->sw2 < 0x10000U && b->tw < 0x10000U);
+    if (aCleanMask != bCleanMask) return aCleanMask;
     if (a->majorityTargetZero != b->majorityTargetZero) return a->majorityTargetZero;
     if (a->zeroExact != b->zeroExact) return a->zeroExact > b->zeroExact;
     if (a->nearJop != b->nearJop) return a->nearJop;
@@ -1224,9 +1227,10 @@ static bool rc_prepare_ios17_pac_bridge(uint64_t selfThreadAddr, uint64_t selfTh
                     c->off, c->mask, c->sw1, c->zeroExact, nSampled, c->zeroMask);
             return true;
         }
-        if (pPos < 140 && pac_last_probe_diag()[0] != '\0') {
+        const char *pd = pac_last_probe_diag();
+        if (pPos < 140 && pd[0] != '\0' && strstr(pd, ":m0=0x0") == NULL) {
             int m = snprintf(probeDiag + pPos, sizeof(probeDiag) - pPos,
-                             "%s%s", pPos ? "," : " ", pac_last_probe_diag());
+                             "%s%s", pPos ? "," : " ", pd);
             if (m > 0) pPos += (size_t)m;
         }
     }
