@@ -31,6 +31,7 @@ extern void ESPSyncFromPrefs(void);
 extern BOOL SBoardTryIoLock(void);
 extern void SBoardUnlockIoLock(void);
 extern void SBoardSetLayerCaptureHiddenLocked(uint64_t layer, BOOL hide);
+extern void SBoardKickWinDeadmanLocked(BOOL enable);
 
 static const CGFloat kSBMenuIconSize = 56.0f;
 static const CGFloat kSBMenuIconCorner = 14.0f;
@@ -199,6 +200,11 @@ static dispatch_source_t g_sbMenuTimer = nil;
 static BOOL g_sbMenuLoopRunning = NO;
 static int  g_sbCadenceTier = 0; // 0=idle(100ms), 1=open(35ms), 2=drag(14ms)
 static uint64_t g_sbFastUntilUS = 0;
+static uint64_t g_sbMenuDeadmanInv = 0;
+static uint64_t g_sbMenuDeadmanArgBuf = 0;
+static uint64_t g_sbMenuDeadmanModes = 0;
+static uint64_t g_nextMenuDeadmanUS = 0;
+static uint64_t g_lastMenuDeadmanUS = 0;
 
 static uint64_t sbm_now_us(void) {
     struct timespec ts;
@@ -219,6 +225,81 @@ static uint64_t sbm_retain(uint64_t obj) {
 static void sbm_release_main(uint64_t obj) {
     if (r_is_objc_ptr(obj) && sbm_session_ok()) {
         r_msg2_main(obj, "release", 0, 0, 0, 0);
+    }
+}
+
+// Schedules/resets a 2.8s runloop deadman timer inside SpringBoard that invokes
+// [g_sbMenuWin setHidden:YES] if the host app dies (e.g. App Switcher kill)
+// without completing SBoardTeardownOverlayForExit().
+static void sbm_arm_deadman_locked(BOOL enable) {
+    if (!sbm_session_ok()) return;
+    uint64_t nsobjCls = r_class("NSObject");
+    uint64_t invokeSel = r_sel("invoke");
+    if (!r_is_objc_ptr(nsobjCls) || !invokeSel) return;
+
+    if (r_is_objc_ptr(g_sbMenuDeadmanInv)) {
+        r_msg2_main(nsobjCls, "cancelPreviousPerformRequestsWithTarget:selector:object:",
+                    g_sbMenuDeadmanInv, invokeSel, 0, 0);
+    }
+    if (!enable || !r_is_objc_ptr(g_sbMenuWin)) {
+        g_nextMenuDeadmanUS = 0;
+        g_lastMenuDeadmanUS = 0;
+        return;
+    }
+
+    if (!r_is_objc_ptr(g_sbMenuDeadmanInv)) {
+        uint64_t hideSel = r_sel("setHidden:");
+        uint64_t sig = hideSel ? r_msg2(g_sbMenuWin, "methodSignatureForSelector:", hideSel, 0, 0, 0) : 0;
+        uint64_t invCls = r_class("NSInvocation");
+        uint64_t inv = (r_is_objc_ptr(sig) && r_is_objc_ptr(invCls))
+                       ? r_msg2(invCls, "invocationWithMethodSignature:", sig, 0, 0, 0) : 0;
+        if (r_is_objc_ptr(inv)) {
+            uint64_t argBuf = r_dlsym_call(R_TIMEOUT, "malloc", 8, 0, 0, 0, 0, 0, 0, 0);
+            if (argBuf) {
+                r_dlsym_call(R_TIMEOUT, "memset", argBuf, 1, 1, 0, 0, 0, 0, 0);
+                inv = sbm_retain(inv);
+                r_msg2(inv, "setTarget:", g_sbMenuWin, 0, 0, 0);
+                r_msg2(inv, "setSelector:", hideSel, 0, 0, 0);
+                r_msg2(inv, "setArgument:atIndex:", argBuf, 2, 0, 0);
+                r_msg2(inv, "retainArguments", 0, 0, 0, 0);
+                g_sbMenuDeadmanArgBuf = argBuf;
+                g_sbMenuDeadmanInv = inv;
+                uint64_t dmKey = r_sel("mdSbMenuDeadman");
+                if (dmKey) {
+                    r_dlsym_call(R_TIMEOUT, "objc_setAssociatedObject",
+                                 g_sbMenuWin, dmKey, inv, 1, 0, 0, 0, 0);
+                }
+            }
+        }
+    }
+
+    if (!r_is_objc_ptr(g_sbMenuDeadmanModes)) {
+        uint64_t modeStr = r_nsstr_retained("kCFRunLoopCommonModes");
+        uint64_t clsArr = r_class("NSArray");
+        if (r_is_objc_ptr(modeStr) && r_is_objc_ptr(clsArr)) {
+            uint64_t arr = r_msg2_main(clsArr, "arrayWithObject:", modeStr, 0, 0, 0);
+            if (r_is_objc_ptr(arr)) {
+                g_sbMenuDeadmanModes = sbm_retain(arr);
+            }
+        }
+        if (r_is_objc_ptr(modeStr)) sbm_release_main(modeStr);
+    }
+
+    if (r_is_objc_ptr(g_sbMenuDeadmanInv) && r_is_objc_ptr(g_sbMenuDeadmanModes)) {
+        double delay = 2.8;
+        uint64_t nilObj = 0;
+        r_msg2_main_raw(g_sbMenuDeadmanInv,
+                        "performSelector:withObject:afterDelay:inModes:",
+                        &invokeSel, sizeof(invokeSel),
+                        &nilObj, sizeof(nilObj),
+                        &delay, sizeof(delay),
+                        &g_sbMenuDeadmanModes, sizeof(g_sbMenuDeadmanModes));
+        const uint64_t nowUS = sbm_now_us();
+        if (g_lastMenuDeadmanUS != 0 && (nowUS - g_lastMenuDeadmanUS) > 2500000ULL) {
+            g_appliedMenuVisible = -1;
+        }
+        g_lastMenuDeadmanUS = nowUS;
+        g_nextMenuDeadmanUS = nowUS + 900000ULL;
     }
 }
 
@@ -1712,6 +1793,11 @@ static void sbm_poll_step(void) {
             g_appliedCaptureHidden = wantStreamer ? 1 : 0;
         }
         BOOL wantMenuVisible = ESPPrefsBool(@"ShowFloatingMenu", YES);
+        const uint64_t dmNowUS = sbm_now_us();
+        if (dmNowUS >= g_nextMenuDeadmanUS) {
+            sbm_arm_deadman_locked(YES);
+            SBoardKickWinDeadmanLocked(YES);
+        }
         if ((int)wantMenuVisible != g_appliedMenuVisible) {
             SBoardMenuSyncVisibleLocked(wantMenuVisible);
         }
@@ -1766,6 +1852,17 @@ void SBoardMenuBuildLocked(uint64_t windowScene, const double bounds[4]) {
         if (assocKey) {
             uint64_t prevWin = r_dlsym_call(R_TIMEOUT, "objc_getAssociatedObject", app, assocKey, 0,0,0,0,0,0);
             if (r_is_objc_ptr(prevWin)) {
+                uint64_t dmKey = r_sel("mdSbMenuDeadman");
+                if (dmKey) {
+                    uint64_t prevDm = r_dlsym_call(R_TIMEOUT, "objc_getAssociatedObject", prevWin, dmKey, 0,0,0,0,0,0);
+                    uint64_t invokeSel = r_sel("invoke");
+                    uint64_t nsobjCls = r_class("NSObject");
+                    if (r_is_objc_ptr(prevDm) && invokeSel && r_is_objc_ptr(nsobjCls)) {
+                        r_msg2_main(nsobjCls, "cancelPreviousPerformRequestsWithTarget:selector:object:",
+                                    prevDm, invokeSel, 0, 0);
+                    }
+                    r_dlsym_call(R_TIMEOUT, "objc_setAssociatedObject", prevWin, dmKey, 0, 1, 0,0,0,0);
+                }
                 r_msg2_main(prevWin, "setHidden:", 1, 0, 0, 0);
                 r_msg2_main(prevWin, "setUserInteractionEnabled:", 0, 0, 0, 0);
                 if (r_responds_main(prevWin, "setWindowScene:")) {
@@ -1928,6 +2025,7 @@ void SBoardMenuBuildLocked(uint64_t windowScene, const double bounds[4]) {
         SBoardMenuSyncCaptureHiddenLocked(hideCap);
         g_appliedCaptureHidden = hideCap ? 1 : 0;
         SBoardMenuSyncVisibleLocked(ESPPrefsBool(@"ShowFloatingMenu", YES));
+        sbm_arm_deadman_locked(YES);
 
         NSLog(@"[SBMenu] Native UIKit menu live in SpringBoard (win=0x%llx pt=%d orient=%d)",
               (unsigned long long)g_sbMenuWin, (int)g_canFullPassThrough, g_curOrientCode);
@@ -1973,6 +2071,19 @@ void SBoardMenuForgetLocalStateEx(BOOL allowRemote) {
     sbm_clear_style_caches_locked(canRemote);
 
     if (canRemote) {
+        if (r_is_objc_ptr(g_sbMenuDeadmanInv)) {
+            uint64_t invokeSel = r_sel("invoke");
+            uint64_t nsobjCls = r_class("NSObject");
+            if (invokeSel && r_is_objc_ptr(nsobjCls)) {
+                r_msg2_main(nsobjCls, "cancelPreviousPerformRequestsWithTarget:selector:object:",
+                            g_sbMenuDeadmanInv, invokeSel, 0, 0);
+            }
+            sbm_release_main(g_sbMenuDeadmanInv);
+        }
+        sbm_release_main(g_sbMenuDeadmanModes);
+        if (g_sbMenuDeadmanArgBuf) {
+            r_dlsym_call(R_TIMEOUT, "free", g_sbMenuDeadmanArgBuf, 0, 0, 0, 0, 0, 0, 0);
+        }
         sbm_release_main(g_sbIconBtn);
         sbm_release_main(g_sbIconBlur);
         sbm_release_main(g_sbLogoImage);
@@ -1995,6 +2106,11 @@ void SBoardMenuForgetLocalStateEx(BOOL allowRemote) {
     g_sbApp = 0;
     g_sbWindowScene = 0;
     g_sbMenuWin = 0;
+    g_sbMenuDeadmanInv = 0;
+    g_sbMenuDeadmanModes = 0;
+    g_sbMenuDeadmanArgBuf = 0;
+    g_nextMenuDeadmanUS = 0;
+    g_lastMenuDeadmanUS = 0;
     g_sbMenuRoot = 0;
     g_sbEventQueue = 0;
     g_sbIconBtn = 0;
@@ -2024,6 +2140,11 @@ void SBoardMenuForgetLocalState(void) {
 
 void SBoardMenuTeardownLocked(void) {
     if (sbm_session_ok() && r_is_objc_ptr(g_sbMenuWin)) {
+        sbm_arm_deadman_locked(NO);
+        uint64_t dmKey = r_sel("mdSbMenuDeadman");
+        if (dmKey) {
+            r_dlsym_call(R_TIMEOUT, "objc_setAssociatedObject", g_sbMenuWin, dmKey, 0, 1, 0,0,0,0);
+        }
         r_msg2_main(g_sbMenuWin, "setHidden:", 1, 0, 0, 0);
         r_msg2_main(g_sbMenuWin, "setUserInteractionEnabled:", 0, 0, 0, 0);
         if (r_responds_main(g_sbMenuWin, "setWindowScene:")) {

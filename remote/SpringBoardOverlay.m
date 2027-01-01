@@ -230,6 +230,10 @@ static uint64_t g_sbInvokeSel = 0;
 // Nine of those is 27ms of the 55ms a publish takes.
 static uint64_t g_sbTextInv = 0;
 static uint64_t g_sbTextArgBuf = 0;
+static uint64_t g_sbWinDeadmanInv = 0;
+static uint64_t g_sbWinDeadmanArgBuf = 0;
+static uint64_t g_sbWinDeadmanModes = 0;
+static uint64_t g_lastWinDeadmanUS = 0;
 
 // Text in SpringBoard, as a fixed pool of CATextLayers.
 //
@@ -281,6 +285,8 @@ static SbTextSlot g_sbText[SB_TEXT_SLOTS];
 // g_RC_success. This adds a layer, a path and one setPath, all of them lazy, and
 // nothing it does can reach g_sbShape: a failure here leaves the geometry exactly
 // as it was and the counter simply does not appear.
+void SBoardKickWinDeadmanLocked(BOOL enable);
+
 static uint64_t g_sbTextShape = 0;      // the CAShapeLayer, filled, in the target
 // The name plate and the name glyphs. Both filled, both clipped at creation, both
 // with their own path hold. Every player's plate is one path and every player's
@@ -581,6 +587,77 @@ static uint64_t now_us(void) {
     dispatch_once(&once, ^{ mach_timebase_info(&tb); });
     uint64_t t = mach_absolute_time();
     return (t * tb.numer / tb.denom) / 1000ULL;
+}
+
+void SBoardKickWinDeadmanLocked(BOOL enable) {
+    if (!remote_call_has_local_state() || !remote_call_current_success()) return;
+    uint64_t nsobjCls = r_class("NSObject");
+    uint64_t invokeSel = r_sel("invoke");
+    if (!r_is_objc_ptr(nsobjCls) || !invokeSel) return;
+
+    if (r_is_objc_ptr(g_sbWinDeadmanInv)) {
+        r_msg2_main(nsobjCls, "cancelPreviousPerformRequestsWithTarget:selector:object:",
+                    g_sbWinDeadmanInv, invokeSel, 0, 0);
+    }
+    if (!enable || !r_is_objc_ptr(g_sbWin)) {
+        g_lastWinDeadmanUS = 0;
+        return;
+    }
+
+    if (!r_is_objc_ptr(g_sbWinDeadmanInv)) {
+        uint64_t hideSel = r_sel("setHidden:");
+        uint64_t sig = hideSel ? r_msg2(g_sbWin, "methodSignatureForSelector:", hideSel, 0, 0, 0) : 0;
+        uint64_t invCls = r_class("NSInvocation");
+        uint64_t inv = (r_is_objc_ptr(sig) && r_is_objc_ptr(invCls))
+                       ? r_msg2(invCls, "invocationWithMethodSignature:", sig, 0, 0, 0) : 0;
+        if (r_is_objc_ptr(inv)) {
+            uint64_t argBuf = dlsym_remote("malloc", 8, 0, 0, 0, 0, 0, 0, 0);
+            if (argBuf) {
+                dlsym_remote("memset", argBuf, 1, 1, 0, 0, 0, 0, 0);
+                uint64_t r = r_msg(inv, r_sel("retain"), 0, 0, 0, 0);
+                if (r_is_objc_ptr(r)) inv = r;
+                r_msg2(inv, "setTarget:", g_sbWin, 0, 0, 0);
+                r_msg2(inv, "setSelector:", hideSel, 0, 0, 0);
+                r_msg2(inv, "setArgument:atIndex:", argBuf, 2, 0, 0);
+                r_msg2(inv, "retainArguments", 0, 0, 0, 0);
+                g_sbWinDeadmanArgBuf = argBuf;
+                g_sbWinDeadmanInv = inv;
+                uint64_t dmKey = r_sel("mdSbWinDeadman");
+                if (dmKey) {
+                    dlsym_remote("objc_setAssociatedObject", g_sbWin, dmKey, inv, 1, 0, 0, 0, 0);
+                }
+            }
+        }
+    }
+
+    if (!r_is_objc_ptr(g_sbWinDeadmanModes)) {
+        uint64_t modeStr = r_nsstr_retained("kCFRunLoopCommonModes");
+        uint64_t clsArr = r_class("NSArray");
+        if (r_is_objc_ptr(modeStr) && r_is_objc_ptr(clsArr)) {
+            uint64_t arr = r_msg2_main(clsArr, "arrayWithObject:", modeStr, 0, 0, 0);
+            if (r_is_objc_ptr(arr)) {
+                uint64_t r = r_msg(arr, r_sel("retain"), 0, 0, 0, 0);
+                g_sbWinDeadmanModes = r_is_objc_ptr(r) ? r : arr;
+            }
+        }
+        if (r_is_objc_ptr(modeStr)) r_msg2_main(modeStr, "release", 0, 0, 0, 0);
+    }
+
+    if (r_is_objc_ptr(g_sbWinDeadmanInv) && r_is_objc_ptr(g_sbWinDeadmanModes)) {
+        double delay = 2.8;
+        uint64_t nilObj = 0;
+        r_msg2_main_raw(g_sbWinDeadmanInv,
+                        "performSelector:withObject:afterDelay:inModes:",
+                        &invokeSel, sizeof(invokeSel),
+                        &nilObj, sizeof(nilObj),
+                        &delay, sizeof(delay),
+                        &g_sbWinDeadmanModes, sizeof(g_sbWinDeadmanModes));
+        const uint64_t nowUS = now_us();
+        if (g_lastWinDeadmanUS != 0 && (nowUS - g_lastWinDeadmanUS) > 2500000ULL && g_sbOverlayOn) {
+            r_msg2_main(g_sbWin, "setHidden:", 0, 0, 0, 0);
+        }
+        g_lastWinDeadmanUS = nowUS;
+    }
 }
 
 // Chords emitted per cubic or quad curve. A quarter turn split into 12 chords
@@ -1271,6 +1348,25 @@ static void sb_forget_local_paint_state_ex(bool allowRemote) {
     // than left for the next SBoardStartOverlay to overwrite.
     for (int k = 0; k < SB_PATH_HOLD_FRAMES; k++) g_sbPathRing[k] = 0;
     g_sbPathRingAt = 0;
+    if (canCallRemote && r_is_objc_ptr(g_sbWinDeadmanInv)) {
+        uint64_t invokeSel = r_sel("invoke");
+        uint64_t nsobjCls = r_class("NSObject");
+        if (invokeSel && r_is_objc_ptr(nsobjCls)) {
+            r_msg2_main(nsobjCls, "cancelPreviousPerformRequestsWithTarget:selector:object:",
+                        g_sbWinDeadmanInv, invokeSel, 0, 0);
+        }
+        r_msg2_main(g_sbWinDeadmanInv, "release", 0, 0, 0, 0);
+    }
+    if (canCallRemote && r_is_objc_ptr(g_sbWinDeadmanModes)) {
+        r_msg2_main(g_sbWinDeadmanModes, "release", 0, 0, 0, 0);
+    }
+    if (canCallRemote && g_sbWinDeadmanArgBuf) {
+        dlsym_remote("free", g_sbWinDeadmanArgBuf, 0, 0, 0, 0, 0, 0, 0);
+    }
+    g_sbWinDeadmanInv = 0;
+    g_sbWinDeadmanModes = 0;
+    g_sbWinDeadmanArgBuf = 0;
+    g_lastWinDeadmanUS = 0;
     SBoardMenuForgetLocalStateEx(allowRemote ? YES : NO);
 }
 
@@ -2595,6 +2691,7 @@ int SBoardStartOverlay(void) {
         uint64_t livePid = do_remote_call_stable(3000, "getpid", 0,0,0,0,0,0,0,0);
         if (livePid != 0 && remote_call_current_success()) {
             r_msg2_main(g_sbWin, "setHidden:", 0, 0,0,0);
+            SBoardKickWinDeadmanLocked(YES);
             const int wantStreamer = ESPPrefsStreamerEnabled() ? 1 : 0;
             if (g_sbAppliedStreamer != wantStreamer) {
                 sb_apply_capture_exclusion_locked(wantStreamer != 0);
@@ -2699,6 +2796,17 @@ int SBoardStartOverlay(void) {
                          ? dlsym_remote("objc_getAssociatedObject", app, prevKey, 0,0,0,0,0,0)
                          : 0;
         if (r_is_objc_ptr(prevWin)) {
+            uint64_t dmKey = r_sel("mdSbWinDeadman");
+            if (dmKey) {
+                uint64_t prevDm = dlsym_remote("objc_getAssociatedObject", prevWin, dmKey, 0,0,0,0,0,0);
+                uint64_t invokeSel = r_sel("invoke");
+                uint64_t nsobjCls = r_class("NSObject");
+                if (r_is_objc_ptr(prevDm) && invokeSel && r_is_objc_ptr(nsobjCls)) {
+                    r_msg2_main(nsobjCls, "cancelPreviousPerformRequestsWithTarget:selector:object:",
+                                prevDm, invokeSel, 0, 0);
+                }
+                dlsym_remote("objc_setAssociatedObject", prevWin, dmKey, 0, 1, 0,0,0,0);
+            }
             r_msg2_main(prevWin, "setHidden:", 1, 0,0,0);
             if (r_responds_main(prevWin, "setWindowScene:")) {
                 r_msg2_main(prevWin, "setWindowScene:", 0, 0,0,0);
@@ -3349,6 +3457,7 @@ int SBoardStartOverlay(void) {
     (void)ptsBuffer();
     (void)sb_ensure_setpath_invocation();
     sb_apply_capture_exclusion_locked(ESPPrefsStreamerEnabled());
+    SBoardKickWinDeadmanLocked(YES);
     {
         uint64_t menuScene = scene;
         if (!r_is_objc_ptr(menuScene) && r_is_objc_ptr(g_sbWin) && r_responds_main(g_sbWin, "windowScene")) {
@@ -5228,6 +5337,7 @@ void SBoardStopOverlay(void) {
                     pthread_mutex_unlock(&g_iosRenderMtx);
                 }
 #endif
+                SBoardKickWinDeadmanLocked(NO);
                 if (r_is_objc_ptr(win)) r_msg2_main(win, "setHidden:", 1, 0,0,0);
                 SBoardMenuTeardownLocked();
             } else {
@@ -5271,9 +5381,11 @@ void SBoardTeardownOverlayForExit(void) {
     @try {
         if (remote_call_has_local_state()) {
             if (remote_call_current_success()) {
+                SBoardKickWinDeadmanLocked(NO);
                 if (r_is_objc_ptr(win)) {
                     r_msg2_main(win, "setHidden:", 1, 0,0,0);
                 }
+                SBoardMenuTeardownLocked();
                 for (int k = 0; k < SB_PATH_HOLD_FRAMES; k++) g_sbPathRing[k] = 0;
                 g_sbPathRingAt = 0;
                 sb_forget_local_paint_state_ex(false);
@@ -5281,11 +5393,11 @@ void SBoardTeardownOverlayForExit(void) {
                 for (int k = 0; k < SB_PATH_HOLD_FRAMES; k++) g_sbPathRing[k] = 0;
                 g_sbPathRingAt = 0;
                 sb_forget_local_paint_state();
+                SBoardMenuTeardownLocked();
             }
             // Always try destroy_remote_call() rather than abandon_remote_call()
             // on exit/stop so a still-parked synthetic thread executes pthread_exit
             // before this process drops g_RC_secondExceptionPort.
-            SBoardMenuTeardownLocked();
             destroy_remote_call();
         } else {
             sb_forget_local_paint_state();
