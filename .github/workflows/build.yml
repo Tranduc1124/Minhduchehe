@@ -51,15 +51,13 @@ jobs:
           xattr -c /usr/local/bin/ldid || true
           command -v ldid
 
-      - name: Build Mindze (arm64 + arm64e)
+      - name: Build Mindze
         run: |
           set -o pipefail
           cd "$GITHUB_WORKSPACE"
           rm -rf packages
           make -f Makefile.app BRAND=mindze clean || true
           make -j"$(sysctl -n hw.ncpu)" -f Makefile.app BRAND=mindze ARCHS=arm64 IPA_NAME=Mindze.ipa package FINALPACKAGE=1 2>&1 | tail -60
-          make -f Makefile.app BRAND=mindze clean || true
-          make -j"$(sysctl -n hw.ncpu)" -f Makefile.app BRAND=mindze ARCHS=arm64e IPA_NAME=Mindze_arm64e.ipa package FINALPACKAGE=1 2>&1 | tail -60
           echo "=== packages ==="
           ls -la packages/ || true
 
@@ -71,19 +69,11 @@ jobs:
           path: packages/Mindze.ipa
           if-no-files-found: error
 
-      - name: Upload Mindze_arm64e.ipa
-        if: success()
-        uses: actions/upload-artifact@v4
-        with:
-          name: Mindze_arm64e.ipa
-          path: packages/Mindze_arm64e.ipa
-          if-no-files-found: error
-
-      - name: Attach IPAs to latest release
+      - name: Attach IPA to latest release
         if: success()
         run: |
           TAG="latest-build"
-          gh release upload "$TAG" packages/Mindze.ipa packages/Mindze_arm64e.ipa --clobber --repo "$GITHUB_REPOSITORY" 2>/dev/null || \
-          gh release create "$TAG" packages/Mindze.ipa packages/Mindze_arm64e.ipa --title "Mindze latest build" --notes "Auto build $(date -u +%Y-%m-%d_%H:%M) UTC — commit ${GITHUB_SHA::7}" --repo "$GITHUB_REPOSITORY"
+          gh release upload "$TAG" packages/Mindze.ipa --clobber --repo "$GITHUB_REPOSITORY" 2>/dev/null || \
+          gh release create "$TAG" packages/Mindze.ipa --title "Mindze latest build" --notes "Auto build $(date -u +%Y-%m-%d_%H:%M) UTC — commit ${GITHUB_SHA::7}" --repo "$GITHUB_REPOSITORY"
         env:
           GH_TOKEN: ${{ github.token }}

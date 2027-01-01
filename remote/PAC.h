@@ -20,6 +20,9 @@ bool pac_is_local_active(void);
 bool pac_remote_oracle_ready(void);
 bool pac_probe_ios17_slot_with_mask(uint32_t flagOff, uint32_t clearMask);
 bool pac_probe_ios17_slot_pair(uint32_t flagOff1, uint32_t clearMask1, uint32_t flagOff2, uint32_t clearMask2);
+bool pac_probe_disable_user_jop_candidates(const uint32_t *offs, const uint32_t *masks, int count,
+                                           uint32_t *outOff, uint32_t *outMask);
+bool pac_probe_disable_user_jop_slot(uint32_t flagOff, uint32_t bitMask);
 const char *pac_last_probe_diag(void);
 bool pac_verify_jop_offset_causal(uint64_t remoteThreadAddr, uint32_t candRopOff, uint32_t candJopOff,
                                   const char **outStage, int *outKr, uint64_t *outMutX16, uint64_t *outCtrl);

@@ -89,11 +89,6 @@ $(APPLICATION_NAME)_FRAMEWORKS += Foundation CoreGraphics CoreServices QuartzCor
 $(APPLICATION_NAME)_PRIVATE_FRAMEWORKS += BackBoardServices GraphicsServices SpringBoardServices IOSurface
 $(APPLICATION_NAME)_LIBRARIES += c++ z compression
 APICLIENT_LIB := $(abspath vendor/APIClient/libAPIClient.a)
-ifneq ($(UNAME_S),Linux)
-ifneq ($(filter arm64e,$(ARCHS)),)
-APICLIENT_LIB := $(abspath .theos/md_seal_build/libAPIClient_arm64e.a)
-endif
-endif
 $(APPLICATION_NAME)_LDFLAGS += $(APICLIENT_LIB) -Wl,-headerpad_max_install_names -Wl,-bind_at_load -Wl,-exported_symbol,_main -Wl,-x
 
 $(APPLICATION_NAME)_CODESIGN_FLAGS += -S
@@ -106,9 +101,6 @@ before-all::
 	@mkdir -p .theos/md_seal_build
 	@if [ ! -f .theos/md_seal_build/md_build_seal.json ] || [ ! -f .theos/md_seal_build/md_build_seal.h ] || ! grep -q offsets_magic .theos/md_seal_build/md_build_seal.json 2>/dev/null; then \
 		python3 scripts/gen_seal_material.py .theos/md_seal_build; \
-	fi
-	@if [ "$(UNAME_S)" != "Linux" ] && echo "$(ARCHS)" | grep -qw arm64e; then \
-		python3 scripts/prep_arm64e_lib.py vendor/APIClient/libAPIClient.a .theos/md_seal_build/libAPIClient_arm64e.a; \
 	fi
 
 before-package::
