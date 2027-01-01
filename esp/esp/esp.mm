@@ -4619,7 +4619,7 @@ static int g_hbLastBot  = -1;
 static void ESPDiagHeartbeat(void) {
     static CFTimeInterval s_hb = 0;
     CFTimeInterval nowH = CACurrentMediaTime();
-    if (nowH - s_hb < 1.0) return;
+    if (nowH - s_hb < 10.0) return;
     s_hb = nowH;
 
     const uint64_t base = Moudule_Base;

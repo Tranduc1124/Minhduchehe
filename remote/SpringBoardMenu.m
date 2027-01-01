@@ -203,6 +203,8 @@ static uint64_t g_sbFastUntilUS = 0;
 static uint64_t g_sbMenuDeadmanInv = 0;
 static uint64_t g_sbMenuDeadmanArgBuf = 0;
 static uint64_t g_sbMenuDeadmanModes = 0;
+static uint64_t g_sbMenuDeadmanCancelInv = 0;
+static uint64_t g_sbMenuDeadmanArmInv = 0;
 static uint64_t g_nextMenuDeadmanUS = 0;
 static uint64_t g_lastMenuDeadmanUS = 0;
 
@@ -228,20 +230,62 @@ static void sbm_release_main(uint64_t obj) {
     }
 }
 
-// Schedules/resets a 2.8s runloop deadman timer inside SpringBoard that invokes
-// [g_sbMenuWin setHidden:YES] if the host app dies (e.g. App Switcher kill)
-// without completing SBoardTeardownOverlayForExit().
+static uint64_t sbm_build_retained_inv(uint64_t target, const char *selName,
+                                       const void *a0, size_t s0,
+                                       const void *a1, size_t s1,
+                                       const void *a2, size_t s2,
+                                       const void *a3, size_t s3) {
+    if (!r_is_objc_ptr(target) || !selName) return 0;
+    uint64_t sel = r_sel(selName);
+    if (!sel) return 0;
+    uint64_t sig = r_msg2(target, "methodSignatureForSelector:", sel, 0, 0, 0);
+    uint64_t invCls = r_class("NSInvocation");
+    if (!r_is_objc_ptr(sig) || !r_is_objc_ptr(invCls)) return 0;
+    uint64_t inv = r_msg2(invCls, "invocationWithMethodSignature:", sig, 0, 0, 0);
+    if (!r_is_objc_ptr(inv)) return 0;
+    inv = sbm_retain(inv);
+    r_msg2(inv, "setTarget:", target, 0, 0, 0);
+    r_msg2(inv, "setSelector:", sel, 0, 0, 0);
+    const void *ptrs[4] = { a0, a1, a2, a3 };
+    const size_t sizes[4] = { s0, s1, s2, s3 };
+    uint64_t tmpBuf = r_dlsym_call(R_TIMEOUT, "malloc", 16, 0, 0, 0, 0, 0, 0, 0);
+    if (!tmpBuf) {
+        sbm_release_main(inv);
+        return 0;
+    }
+    BOOL ok = YES;
+    for (int i = 0; i < 4; i++) {
+        if (!ptrs[i] || sizes[i] == 0) continue;
+        if (!remote_write(tmpBuf, ptrs[i], sizes[i])) { ok = NO; break; }
+        r_msg2(inv, "setArgument:atIndex:", tmpBuf, (uint64_t)(i + 2), 0, 0);
+    }
+    r_dlsym_call(R_TIMEOUT, "free", tmpBuf, 0, 0, 0, 0, 0, 0, 0);
+    if (!ok) {
+        sbm_release_main(inv);
+        return 0;
+    }
+    r_msg2(inv, "retainArguments", 0, 0, 0, 0);
+    return inv;
+}
+
+// Schedules/resets a 15.0s runloop deadman timer inside SpringBoard that invokes
+// [g_sbMenuWin setHidden:YES] if the host app dies without teardown.
+// Steady-state kicks dispatch two pre-built retained NSInvocations asynchronously
+// (waitUntilDone:NO) so g_sbIoLock never stalls on SpringBoard's main RunLoop.
 static void sbm_arm_deadman_locked(BOOL enable) {
     if (!sbm_session_ok()) return;
     uint64_t nsobjCls = r_class("NSObject");
     uint64_t invokeSel = r_sel("invoke");
-    if (!r_is_objc_ptr(nsobjCls) || !invokeSel) return;
+    uint64_t performMainSel = r_sel("performSelectorOnMainThread:withObject:waitUntilDone:");
+    if (!r_is_objc_ptr(nsobjCls) || !invokeSel || !performMainSel) return;
 
-    if (r_is_objc_ptr(g_sbMenuDeadmanInv)) {
-        r_msg2_main_async(nsobjCls, "cancelPreviousPerformRequestsWithTarget:selector:object:",
-                          g_sbMenuDeadmanInv, invokeSel, 0, 0);
-    }
     if (!enable || !r_is_objc_ptr(g_sbMenuWin)) {
+        if (r_is_objc_ptr(g_sbMenuDeadmanCancelInv)) {
+            r_msg(g_sbMenuDeadmanCancelInv, performMainSel, invokeSel, 0, 0, 0);
+        } else if (r_is_objc_ptr(g_sbMenuDeadmanInv)) {
+            r_msg2_main_async(nsobjCls, "cancelPreviousPerformRequestsWithTarget:selector:object:",
+                              g_sbMenuDeadmanInv, invokeSel, 0, 0);
+        }
         g_nextMenuDeadmanUS = 0;
         g_lastMenuDeadmanUS = 0;
         return;
@@ -286,14 +330,40 @@ static void sbm_arm_deadman_locked(BOOL enable) {
     }
 
     if (r_is_objc_ptr(g_sbMenuDeadmanInv) && r_is_objc_ptr(g_sbMenuDeadmanModes)) {
-        double delay = 15.0;
-        uint64_t nilObj = 0;
-        r_msg2_main_raw(g_sbMenuDeadmanInv,
-                        "performSelector:withObject:afterDelay:inModes:",
-                        &invokeSel, sizeof(invokeSel),
-                        &nilObj, sizeof(nilObj),
-                        &delay, sizeof(delay),
-                        &g_sbMenuDeadmanModes, sizeof(g_sbMenuDeadmanModes));
+        if (!r_is_objc_ptr(g_sbMenuDeadmanCancelInv)) {
+            uint64_t nilObj = 0;
+            g_sbMenuDeadmanCancelInv = sbm_build_retained_inv(
+                nsobjCls, "cancelPreviousPerformRequestsWithTarget:selector:object:",
+                &g_sbMenuDeadmanInv, sizeof(g_sbMenuDeadmanInv),
+                &invokeSel, sizeof(invokeSel),
+                &nilObj, sizeof(nilObj),
+                NULL, 0);
+        }
+        if (!r_is_objc_ptr(g_sbMenuDeadmanArmInv)) {
+            double delay = 15.0;
+            uint64_t nilObj = 0;
+            g_sbMenuDeadmanArmInv = sbm_build_retained_inv(
+                g_sbMenuDeadmanInv, "performSelector:withObject:afterDelay:inModes:",
+                &invokeSel, sizeof(invokeSel),
+                &nilObj, sizeof(nilObj),
+                &delay, sizeof(delay),
+                &g_sbMenuDeadmanModes, sizeof(g_sbMenuDeadmanModes));
+        }
+        if (r_is_objc_ptr(g_sbMenuDeadmanCancelInv) && r_is_objc_ptr(g_sbMenuDeadmanArmInv)) {
+            r_msg(g_sbMenuDeadmanCancelInv, performMainSel, invokeSel, 0, 0, 0);
+            r_msg(g_sbMenuDeadmanArmInv, performMainSel, invokeSel, 0, 0, 0);
+        } else {
+            double delay = 15.0;
+            uint64_t nilObj = 0;
+            r_msg2_main_async(nsobjCls, "cancelPreviousPerformRequestsWithTarget:selector:object:",
+                              g_sbMenuDeadmanInv, invokeSel, 0, 0);
+            r_msg2_main_raw(g_sbMenuDeadmanInv,
+                            "performSelector:withObject:afterDelay:inModes:",
+                            &invokeSel, sizeof(invokeSel),
+                            &nilObj, sizeof(nilObj),
+                            &delay, sizeof(delay),
+                            &g_sbMenuDeadmanModes, sizeof(g_sbMenuDeadmanModes));
+        }
         const uint64_t nowUS = sbm_now_us();
         if (g_lastMenuDeadmanUS != 0 && (nowUS - g_lastMenuDeadmanUS) > 14000000ULL) {
             g_appliedMenuVisible = -1;
@@ -747,7 +817,7 @@ static int sbm_query_sb_orient_locked(BOOL forceQuery) {
     if (!sbm_session_ok() || !r_is_objc_ptr(g_sbApp)) return 0;
     uint64_t now = sbm_now_us();
     if (!forceQuery && now < g_nextSbOrientPollUS) return 0;
-    g_nextSbOrientPollUS = now + (g_sbPanelExpanded ? 1500000ULL : 3000000ULL);
+    g_nextSbOrientPollUS = now + (g_sbPanelExpanded ? 2500000ULL : 15000000ULL);
 
     if (g_sbHasFrontOrient < 0) {
         g_sbHasFrontOrient = r_responds_main(g_sbApp, "_frontMostAppOrientation") ? 1 : 0;
@@ -783,6 +853,12 @@ static int sbm_desired_orient_code_locked(BOOL forceQuery) {
     int fbs = atomic_load(&g_fbsOrient);
     if (atomic_load(&g_fbsHasCallback) && (fbs == 3 || fbs == 4)) {
         return fbs;
+    }
+
+    if (!forceQuery) {
+        UIDeviceOrientation dev = [UIDevice currentDevice].orientation;
+        if (dev == UIDeviceOrientationLandscapeRight) return 4; // Interface LandscapeLeft  (-M_PI_2)
+        if (dev == UIDeviceOrientationLandscapeLeft)  return 3; // Interface LandscapeRight (+M_PI_2)
     }
 
     int sbO = sbm_query_sb_orient_locked(forceQuery);
@@ -2080,6 +2156,8 @@ void SBoardMenuForgetLocalStateEx(BOOL allowRemote) {
             }
             sbm_release_main(g_sbMenuDeadmanInv);
         }
+        sbm_release_main(g_sbMenuDeadmanCancelInv);
+        sbm_release_main(g_sbMenuDeadmanArmInv);
         sbm_release_main(g_sbMenuDeadmanModes);
         if (g_sbMenuDeadmanArgBuf) {
             r_dlsym_call(R_TIMEOUT, "free", g_sbMenuDeadmanArgBuf, 0, 0, 0, 0, 0, 0, 0);
@@ -2107,6 +2185,8 @@ void SBoardMenuForgetLocalStateEx(BOOL allowRemote) {
     g_sbWindowScene = 0;
     g_sbMenuWin = 0;
     g_sbMenuDeadmanInv = 0;
+    g_sbMenuDeadmanCancelInv = 0;
+    g_sbMenuDeadmanArmInv = 0;
     g_sbMenuDeadmanModes = 0;
     g_sbMenuDeadmanArgBuf = 0;
     g_nextMenuDeadmanUS = 0;

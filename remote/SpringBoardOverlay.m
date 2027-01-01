@@ -234,6 +234,8 @@ static uint64_t g_sbTextArgBuf = 0;
 static uint64_t g_sbWinDeadmanInv = 0;
 static uint64_t g_sbWinDeadmanArgBuf = 0;
 static uint64_t g_sbWinDeadmanModes = 0;
+static uint64_t g_sbWinDeadmanCancelInv = 0;
+static uint64_t g_sbWinDeadmanArmInv = 0;
 static uint64_t g_lastWinDeadmanUS = 0;
 
 // Text in SpringBoard, as a fixed pool of CATextLayers.
@@ -590,17 +592,59 @@ static uint64_t now_us(void) {
     return (t * tb.numer / tb.denom) / 1000ULL;
 }
 
+static uint64_t sb_build_retained_inv(uint64_t target, const char *selName,
+                                      const void *a0, size_t s0,
+                                      const void *a1, size_t s1,
+                                      const void *a2, size_t s2,
+                                      const void *a3, size_t s3) {
+    if (!r_is_objc_ptr(target) || !selName) return 0;
+    uint64_t sel = r_sel(selName);
+    if (!sel) return 0;
+    uint64_t sig = r_msg2(target, "methodSignatureForSelector:", sel, 0, 0, 0);
+    uint64_t invCls = r_class("NSInvocation");
+    if (!r_is_objc_ptr(sig) || !r_is_objc_ptr(invCls)) return 0;
+    uint64_t inv = r_msg2(invCls, "invocationWithMethodSignature:", sig, 0, 0, 0);
+    if (!r_is_objc_ptr(inv)) return 0;
+    uint64_t r = r_msg(inv, r_sel("retain"), 0, 0, 0, 0);
+    if (r_is_objc_ptr(r)) inv = r;
+    r_msg2(inv, "setTarget:", target, 0, 0, 0);
+    r_msg2(inv, "setSelector:", sel, 0, 0, 0);
+    const void *ptrs[4] = { a0, a1, a2, a3 };
+    const size_t sizes[4] = { s0, s1, s2, s3 };
+    uint64_t tmpBuf = dlsym_remote("malloc", 16, 0, 0, 0, 0, 0, 0, 0);
+    if (!tmpBuf) {
+        r_msg2_main(inv, "release", 0, 0, 0, 0);
+        return 0;
+    }
+    BOOL ok = YES;
+    for (int i = 0; i < 4; i++) {
+        if (!ptrs[i] || sizes[i] == 0) continue;
+        if (!remote_write(tmpBuf, ptrs[i], sizes[i])) { ok = NO; break; }
+        r_msg2(inv, "setArgument:atIndex:", tmpBuf, (uint64_t)(i + 2), 0, 0);
+    }
+    dlsym_remote("free", tmpBuf, 0, 0, 0, 0, 0, 0, 0);
+    if (!ok) {
+        r_msg2_main(inv, "release", 0, 0, 0, 0);
+        return 0;
+    }
+    r_msg2(inv, "retainArguments", 0, 0, 0, 0);
+    return inv;
+}
+
 void SBoardKickWinDeadmanLocked(BOOL enable) {
     if (!remote_call_has_local_state() || !remote_call_current_success()) return;
     uint64_t nsobjCls = r_class("NSObject");
     uint64_t invokeSel = r_sel("invoke");
-    if (!r_is_objc_ptr(nsobjCls) || !invokeSel) return;
+    uint64_t performMainSel = r_sel("performSelectorOnMainThread:withObject:waitUntilDone:");
+    if (!r_is_objc_ptr(nsobjCls) || !invokeSel || !performMainSel) return;
 
-    if (r_is_objc_ptr(g_sbWinDeadmanInv)) {
-        r_msg2_main(nsobjCls, "cancelPreviousPerformRequestsWithTarget:selector:object:",
-                    g_sbWinDeadmanInv, invokeSel, 0, 0);
-    }
     if (!enable || !r_is_objc_ptr(g_sbWin)) {
+        if (r_is_objc_ptr(g_sbWinDeadmanCancelInv)) {
+            r_msg(g_sbWinDeadmanCancelInv, performMainSel, invokeSel, 0, 0, 0);
+        } else if (r_is_objc_ptr(g_sbWinDeadmanInv)) {
+            r_msg2_main(nsobjCls, "cancelPreviousPerformRequestsWithTarget:selector:object:",
+                        g_sbWinDeadmanInv, invokeSel, 0, 0);
+        }
         g_lastWinDeadmanUS = 0;
         return;
     }
@@ -645,14 +689,40 @@ void SBoardKickWinDeadmanLocked(BOOL enable) {
     }
 
     if (r_is_objc_ptr(g_sbWinDeadmanInv) && r_is_objc_ptr(g_sbWinDeadmanModes)) {
-        double delay = 15.0;
-        uint64_t nilObj = 0;
-        r_msg2_main_raw(g_sbWinDeadmanInv,
-                        "performSelector:withObject:afterDelay:inModes:",
-                        &invokeSel, sizeof(invokeSel),
-                        &nilObj, sizeof(nilObj),
-                        &delay, sizeof(delay),
-                        &g_sbWinDeadmanModes, sizeof(g_sbWinDeadmanModes));
+        if (!r_is_objc_ptr(g_sbWinDeadmanCancelInv)) {
+            uint64_t nilObj = 0;
+            g_sbWinDeadmanCancelInv = sb_build_retained_inv(
+                nsobjCls, "cancelPreviousPerformRequestsWithTarget:selector:object:",
+                &g_sbWinDeadmanInv, sizeof(g_sbWinDeadmanInv),
+                &invokeSel, sizeof(invokeSel),
+                &nilObj, sizeof(nilObj),
+                NULL, 0);
+        }
+        if (!r_is_objc_ptr(g_sbWinDeadmanArmInv)) {
+            double delay = 15.0;
+            uint64_t nilObj = 0;
+            g_sbWinDeadmanArmInv = sb_build_retained_inv(
+                g_sbWinDeadmanInv, "performSelector:withObject:afterDelay:inModes:",
+                &invokeSel, sizeof(invokeSel),
+                &nilObj, sizeof(nilObj),
+                &delay, sizeof(delay),
+                &g_sbWinDeadmanModes, sizeof(g_sbWinDeadmanModes));
+        }
+        if (r_is_objc_ptr(g_sbWinDeadmanCancelInv) && r_is_objc_ptr(g_sbWinDeadmanArmInv)) {
+            r_msg(g_sbWinDeadmanCancelInv, performMainSel, invokeSel, 0, 0, 0);
+            r_msg(g_sbWinDeadmanArmInv, performMainSel, invokeSel, 0, 0, 0);
+        } else {
+            double delay = 15.0;
+            uint64_t nilObj = 0;
+            r_msg2_main(nsobjCls, "cancelPreviousPerformRequestsWithTarget:selector:object:",
+                        g_sbWinDeadmanInv, invokeSel, 0, 0);
+            r_msg2_main_raw(g_sbWinDeadmanInv,
+                            "performSelector:withObject:afterDelay:inModes:",
+                            &invokeSel, sizeof(invokeSel),
+                            &nilObj, sizeof(nilObj),
+                            &delay, sizeof(delay),
+                            &g_sbWinDeadmanModes, sizeof(g_sbWinDeadmanModes));
+        }
         const uint64_t nowUS = now_us();
         if (g_lastWinDeadmanUS != 0 && (nowUS - g_lastWinDeadmanUS) > 14000000ULL && g_sbOverlayOn) {
             r_msg2_main_async(g_sbWin, "setHidden:", 0, 0, 0, 0);
@@ -1344,6 +1414,12 @@ static void sb_forget_local_paint_state_ex(bool allowRemote) {
         }
         r_msg2_main(g_sbWinDeadmanInv, "release", 0, 0, 0, 0);
     }
+    if (canCallRemote && r_is_objc_ptr(g_sbWinDeadmanCancelInv)) {
+        r_msg2_main(g_sbWinDeadmanCancelInv, "release", 0, 0, 0, 0);
+    }
+    if (canCallRemote && r_is_objc_ptr(g_sbWinDeadmanArmInv)) {
+        r_msg2_main(g_sbWinDeadmanArmInv, "release", 0, 0, 0, 0);
+    }
     if (canCallRemote && r_is_objc_ptr(g_sbWinDeadmanModes)) {
         r_msg2_main(g_sbWinDeadmanModes, "release", 0, 0, 0, 0);
     }
@@ -1351,6 +1427,8 @@ static void sb_forget_local_paint_state_ex(bool allowRemote) {
         dlsym_remote("free", g_sbWinDeadmanArgBuf, 0, 0, 0, 0, 0, 0, 0);
     }
     g_sbWinDeadmanInv = 0;
+    g_sbWinDeadmanCancelInv = 0;
+    g_sbWinDeadmanArmInv = 0;
     g_sbWinDeadmanModes = 0;
     g_sbWinDeadmanArgBuf = 0;
     g_lastWinDeadmanUS = 0;

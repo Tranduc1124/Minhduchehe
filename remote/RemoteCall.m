@@ -784,9 +784,14 @@ static uint32_t reap_dead_port_names(const char *reason)
 static void reap_dead_port_names_if_needed(const char *reason)
 {
     static volatile uint32_t signCount = 0;
+    static volatile int32_t reapInFlight = 0;
     uint32_t count = __sync_add_and_fetch(&signCount, 1);
-    if ((count & 0xfff) != 0) return;
-    (void)reap_dead_port_names(reason);
+    if ((count & 0x3fff) != 0) return;
+    if (!__sync_bool_compare_and_swap(&reapInFlight, 0, 1)) return;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        (void)reap_dead_port_names(reason);
+        __sync_lock_release(&reapInFlight);
+    });
 }
 
 #define TH_IN_MACH_EXCEPTION_BIT 0x8000U
