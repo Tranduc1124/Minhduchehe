@@ -429,15 +429,17 @@ static void ESPPrefsSetValueEx(NSString *key, id value, BOOL schedulePersist) {
     }
 
     NSUserDefaults *suiteForWrite = gSuite;
+    BOOL changed = NO;
     @synchronized (gCache) {
         if (value != nil && value != [NSNull null]) {
-            // Skip no-op writes (slider can emit same float repeatedly).
+            // Skip no-op writes completely so periodic sync callers never trigger
+            // UserDefaults churn or disk plist write/reload loops.
             id old = gCache[realKey];
-            if ([old isEqual:value]) {
-                // still may need persist schedule only if forced later
-            } else {
-                gCache[realKey] = value;
+            if (old != nil && [old isEqual:value]) {
+                return;
             }
+            gCache[realKey] = value;
+            changed = YES;
             // Live drag (schedulePersist=NO): cache only — no UserDefaults / suite writes.
             // Commit path (schedulePersist=YES): sync suite + standard for other readers.
             if (schedulePersist) {
@@ -447,7 +449,11 @@ static void ESPPrefsSetValueEx(NSString *key, id value, BOOL schedulePersist) {
                 });
             }
         } else {
+            if (gCache[realKey] == nil) {
+                return;
+            }
             [gCache removeObjectForKey:realKey];
+            changed = YES;
             if (schedulePersist) {
                 ESPPrefsRunOnMainAsync(^{
                     [suiteForWrite removeObjectForKey:realKey];
@@ -457,7 +463,7 @@ static void ESPPrefsSetValueEx(NSString *key, id value, BOOL schedulePersist) {
         }
     }
 
-    if (schedulePersist) {
+    if (changed && schedulePersist) {
         // Debounced disk write — UI / ESP flags update from cache immediately.
         gHasUnflushedWrites = YES;
         ESPPrefsPersistAsync(NO);

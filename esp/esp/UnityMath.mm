@@ -103,14 +103,14 @@ static Vector3 ReadPosition(uint64_t transObj2) {
 }
 
 struct TransformCacheEntry { uint64_t key = 0, frame = 0; Vector3 position; };
-static TransformCacheEntry positionCache[1024];
+static TransformCacheEntry positionCache[2048];
 static uint64_t positionFrame = 0;
 
 void BeginTransformFrame(void) { ++positionFrame; }
 
 Vector3 getPositionExt(uint64_t transform) {
     if (!positionFrame) return ReadPosition(transform);
-    auto &entry = positionCache[(transform >> 4) % 1024];
+    auto &entry = positionCache[(transform >> 4) & 2047u];
     if (entry.frame == positionFrame && entry.key == transform) return entry.position;
     Vector3 value = ReadPosition(transform);
     entry.key = transform;

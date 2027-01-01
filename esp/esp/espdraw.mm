@@ -437,24 +437,22 @@ static void ESPRenderPawnCore(
 
     const bool isKnocked = (isKnockedFlag != 0);
     const bool isBot = (isBotFlag != 0);
-    // Only read the nickname if something is going to show it.
-    //
-    // GetNickName is not cheap. It reads a pointer, reads 32 bytes of the name out
-    // of the game, allocates an NSString, then strips the icon characters by
-    // enumerating composed character sequences over the whole string and trimming
-    // it. Three allocations and a Unicode walk, per player, per frame, for a
-    // string that the isName gate below discards.
-    //
-    // The gate is at the NAME section, well below this line, so the read and the
-    // strip were both being paid for with the name display off. Both conditions
-    // are checked here: isName covers the real name and isEspBot covers the BOT
-    // label, which is the only other place Name reaches an output.
-    NSString *Name = nil;
-    if (isName || isEspBot) Name = GetNickName(PawnObject);
-    if (!Name || Name.length == 0) Name = isBot ? MD_OBF_STR("BOT") : MD_OBF_STR("Player");
 
     Vector3 HeadPos; HeadPos.x = headX; HeadPos.y = headY; HeadPos.z = headZ;
     Vector3 HipPos;  HipPos.x = hipX;  HipPos.y = hipY;  HipPos.z = hipZ;
+
+    // Early viewport cull before nickname reads and ankle transform walks:
+    // off-screen pawns never draw boxes, snaplines, names, or health bars.
+    const Vector3 headScreen = WorldToScreenLayer(HeadPos, matrix, matrixVpWidth, matrixVpHeight, layerWidth, layerHeight);
+    const bool headOnScreen = std::isfinite(headScreen.x) && std::isfinite(headScreen.y) &&
+                              headScreen.z > 0.001f &&
+                              headScreen.x >= 0.0f && headScreen.x <= layerWidth &&
+                              headScreen.y >= 0.0f && headScreen.y <= layerHeight;
+    if (!headOnScreen) return;
+
+    NSString *Name = nil;
+    if (isName || isEspBot) Name = GetNickName(PawnObject);
+    if (!Name || Name.length == 0) Name = isBot ? MD_OBF_STR("BOT") : MD_OBF_STR("Player");
 
     auto validBonePos = [&](const Vector3 &v) -> bool {
         return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z) &&
@@ -542,15 +540,6 @@ static void ESPRenderPawnCore(
     Vector3 w2sFeet = WorldToScreenLayer(feet,    matrix, matrixVpWidth, matrixVpHeight, layerWidth, layerHeight);
     Vector3 w2sHip  = WorldToScreenLayer(HipPos,  matrix, matrixVpWidth, matrixVpHeight, layerWidth, layerHeight);
 
-    // Mizze _0xEDR2862_.mm parity: only draw box/snapline/name/health when head is
-    // actually inside the camera viewport (prevents offscreen snaplines lingering while turning).
-    const Vector3 headScreen = WorldToScreenLayer(HeadPos, matrix, matrixVpWidth, matrixVpHeight, layerWidth, layerHeight);
-    const bool headOnScreen = std::isfinite(headScreen.x) && std::isfinite(headScreen.y) &&
-                              headScreen.z > 0.001f &&
-                              headScreen.x >= 0.0f && headScreen.x <= layerWidth &&
-                              headScreen.y >= 0.0f && headScreen.y <= layerHeight;
-    if (!headOnScreen) return;
-
     if (w2sHead.z <= 0.001f || w2sFeet.z <= 0.001f ||
         !std::isfinite(w2sHead.x) || !std::isfinite(w2sHead.y) ||
         !std::isfinite(w2sFeet.x) || !std::isfinite(w2sFeet.y)) return;
@@ -612,7 +601,10 @@ static void ESPRenderPawnCore(
     // Unified PANELPC Pill Badge above Box: [ Order# | Name | Distance ]
     CGFloat topAnchorY = sy;
     if (isName || isDis) {
-        const CGFloat labelSize = fmaxf(6.5f, fminf(8.2f, 320.0f / fmaxf(dis, 1.0f)));
+        const float rawLabelSize = fmaxf(6.5f, fminf(8.0f, 320.0f / fmaxf(dis, 1.0f)));
+        // Quantize to 0.5pt steps (6.5 / 7.0 / 7.5 / 8.0) so ESPCachedTextFont and
+        // s_glyphCache[512] stay hot instead of recreating CTFont/glyph paths per frame.
+        const CGFloat labelSize = (CGFloat)(roundf(rawLabelSize * 2.0f) * 0.5f);
         NSString *orderStr = [NSString stringWithFormat:@"%d", orderIdx];
         NSString *midStr = nil;
         if (isName) {

@@ -88,9 +88,9 @@ void ClearProBoxScreenForPawn(uint64_t pawn);
 // The interval used to be a literal 16 ms. It is now read from EspTickHz so the
 // app can offer it, and dispatch_source_set_timer can be called again on a
 // running source, so changing it does not mean rebuilding the view.
-// Locked 60 Hz cadence: keeps WindowServer/SpringBoard surface sync smooth
-// without saturating the main GCD queue or causing thermal throttling.
-#define ESP_LOCKED_TICK_HZ 60.0f
+// Locked 90 Hz cadence with DISPATCH_TIMER_STRICT: prevents XNU background
+// timer coalescing while keeping WindowServer/SpringBoard surface sync crisp.
+#define ESP_LOCKED_TICK_HZ 90.0f
 
 static inline uint64_t ESPTickIntervalNS(void) {
     return (uint64_t)(1000000000.0 / (double)ESP_LOCKED_TICK_HZ);
@@ -1642,7 +1642,7 @@ static void SilentAimThread(uint64_t localPlayer) {
         if (hasTarget && isVaildPtr(lp) && s_lastLiveMatch != 0 && lp == s_locPawn) {
             const uint64_t nowUS = SilentMonotonicMs() * 1000ULL;
             const bool firingActive = g_silentFiringHint.load(std::memory_order_relaxed);
-            const uint64_t refreshGapUS = firingActive ? 2500ULL : 8000ULL;
+            const uint64_t refreshGapUS = firingActive ? 6000ULL : 20000ULL;
             if (IsZeroVec(cachedFromNow)) cachedFromNow = fromLoc;
 
             if (nowUS - lastFallbackRefreshUS >= refreshGapUS) {
@@ -1925,9 +1925,9 @@ static void SilentAimThread(uint64_t localPlayer) {
                 }
 
                 if (firingSpin) {
-                    std::this_thread::sleep_for(std::chrono::microseconds(180));
+                    std::this_thread::sleep_for(std::chrono::microseconds(150));
                 } else {
-                    std::this_thread::sleep_for(std::chrono::microseconds(2000));
+                    std::this_thread::sleep_for(std::chrono::microseconds(500));
                 }
                 continue;
             }
@@ -4255,7 +4255,9 @@ void ESPSyncFromPrefs(void) {
             ESPPrefsSetBool(MD_OBF_STR("AimOnBot"), aimOnBot);
         }
         isAimIgnoreBot = !aimOnBot;
-        ESPPrefsSetBool(MD_OBF_STR("AimIgnoreBot"), isAimIgnoreBot);
+        if (ESPPrefsBool(MD_OBF_STR("AimIgnoreBot"), NO) != isAimIgnoreBot) {
+            ESPPrefsSetBool(MD_OBF_STR("AimIgnoreBot"), isAimIgnoreBot);
+        }
         if (aimOnBot) isEspBot = YES;
     }
     isAimIgnoreKnock = ESPPrefsBool(MD_OBF_STR("AimIgnoreKnock"), NO);
@@ -4727,14 +4729,14 @@ static void ESPDiagHeartbeat(void) {
         // batching or stretching our 8.33 ms cadence while another app is foreground.
         self.frameTimer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER,
                                                  0,
-                                                 0,
+                                                 DISPATCH_TIMER_STRICT,
                                                  dispatch_get_main_queue());
         if (self.frameTimer) {
             uint64_t intervalNS = ESPTickIntervalNS();
             dispatch_source_set_timer(self.frameTimer,
                                       dispatch_time(DISPATCH_TIME_NOW, (int64_t)intervalNS),
                                       intervalNS,
-                                      1000000ULL);
+                                      0);
             __weak ESP_View *wself = self;
             dispatch_source_set_event_handler(self.frameTimer, ^{
                 [wself updateFrame];
@@ -6312,6 +6314,7 @@ static void EspEmitStatusLine(void) {
         // stop depending on whether the local player happens to be alive.
         // ---------------------------------------------------------------------
         uint64_t pawnUid = 0;
+        COW_GamePlay_PlayerID_o pawnPid{};
         {
             // Self: pointer first (live or cached), then the two stable identities.
             // Any one matching is enough, and esp_count_drop immediately purges any
@@ -6325,7 +6328,7 @@ static void EspEmitStatusLine(void) {
                     isSelf = true;
                 }
             }
-            COW_GamePlay_PlayerID_o pawnPid = ReadAddr<COW_GamePlay_PlayerID_o>(PawnObject + kPlayerID);
+            pawnPid = ReadAddr<COW_GamePlay_PlayerID_o>(PawnObject + kPlayerID);
             if (!isSelf && s_locPid && pawnPid.m_Value == s_locPid) {
                 isSelf = true;
             }
@@ -6624,9 +6627,7 @@ static void EspEmitStatusLine(void) {
             continue;
         }
         {
-            uint64_t uid = ReadAddr<uint64_t>(PawnObject + kUserID);
-            COW_GamePlay_PlayerID_o pid = ReadAddr<COW_GamePlay_PlayerID_o>(PawnObject + kPlayerID);
-            if (uid == 0 && pid.m_Value == 0 && pid.m_ID == 0 && !isBot && !hasLiveBone) {
+            if (pawnUid == 0 && pawnPid.m_Value == 0 && pawnPid.m_ID == 0 && !isBot && !hasLiveBone) {
                 markGhostDead(90);
                 rej.noUid++;
                 continue;
@@ -6837,12 +6838,7 @@ static void EspEmitStatusLine(void) {
                 }
             }
         }
-        // Pre-warm left & right ankle transforms into BeginTransformFrame()'s per-frame
-        // positionCache only when Pro ESP will actually draw this pawn.
-        if (wantDraw && isESP && useLocalDistance && dis >= 1.0f && dis <= 400.0f) {
-            (void)getPositionExt(getLeftAnkle(PawnObject));
-            (void)getPositionExt(getRightAnkle(PawnObject));
-        }
+        // Ankles are resolved lazily inside ESPRenderPawnCore only after on-screen culling.
 
         // Belt-and-suspenders: never emit a dead shell into the snapshot (CurHP<=0 is terminal).
         if (CurHP <= 0) { esp_count_drop(PawnObject); rej.hpZero++; continue; }
@@ -6938,9 +6934,8 @@ static void EspEmitStatusLine(void) {
     clearAlertNumLayers();
 
     // Detect mid-read Unity camera frame flip: if ViewMatrix changed during the dictionary
-    // walk, re-sample live head/hip/ankle transforms for the small drawn set and verify
-    // ViewMatrix remained identical across the re-sample (up to 2 passes) so all boxes
-    // share the exact same game frame as matrixData with zero camera-turn tearing.
+    // walk, re-sample live head/hip transforms ONLY for on-screen / locked targets so
+    // off-screen pawns never pay a second full transform pass.
     if (hasMatrixPre && snapN > 0 && memcmp(matrixPre, matrixData, sizeof(matrixData)) != 0) {
         for (int resyncPass = 0; resyncPass < 1; resyncPass++) {
             float mBefore[16];
@@ -6949,6 +6944,14 @@ static void EspEmitStatusLine(void) {
             for (int si = 0; si < snapN; si++) {
                 EspPawnSnap &s = snaps[si];
                 if (!s.wantDraw && !s.canAim) continue;
+                Vector3 wCheck = WorldToScreenLayer(
+                    s.head, matrixData,
+                    (float)matrixVpWidth, (float)matrixVpHeight,
+                    (float)viewWidth, (float)viewHeight);
+                const bool nearScreen = (wCheck.z > 0.001f &&
+                                         wCheck.x >= -64.0f && wCheck.x <= viewWidth + 64.0f &&
+                                         wCheck.y >= -64.0f && wCheck.y <= viewHeight + 64.0f);
+                if (!nearScreen && s.pawn != gAimLockTarget) continue;
                 Vector3 lh = getHeadWorld(s.pawn);
                 Vector3 lp = getHipWorld(s.pawn);
                 if (looksLikeWorldPos(lh)) {
@@ -6969,10 +6972,6 @@ static void EspEmitStatusLine(void) {
                             s.aimPos = (looksLikeWorldPos(resolved) && !IsZeroVec(resolved)) ? resolved : lh;
                         }
                     }
-                }
-                if (s.wantDraw && isESP && useLocalDistance && s.dis >= 1.0f && s.dis <= 400.0f) {
-                    (void)getPositionExt(getLeftAnkle(s.pawn));
-                    (void)getPositionExt(getRightAnkle(s.pawn));
                 }
             }
             float mAfter[16];
@@ -7149,13 +7148,10 @@ static void EspEmitStatusLine(void) {
                 // drawn around a player who is off screen, not a line from the top
                 // of the screen, and alertLayer already exists and is already
                 // published at kShapeKeys index 13.
-                CGMutablePathRef tempTriangle = CGPathCreateMutable();
-                CGPathMoveToPoint(tempTriangle, NULL, leftX, leftY);
-                CGPathAddLineToPoint(tempTriangle, NULL, tipX, tipY);
-                CGPathAddLineToPoint(tempTriangle, NULL, rightX, rightY);
-                CGPathAddLineToPoint(tempTriangle, NULL, leftX, leftY);
-                CGPathAddPath(buffers->alertPath, NULL, tempTriangle);
-                CGPathRelease(tempTriangle);
+                CGPathMoveToPoint(buffers->alertPath, NULL, leftX, leftY);
+                CGPathAddLineToPoint(buffers->alertPath, NULL, tipX, tipY);
+                CGPathAddLineToPoint(buffers->alertPath, NULL, rightX, rightY);
+                CGPathCloseSubpath(buffers->alertPath);
                 buffers->alertDirty = YES;
             }
 

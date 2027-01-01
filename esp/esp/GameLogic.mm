@@ -500,6 +500,8 @@ enum : int32_t {
 // Save originals so wall-off restore can put vanilla AA back (without this,
 // Aim Behind Wall ON zeroed strength forever → aimbot/assist felt broken after OFF).
 static uint64_t g_savedAaStaticsAddr = 0;
+static uint64_t g_cachedAaStaticsBase = 0;
+static uint32_t g_aaDisableTick = 0;
 static float g_savedAaStaticA = 1.0f;
 static float g_savedAaStaticB = 1.0f;
 static bool g_aaStaticsSaved = false;
@@ -507,6 +509,9 @@ static bool g_aaStaticsZeroed = false;
 
 static uint64_t ResolveAimAssistStatics(void) {
     if (Moudule_Base == 0 || Moudule_Base == (uint64_t)-1) return 0;
+    if (g_cachedAaStaticsBase == Moudule_Base && isVaildPtr(g_savedAaStaticsAddr)) {
+        return g_savedAaStaticsAddr;
+    }
     uint64_t typeInfo = ReadAddr<uint64_t>(Moudule_Base + kAimAssistTypeInfo);
     if (!isVaildPtr(typeInfo)) return 0;
     uint64_t namePtr = ReadAddr<uint64_t>(typeInfo + 0x10);
@@ -529,7 +534,11 @@ static uint64_t ResolveAimAssistStatics(void) {
             statics = ReadAddr<uint64_t>(typeInfo + offs[i]);
         }
     }
-    return isVaildPtr(statics) ? statics : 0;
+    if (isVaildPtr(statics)) {
+        g_cachedAaStaticsBase = Moudule_Base;
+        return statics;
+    }
+    return 0;
 }
 
 static void SoftZeroAimAssistStrength(void) {
@@ -590,6 +599,8 @@ static inline bool ReadValidatedEAimAssistSlot(uint64_t localPlayerPawn, uint64_
 
 void ResetGameLogicProcessState(void) {
     g_savedAaStaticsAddr = 0;
+    g_cachedAaStaticsBase = 0;
+    g_aaDisableTick = 0;
     g_aaStaticsSaved = false;
     g_aaStaticsZeroed = false;
     g_aaModeTargetPawn = 0;
@@ -601,6 +612,11 @@ void ResetGameLogicProcessState(void) {
 void DisableGameDefaultAimAssist(uint64_t localPlayerPawn, bool disable) {
     const uint64_t modeOff = kEAimAssistMode;
     if (disable) {
+        if (g_defaultAADisabled && g_aaStaticsZeroed &&
+            g_aaModeTargetPawn == localPlayerPawn &&
+            ((++g_aaDisableTick) & 15u) != 0u) {
+            return;
+        }
         SoftZeroAimAssistStrength();
         int32_t curMode = kEAimAssistAllOn;
         if (ReadValidatedEAimAssistSlot(localPlayerPawn, modeOff, curMode)) {
