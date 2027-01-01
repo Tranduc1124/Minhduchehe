@@ -43,12 +43,16 @@ static uint64_t ReadGameFacadeStatics(uint64_t typeInfo) {
     return 0;
 }
 
-static bool IsGameFacadeTypeInfo(uint64_t typeInfo) {
+static uint64_t g_facadeCachedBase = 0;
+static uint64_t g_facadeCachedOff = 0;
+static uint32_t g_facadeProbeTick = 0;
+
+static bool IsGameFacadeTypeInfo(uint64_t typeInfo, bool allowUnreadable) {
     if (!isVaildPtr(typeInfo)) return false;
     uint64_t namePtr = ReadAddr<uint64_t>(typeInfo + 0x10);
-    if (!isVaildPtr(namePtr)) return true; // unreadable metadata: allow statics validation
+    if (!isVaildPtr(namePtr)) return allowUnreadable;
     char cname[32]{};
-    if (!ds_read_str(namePtr, cname, sizeof(cname)) || cname[0] == '\0') return true;
+    if (!ds_read_str(namePtr, cname, sizeof(cname)) || cname[0] == '\0') return allowUnreadable;
     return strcmp(cname, "GameFacade") == 0;
 }
 
@@ -56,26 +60,24 @@ uint64_t getMatchGame(uint64_t Moudule_Base) {
     if (!isVaildPtr((uintptr_t)Moudule_Base))
         return 0;
 
-    static uint64_t s_cachedBase = 0;
-    static uint64_t s_cachedFacadeOff = 0;
-    static uint32_t s_probeTick = 0;
-    if (s_cachedBase != Moudule_Base) {
-        s_cachedBase = Moudule_Base;
-        s_cachedFacadeOff = 0;
-        s_probeTick = 0;
+    if (g_facadeCachedBase != Moudule_Base) {
+        g_facadeCachedBase = Moudule_Base;
+        g_facadeCachedOff = 0;
+        g_facadeProbeTick = 0;
     }
 
     uint64_t primary = (uint64_t)kGameFacadeTypeInfo;
-    if (s_cachedFacadeOff != 0) {
-        uint64_t ti = ReadAddr<uint64_t>(Moudule_Base + s_cachedFacadeOff);
+    if (g_facadeCachedOff != 0) {
+        uint64_t ti = ReadAddr<uint64_t>(Moudule_Base + g_facadeCachedOff);
         if (isVaildPtr(ti)) {
             uint64_t st = ReadGameFacadeStatics(ti);
             if (isVaildPtr(st)) {
                 uint64_t mg = ReadMatchGameFromGameFacadeStatics(st);
                 if (isVaildPtr(mg)) return mg;
-                return 0; // verified GameFacade in lobby: skip probing unrelated candidates
+                return 0;
             }
         }
+        g_facadeCachedOff = 0;
     }
 
     uint64_t fastCandidates[] = {
@@ -92,10 +94,10 @@ uint64_t getMatchGame(uint64_t Moudule_Base) {
         }
         if (seen) continue;
         uint64_t typeInfo = ReadAddr<uint64_t>(Moudule_Base + off);
-        if (!IsGameFacadeTypeInfo(typeInfo)) continue;
+        if (!IsGameFacadeTypeInfo(typeInfo, off == primary)) continue;
         uint64_t statics = ReadGameFacadeStatics(typeInfo);
         if (!isVaildPtr(statics)) continue;
-        s_cachedFacadeOff = off;
+        g_facadeCachedOff = off;
         uint64_t matchGame = ReadMatchGameFromGameFacadeStatics(statics);
         if (isVaildPtr(matchGame)) return matchGame;
         return 0;
@@ -103,7 +105,7 @@ uint64_t getMatchGame(uint64_t Moudule_Base) {
 
     // Fallback scan rate-limited to ~2 Hz in lobby so failed candidate reads do not
     // flood vm_map_remote_page or trip degrade thresholds during match transitions.
-    if ((s_probeTick++ % 30u) != 0u) return 0;
+    if ((g_facadeProbeTick++ % 30u) != 0u) return 0;
 
     uint64_t fallbackCandidates[] = {
         primary - 0x1000, primary + 0x1000,
@@ -117,10 +119,10 @@ uint64_t getMatchGame(uint64_t Moudule_Base) {
         uint64_t off = fallbackCandidates[i];
         if (off == 0 || off > 0x20000000ULL) continue;
         uint64_t typeInfo = ReadAddr<uint64_t>(Moudule_Base + off);
-        if (!IsGameFacadeTypeInfo(typeInfo)) continue;
+        if (!IsGameFacadeTypeInfo(typeInfo, false)) continue;
         uint64_t statics = ReadGameFacadeStatics(typeInfo);
         if (!isVaildPtr(statics)) continue;
-        s_cachedFacadeOff = off;
+        g_facadeCachedOff = off;
         uint64_t matchGame = ReadMatchGameFromGameFacadeStatics(statics);
         if (isVaildPtr(matchGame)) return matchGame;
     }
@@ -598,6 +600,8 @@ static inline bool ReadValidatedEAimAssistSlot(uint64_t localPlayerPawn, uint64_
 }
 
 void ResetGameLogicProcessState(void) {
+    g_facadeCachedOff = 0;
+    g_facadeProbeTick = 0;
     g_savedAaStaticsAddr = 0;
     g_cachedAaStaticsBase = 0;
     g_aaDisableTick = 0;

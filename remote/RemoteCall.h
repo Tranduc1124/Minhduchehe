@@ -125,6 +125,16 @@ void remote_call_set_diag_log_cb(remote_call_log_fn cb);
 const char *remote_call_last_diag(void);
 int rc_run_local_self_test(void);
 
+typedef struct {
+    uint32_t callsPerSec;
+    uint32_t perCallUS;
+    uint32_t w1US;
+    uint32_t pacUS;
+    uint32_t w2US;
+} RCPerfSnapshot;
+
+void RCGetPerfSnapshot(RCPerfSnapshot *out);
+
 #ifdef __OBJC__
 @class RemotePointer;
 

@@ -7,6 +7,7 @@
 #import "../../app/sources/MDShield.h"
 #import "../../app/sources/MDBrand.h"
 #import "../../remote/SpringBoardOverlay.h" // SBRemotePushESPFrame (extern "C")
+#import "../../remote/RemoteCall.h" // RCGetPerfSnapshot
 
 #import "GameLogic.h" 
 #include "SilentAimDirection.h"
@@ -5425,19 +5426,54 @@ static inline uint64_t ESPPhaseNowUS(void) {
             s_phPush    += (tPhase3 - tPhase2);
             if (tPhase3 > s_phUS + 1000000ULL) {
                 const uint32_t n = s_phFrames ? s_phFrames : 1;
-                // dsend = ds_end_read_transaction, which carries the vm_map sweep.
-                // dsendmax = its worst single frame in the second, which is what the
-                // hang looks like: one frame holding the page-cache lock long enough
-                // to stall every reader.
+                const double rdMS  = (double)s_phRender / (double)n / 1000.0;
+                const double dseMS = (double)s_phDsEnd / (double)n / 1000.0;
+                const double dseMaxMS = (double)s_phDsEndMax / 1000.0;
+                const double lyMS  = (double)s_phLayer / (double)n / 1000.0;
+                const double puMS  = (double)s_phPush / (double)n / 1000.0;
                 NSLog(@"[PUSH-PHASE] fps=%u read=%.2fms dsend=%.2fms dsendmax=%.2fms "
                       @"layer=%.2fms push=%.2fms total=%.2fms",
-                      (unsigned)s_phFrames,
-                      (double)s_phRender / (double)n / 1000.0,
-                      (double)s_phDsEnd / (double)n / 1000.0,
-                      (double)s_phDsEndMax / 1000.0,
-                      (double)s_phLayer / (double)n / 1000.0,
-                      (double)s_phPush / (double)n / 1000.0,
-                      (double)(s_phRender + s_phDsEnd + s_phLayer + s_phPush) / (double)n / 1000.0);
+                      (unsigned)s_phFrames, rdMS, dseMS, dseMaxMS, lyMS, puMS,
+                      rdMS + dseMS + lyMS + puMS);
+                static uint32_t s_liveLogDiv = 0;
+                if ((++s_liveLogDiv & 1u) == 1u) {
+                    kernel_boot_log_fn logFn = kernelBootLog;
+                    if (logFn) {
+                        SBPerfSnapshot sbSnap{};
+                        SBGetPerfSnapshot(&sbSnap);
+                        RCPerfSnapshot rcSnap{};
+                        RCGetPerfSnapshot(&rcSnap);
+                        DSPageCacheStats cs{};
+                        ds_page_cache_stats(&cs);
+                        static uint64_t s_prevHits = 0, s_prevMiss = 0, s_prevRem = 0;
+                        const uint64_t dH = cs.hits - s_prevHits;
+                        const uint64_t dM = cs.misses - s_prevMiss;
+                        const uint64_t dR = cs.remaps - s_prevRem;
+                        s_prevHits = cs.hits; s_prevMiss = cs.misses; s_prevRem = cs.remaps;
+                        NSString *perfLine = [NSString stringWithFormat:
+                            @"[PERF] fps=%u rd=%.1f dse=%.1f(m%.1f) ly=%.1f pu=%.1f | sb=%s %.1fhz ren=%.1f wr=%.1f prs=%.1f lck=%.1f drp=%.1f %uKB | rc=%u/s %uus(%u/%u/%u)",
+                            (unsigned)s_phFrames, rdMS, dseMS, dseMaxMS, lyMS, puMS,
+                            sbSnap.iosReady ? "IOS" : "CGP",
+                            sbSnap.hz, sbSnap.renderMS, sbSnap.writeMS, sbSnap.presentMS, sbSnap.lockMS, sbSnap.bdropHz,
+                            (unsigned)sbSnap.dirtyKB,
+                            (unsigned)rcSnap.callsPerSec, (unsigned)rcSnap.perCallUS,
+                            (unsigned)rcSnap.w1US, (unsigned)rcSnap.pacUS, (unsigned)rcSnap.w2US];
+                        NSString *stateLine = [NSString stringWithFormat:
+                            @"[STATE] pid=%d mg=%d mt=%d lp=%d dc=%d snap=%d g=%d | mem=%d h=%llu m=%llu rem=%llu deg=%d | pin=%d",
+                            (int)ds_pid(),
+                            (int)(s_lastMatchGame != 0),
+                            (int)(s_lastLiveMatch != 0),
+                            (int)(s_locPawn != 0),
+                            g_st.dictCount, g_st.snapN, g_st.gate,
+                            cs.liveSlots, (unsigned long long)dH, (unsigned long long)dM, (unsigned long long)dR,
+                            cs.degradeActive,
+                            (int)g_silentPinnedHealthy.load(std::memory_order_relaxed)];
+                        dispatch_async(dispatch_get_main_queue(), ^{
+                            logFn(perfLine);
+                            logFn(stateLine);
+                        });
+                    }
+                }
                 s_phUS = tPhase3;
                 s_phFrames = 0;
                 s_phRender = s_phLayer = s_phPush = 0;
@@ -5726,9 +5762,19 @@ static void EspEmitStatusLine(void) {
     }
 
     static CFTimeInterval s_lastLoadingFlush = 0;
+    static CFTimeInterval s_lastLobbyFlush = 0;
+    static CFTimeInterval s_lastDictStuckFlush = 0;
 
     if (!isVaildPtr(matchGame)) {
         s_lastLoadingFlush = 0;
+        s_lastDictStuckFlush = 0;
+        CFTimeInterval nowLobby = CACurrentMediaTime();
+        if (s_lastLobbyFlush <= 0.0) {
+            s_lastLobbyFlush = nowLobby;
+        } else if ((nowLobby - s_lastLobbyFlush) >= 4.0) {
+            s_lastLobbyFlush = nowLobby;
+            ds_flush_page_cache();
+        }
         clearAlertNumLayers();
         SilentAimClearTarget();
         AimLockClear();
@@ -5759,6 +5805,7 @@ static void EspEmitStatusLine(void) {
         return stats;
     }
     s_lastLoadingFlush = 0;
+    s_lastLobbyFlush = 0;
 
     static int s_okLog = 0;
     if (++s_okLog % 300 == 1) {
@@ -6090,6 +6137,12 @@ static void EspEmitStatusLine(void) {
     const CFTimeInterval dictCapNow = CACurrentMediaTime();
     const bool dictCapLogNow = (dictCapNow - s_dictCapLog) > 5.0;
     if (capGarbage || countGarbage) {
+        CFTimeInterval nowD = CACurrentMediaTime();
+        if (s_lastDictStuckFlush <= 0.0) s_lastDictStuckFlush = nowD;
+        else if ((nowD - s_lastDictStuckFlush) >= 1.5) {
+            s_lastDictStuckFlush = nowD;
+            ds_flush_page_cache();
+        }
         if (dictCapLogNow) {
             s_dictCapLog = dictCapNow;
             g_st.gate = 1 | ((int)capZero) | ((int)capTooHuge << 1) |
@@ -6108,6 +6161,12 @@ static void EspEmitStatusLine(void) {
     // left the match. Guard here rather than clamp the loop, because the loop is
     // also what finds the players that are live.
     if (dictCount <= 0) {
+        CFTimeInterval nowD = CACurrentMediaTime();
+        if (s_lastDictStuckFlush <= 0.0) s_lastDictStuckFlush = nowD;
+        else if ((nowD - s_lastDictStuckFlush) >= 1.5) {
+            s_lastDictStuckFlush = nowD;
+            ds_flush_page_cache();
+        }
         clearAlertNumLayers();
         if (dictCapLogNow) {
             s_dictCapLog = dictCapNow;
@@ -6124,6 +6183,7 @@ static void EspEmitStatusLine(void) {
     // in it. This is the first point at which all four are true, so it is where the
     // commitment belongs. See the note above the camera block for what committing
     // it earlier did to the loading screen.
+    s_lastDictStuckFlush = 0;
     stats.inMatch = true;
 
     // View-projection is sampled AFTER world collect (see below). Reading it here

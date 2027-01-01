@@ -2534,6 +2534,14 @@ static void sb_cost_probe(void) {
     }
 }
 
+static SBPerfSnapshot g_sbPerfSnap = {0};
+
+void SBGetPerfSnapshot(SBPerfSnapshot *out) {
+    if (!out) return;
+    *out = g_sbPerfSnap;
+    out->iosReady = g_iosReady ? 1 : 0;
+}
+
 static sb_overlay_log_fn g_sbLogCb = NULL;
 
 void SBoardSetLogCallback(sb_overlay_log_fn cb) {
@@ -3277,12 +3285,14 @@ int SBoardStartOverlay(void) {
 #if SB_IOSURFACE_RENDER
     {
         g_iosReady = NO;
-        // 1.0x surface scale cuts CPU CoreGraphics rasterization and remote_write
-        // bandwidth by 2.25x compared to 1.5x so quad-buffered frames stay well
-        // inside a 16.67ms 60Hz VBlank budget with zero drop-induced judder.
-        double scale = 1.0;
+        double scale = 1.5;
         int iosW = (int)lround(bounds[2] * scale);
         int iosH = (int)lround(bounds[3] * scale);
+        if ((size_t)iosW * (size_t)iosH * 4ULL > 320ULL * 16384ULL) {
+            scale = 1.25;
+            iosW = (int)lround(bounds[2] * scale);
+            iosH = (int)lround(bounds[3] * scale);
+        }
         g_iosScale = scale;
 
         uint64_t clsIOS = r_class("IOSurface");
@@ -3969,7 +3979,7 @@ void SBRemotePushESPFrame(UIView *espView) {
 
                                     static uint64_t s_iosWinStartUS = 0;
                                     static uint64_t s_iosWinUpd = 0, s_iosWinDrops = 0;
-                                    static uint64_t s_iosWinRender = 0, s_iosWinWrite = 0, s_iosWinPres = 0, s_iosWinPub = 0;
+                                    static uint64_t s_iosWinRender = 0, s_iosWinWrite = 0, s_iosWinPres = 0, s_iosWinLock = 0, s_iosWinPub = 0;
                                     const uint64_t nowS = now_us();
                                     if (nowS - s_iosWinStartUS >= 1000000ULL) {
                                         const uint64_t winUS = nowS - s_iosWinStartUS;
@@ -3980,6 +3990,7 @@ void SBRemotePushESPFrame(UIView *espView) {
                                         const double avgRenderMS = (double)(g_sbWinMergeUS - s_iosWinRender) / n / 1000.0;
                                         const double avgWriteMS  = (double)(g_sbWinDecodeUS - s_iosWinWrite) / n / 1000.0;
                                         const double avgPresMS   = (double)(g_sbWinPresentUS - s_iosWinPres) / n / 1000.0;
+                                        const double avgLockMS   = (double)(g_sbWinLockUS - s_iosWinLock) / n / 1000.0;
                                         const double avgPubMS    = (double)(g_sbWinPubUS - s_iosWinPub) / n / 1000.0;
                                         s_iosWinStartUS = nowS;
                                         s_iosWinUpd = g_sbSummaryUpdates;
@@ -3987,13 +3998,24 @@ void SBRemotePushESPFrame(UIView *espView) {
                                         s_iosWinRender = g_sbWinMergeUS;
                                         s_iosWinWrite = g_sbWinDecodeUS;
                                         s_iosWinPres = g_sbWinPresentUS;
+                                        s_iosWinLock = g_sbWinLockUS;
                                         s_iosWinPub = g_sbWinPubUS;
+                                        g_sbPerfSnap.iosReady  = 1;
+                                        g_sbPerfSnap.hz        = hz;
+                                        g_sbPerfSnap.bdropHz   = bdropHz;
+                                        g_sbPerfSnap.renderMS  = avgRenderMS;
+                                        g_sbPerfSnap.writeMS   = avgWriteMS;
+                                        g_sbPerfSnap.presentMS = avgPresMS;
+                                        g_sbPerfSnap.lockMS    = avgLockMS;
+                                        g_sbPerfSnap.pubMS     = avgPubMS;
+                                        g_sbPerfSnap.dirtyKB   = (uint32_t)(writeLen / 1024);
+                                        g_sbPerfSnap.subCount  = slotSubCount;
                                         NSLog(@"[SB-PUSH] IOSURFACE-QB hz=%.1f bdropsHz=%.1f ups=%llu "
-                                              @"render=%.2fms write=%.2fms present=%.2fms pubavg=%.2fms "
+                                              @"render=%.2fms write=%.2fms present=%.2fms lock=%.2fms pubavg=%.2fms "
                                               @"dirtyKB=%zu layers=%u buf=%d",
                                               hz, bdropHz,
                                               (unsigned long long)g_sbSummaryUpdates,
-                                              avgRenderMS, avgWriteMS, avgPresMS, avgPubMS,
+                                              avgRenderMS, avgWriteMS, avgPresMS, avgLockMS, avgPubMS,
                                               writeLen / 1024, (unsigned)slotSubCount, bufIdx);
                                     }
                                 }
@@ -5095,6 +5117,16 @@ void SBRemotePushESPFrame(UIView *espView) {
                         //                           geometry.
                         const double n = updWin ? (double)updWin : 1.0;
                         const uint64_t dDecodeCalls = dNameCalls + dOptionalCalls + dRectCalls;
+                        g_sbPerfSnap.iosReady  = 0;
+                        g_sbPerfSnap.hz        = hz;
+                        g_sbPerfSnap.bdropHz   = bdropHz;
+                        g_sbPerfSnap.renderMS  = (double)dMerge / n / 1000.0;
+                        g_sbPerfSnap.writeMS   = (double)dDecode / n / 1000.0;
+                        g_sbPerfSnap.presentMS = (double)dPresent / n / 1000.0;
+                        g_sbPerfSnap.lockMS    = (double)dLock / n / 1000.0;
+                        g_sbPerfSnap.pubMS     = (double)dPub / n / 1000.0;
+                        g_sbPerfSnap.dirtyKB   = (uint32_t)(g_sbLastPathBytes / 1024);
+                        g_sbPerfSnap.subCount  = g_sbLastSubpaths;
                         NSLog(@"[SB-PUSH2] n=%llu pubavg=%.2fms pubmax=%.2fms "
                               @"merge=%.2fms copy=%.2fms mergewaste=%.1fms/s disp=%.2fms "
                               @"lock=%.2fms setup=%.2fms decode=%.2fms present=%.2fms "

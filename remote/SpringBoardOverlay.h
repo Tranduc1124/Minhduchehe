@@ -47,6 +47,21 @@ void SBRemotePushESPFrame(UIView *espView);
 // cannot interleave inside a publish.
 void SBClearESPNameLayers(void);
 
+typedef struct {
+    uint8_t  iosReady;
+    double   hz;
+    double   bdropHz;
+    double   renderMS;
+    double   writeMS;
+    double   presentMS;
+    double   lockMS;
+    double   pubMS;
+    uint32_t dirtyKB;
+    uint32_t subCount;
+} SBPerfSnapshot;
+
+void SBGetPerfSnapshot(SBPerfSnapshot *out);
+
 #ifdef __cplusplus
 }
 #endif

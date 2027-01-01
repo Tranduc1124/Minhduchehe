@@ -86,6 +86,12 @@ static uint64_t rc_now_us(void) {
 // w2   wait_exception for the result
 // rest everything else in the call, reply_with_state included
 static uint64_t s_ccW1US, s_ccSignUS, s_ccW2US, s_ccRestUS, s_ccN, s_ccAtUS;
+static RCPerfSnapshot g_rcPerfSnap = {0};
+
+void RCGetPerfSnapshot(RCPerfSnapshot *out) {
+    if (!out) return;
+    *out = g_rcPerfSnap;
+}
 
 static void rc_note_call_cost(uint64_t tStart, uint64_t tW1, uint64_t tSign) {
     const uint64_t now = rc_now_us();
@@ -99,6 +105,11 @@ static void rc_note_call_cost(uint64_t tStart, uint64_t tW1, uint64_t tSign) {
     s_ccRestUS = (s_ccN && total / s_ccN < win / s_ccN)
         ? (win - total) : 0;   // wall time in the call minus the parts we timed
     s_ccAtUS = now;
+    g_rcPerfSnap.callsPerSec = (uint32_t)(win ? (s_ccN * 1000000ULL / win) : 0);
+    g_rcPerfSnap.perCallUS   = (uint32_t)(s_ccN ? (total / s_ccN) : 0);
+    g_rcPerfSnap.w1US        = (uint32_t)(s_ccN ? (s_ccW1US / s_ccN) : 0);
+    g_rcPerfSnap.pacUS       = (uint32_t)(s_ccN ? (s_ccSignUS / s_ccN) : 0);
+    g_rcPerfSnap.w2US        = (uint32_t)(s_ccN ? (s_ccW2US / s_ccN) : 0);
     // PUSH-CALL, not SB-CALL. The tag is the only thing that decides whether
     // this line survives the log filter, and the filter that matters here is
     // the one on PUSH. A cost breakdown nobody can see is not a measurement.
