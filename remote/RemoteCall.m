@@ -2167,7 +2167,19 @@ uint64_t do_remote_call_temp_internal(int timeout, const char *name,
                      name ?: "?",
                      (unsigned long long)wait2PC,
                      (unsigned long long)exc2.codeSecond);
+        if (name && strcmp(name, "pthread_create_suspended_np") == 0) {
+            g_RC_preferBorrowedCallThread = true;
+        }
         (void)rc_reply_original_state_kr(g_RC_trojanThreadAddr, &exc2, &g_RC_originalState);
+        if (g_RC_trojanOrigFlagsValid &&
+            g_RC_trojanOrigFlagsThread == g_RC_trojanThreadAddr &&
+            off_thread_machine_flags != 0 &&
+            is_kaddr_valid(g_RC_trojanThreadAddr)) {
+            kwrite32(g_RC_trojanThreadAddr + off_thread_machine_flags, g_RC_trojanOrigFlags);
+            g_RC_trojanOrigFlagsValid = false;
+            g_RC_trojanOrigFlagsThread = 0;
+        }
+        g_RC_creatorParkAbortedUnchanged = true;
         g_RC_crossingPoisoned = true;
         g_RC_success = false;
         return 0;
