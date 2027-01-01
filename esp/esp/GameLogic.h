@@ -54,7 +54,6 @@ bool isSamePlayerAsLocal(uint64_t localPlayer, uint64_t player);
 // CÁC HÀM TÍNH NĂNG MOD
 // ==========================================
 void EnableFastReload(uint64_t localPlayerPawn, bool isEnabled, float speedMult);
-void ApplyWeaponDispersionControl(uint64_t matchGame, uint64_t localPlayerPawn, bool enable);
 
 // Suppress vanilla game aim-assist while custom assist/aiming is active.
 void DisableGameDefaultAimAssist(uint64_t localPlayerPawn, bool disable);

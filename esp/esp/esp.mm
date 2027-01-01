@@ -2642,7 +2642,6 @@ bool isEspBot = NO; bool isWeapon = NO; bool isCount = YES;
 bool isAlert360 = NO; 
 bool isAlertNum = NO; 
 bool Norecoil = NO;
-bool isWeaponDispersionZero = NO;
 bool isSpeed = NO;           // PlayerAttributes.RunSpeedUpScale boost
 float speedvalue = 1.0f;     // Brutal run scale when Norecoil ON (pref BrutalSpeed)
 float moveSpeedScale = 1.0f; // Speed multiplier (1.0 = off/normal)
@@ -4314,8 +4313,6 @@ void ESPSyncFromPrefs(void) {
 
     isFastReload = ESPPrefsBool(MD_OBF_STR("FastReload"), NO);
     fastReloadSpeed = ESPPrefsFloat(MD_OBF_STR("FastReloadSpeed"), 1.0f);
-    isWeaponDispersionZero = ESPPrefsBool(MD_OBF_STR("WeaponDispersionZero"), NO);
-    Norecoil = ESPPrefsBool(MD_OBF_STR("Norecoil"), NO);
     // Legacy: force-off removed InstantHeal / Fast Weapon Switch prefs.
     if (ESPPrefsBool(MD_OBF_STR("InstantHeal"), NO)) ESPPrefsSetBool(MD_OBF_STR("InstantHeal"), NO);
     if (ESPPrefsBool(MD_OBF_STR("FastWeaponSwitch"), NO)) ESPPrefsSetBool(MD_OBF_STR("FastWeaponSwitch"), NO);
@@ -5320,7 +5317,7 @@ static inline uint64_t ESPPhaseNowUS(void) {
 
         // Keep frame alive when Brutal needs work (ON, still patched, or has saved addrs to restore).
         // Critical: user turns Brutal OFF after leave → must NOT early-return before restore.
-        const bool brutalNeedsFrame = isWeaponDispersionZero || Norecoil || g_brutalPatched.load() || g_brutalHasAddrs.load();
+        const bool brutalNeedsFrame = Norecoil || g_brutalPatched.load() || g_brutalHasAddrs.load();
         if (!isESP && !isESP2 && !isAimbot && !isAimAssist && !isAimSilent && !isSpeed && !brutalNeedsFrame) {
             [self clearAllContent];
             if (!self.hidden) self.hidden = YES;
@@ -6086,9 +6083,6 @@ static void EspEmitStatusLine(void) {
     if (!iAmAlive) {
         SilentAimClearTarget();
         AimLockClear();
-        if (!(isWeaponDispersionZero || Norecoil)) {
-            ApplyWeaponDispersionControl(matchGame, isVaildPtr(myPawnObject) ? myPawnObject : 0, false);
-        }
         if (!isKillGameAA) {
             DisableGameDefaultAimAssist(isVaildPtr(myPawnObject) ? myPawnObject : 0, false);
         }
@@ -6191,7 +6185,6 @@ static void EspEmitStatusLine(void) {
 
         bool actualFastReload = isFastReload && (fastReloadSpeed > 1.0f);
         EnableFastReload(myPawnObject, actualFastReload, fastReloadSpeed);
-        ApplyWeaponDispersionControl(matchGame, myPawnObject, (isWeaponDispersionZero || Norecoil));
         DisableGameDefaultAimAssist(myPawnObject, isKillGameAA);
 
         // DIAG (once per 5s): confirm the cheat apply-path is actually running.
