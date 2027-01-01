@@ -23,6 +23,7 @@
 #import <CoreText/CoreText.h>
 #import "../../kexploit/kexploit_opa334.h"
 #import <UIKit/UIKit.h>
+#import <objc/message.h>
 #import <dlfcn.h>
 #import <unistd.h>
 #import <pthread.h>
@@ -1907,14 +1908,13 @@ static BOOL sb_ios_capture_snapshot(UIView *espView, SbIosFrameSnapshot *outSnap
     });
 
     for (int i = 0; i < SB_SHAPE_KEY_COUNT; i++) {
-        NSString *key = s_shapeKeyStrs[i];
         SEL sel = s_shapeKeySels[i];
-        if (!key || !sel) continue;
+        if (!s_shapeKeyStrs[i] || !sel) continue;
 #if !SB_DRAW_BONES
         if (i >= 3 && i <= 5) continue;
 #endif
         if (![espView respondsToSelector:sel]) continue;
-        id val = [espView valueForKey:key];
+        id val = ((id (*)(id, SEL))objc_msgSend)(espView, sel);
         if (![val isKindOfClass:[CAShapeLayer class]]) continue;
         CGPathRef p = ((CAShapeLayer *)val).path;
         if (!p || CGPathIsEmpty(p)) continue;
@@ -3744,22 +3744,51 @@ void SBRemotePushESPFrame(UIView *espView) {
                         const uint64_t tPubStart = now_us();
                         const uint64_t dispUS = (tPubStart > work.acquireUS) ? (tPubStart - work.acquireUS) : 0;
 
-                        // Strict global lock order: g_sbIoLock -> g_iosRenderMtx -> g_iosMailMtx
-                        pthread_mutex_lock(&g_sbIoLock);
-                        const uint64_t lockUS = now_us() - tPubStart;
+                        // Phase 1: rasterize local buffer under g_iosRenderMtx only so
+                        // sbm_poll_step / menu drags never stall on CPU CoreGraphics work.
+                        uint64_t slotMask = 0;
+                        uint32_t slotSubCount = 0;
+                        uint64_t renderUS = 0;
+                        uint32_t rasterGen = 0;
+                        BOOL wantClearOnly = NO;
+
                         pthread_mutex_lock(&g_iosRenderMtx);
                         @try {
-                            const uint64_t tRender0 = now_us();
-                            sb_ios_rasterize_snapshot_worker(&work);
-                            const uint64_t renderUS = now_us() - tRender0;
-                            const uint64_t slotMask = work.bandMask;
-                            const uint32_t slotSubCount = work.subCount;
+                            if (g_iosReady && g_iosLocalBuf != NULL &&
+                                work.gen == __atomic_load_n(&g_iosSessionGen, __ATOMIC_ACQUIRE)) {
+                                const uint64_t tRender0 = now_us();
+                                sb_ios_rasterize_snapshot_worker(&work);
+                                renderUS = now_us() - tRender0;
+                                slotMask = work.bandMask;
+                                slotSubCount = work.subCount;
+                                rasterGen = work.gen;
+                                wantClearOnly = (slotMask == 0 && g_iosLastPresentedMask != 0);
+                            }
+                        } @finally {
                             sb_ios_release_snapshot(&work);
+                            pthread_mutex_unlock(&g_iosRenderMtx);
+                        }
 
-                            BOOL canUpload = (remote_call_has_local_state() &&
+                        if (!rasterGen || (slotMask == 0 && !wantClearOnly) ||
+                            __atomic_load_n(&g_sbExiting, __ATOMIC_ACQUIRE)) {
+                            continue;
+                        }
+
+                        // Phase 2: acquire g_sbIoLock -> g_iosRenderMtx strictly in global
+                        // lock order only for IPC surface upload and presentation.
+                        const uint64_t tLockWait0 = now_us();
+                        pthread_mutex_lock(&g_sbIoLock);
+                        const uint64_t lockUS = now_us() - tLockWait0;
+                        pthread_mutex_lock(&g_iosRenderMtx);
+                        @try {
+                            BOOL canUpload = (!__atomic_load_n(&g_sbExiting, __ATOMIC_ACQUIRE) &&
+                                              g_sbOverlayOn &&
+                                              remote_call_has_local_state() &&
                                               remote_call_current_success() &&
                                               g_iosReady &&
-                                              g_iosLocalBuf != NULL);
+                                              g_iosLocalBuf != NULL &&
+                                              rasterGen == __atomic_load_n(&g_iosSessionGen, __ATOMIC_ACQUIRE) &&
+                                              g_iosLocalBandMask == slotMask);
                             int bufIdx = (g_iosLastPresentedBuf + 1) % SB_IOS_BUFFERS;
                             if (canUpload) {
                                 if (slotMask == 0) {
@@ -3879,7 +3908,6 @@ void SBRemotePushESPFrame(UIView *espView) {
                                 }
                             }
                         } @finally {
-                            sb_ios_release_snapshot(&work);
                             pthread_mutex_unlock(&g_iosRenderMtx);
                             pthread_mutex_unlock(&g_sbIoLock);
                         }

@@ -604,7 +604,7 @@ uint64_t ds_translate_page(uint64_t page_va) {
 // finishes, which turns the interval between noticing a dead mapping from six seconds
 // into one cycle -- a couple of hundred milliseconds -- at a cost that is a few
 // hundred kernel reads per frame against the ~17,000 the render loop already makes.
-#define DS_VMO_SWEEP_PER_TICK 32
+#define DS_VMO_SWEEP_PER_TICK 16
 #define DS_VMO_SNAP_MAX       16384
 // Backoff before restarting after the map could not be read at all, so a torn or
 // absent map does not become a kread per frame.
@@ -1082,6 +1082,17 @@ static bool ds_vmo_walk_tick(uint64_t nowMs) {
 
     const int build = 1 - g_vmoLive;
     DSVmoRange *a = g_vmoSnap[build];
+    const bool use64Obj = terminus_vm_entry_uses_64bit_object();
+    const bool canBulkEntry = terminus_is_active();
+    const uint32_t objSize = use64Obj ? 8U : 4U;
+    uint32_t entryReadLen = (uint32_t)(E_OBJECT + objSize);
+    if (off_vm_map_entry_links_next + 8U > entryReadLen) {
+        entryReadLen = off_vm_map_entry_links_next + 8U;
+    }
+    if (E_END + 8U > entryReadLen) {
+        entryReadLen = E_END + 8U;
+    }
+
     for (uint32_t n = 0; n < DS_VMO_SWEEP_PER_TICK; n++) {
         if (g_vmoFill >= g_vmoTotal) break;
         if (g_vmoCursor == g_vmoWalkHdr) {
@@ -1089,8 +1100,32 @@ static bool ds_vmo_walk_tick(uint64_t nowMs) {
             break;
         }
         if (!K(g_vmoCursor) || (g_vmoCursor & 0x7ULL) != 0 || !is_kaddr_valid(g_vmoCursor + E_START)) break;
-        uint64_t s = kread64(g_vmoCursor + E_START);
-        uint64_t e = kread64(g_vmoCursor + E_END);
+
+        uint64_t s = 0, e = 0, obj = 0, nextCursor = 0;
+        if (canBulkEntry && entryReadLen <= 128U) {
+            uint8_t eb[128];
+            kreadbuf(g_vmoCursor, eb, entryReadLen);
+            memcpy(&s, eb + E_START, sizeof(s));
+            memcpy(&e, eb + E_END, sizeof(e));
+            if (use64Obj) {
+                uint64_t rawObj = 0;
+                memcpy(&rawObj, eb + E_OBJECT, sizeof(rawObj));
+                obj = terminus_canonicalize_ptr(rawObj);
+            } else {
+                uint32_t rawObj32 = 0;
+                memcpy(&rawObj32, eb + E_OBJECT, sizeof(rawObj32));
+                obj = (uint64_t)rawObj32;
+            }
+            uint64_t rawNext = 0;
+            memcpy(&rawNext, eb + off_vm_map_entry_links_next, sizeof(rawNext));
+            nextCursor = terminus_canonicalize_ptr(rawNext);
+        } else {
+            s = kread64(g_vmoCursor + E_START);
+            e = kread64(g_vmoCursor + E_END);
+            obj = use64Obj ? kread_ptr(g_vmoCursor + E_OBJECT)
+                           : (uint64_t)kread32(g_vmoCursor + E_OBJECT);
+            nextCursor = kread_ptr(g_vmoCursor + off_vm_map_entry_links_next);
+        }
         if (e <= s) {
             g_vmoFill   = 0;
             g_vmoCursor = 0;
@@ -1098,12 +1133,10 @@ static bool ds_vmo_walk_tick(uint64_t nowMs) {
         }
         a[g_vmoFill].start  = s;
         a[g_vmoFill].end    = e;
-        a[g_vmoFill].object = terminus_vm_entry_uses_64bit_object()
-            ? kread_ptr(g_vmoCursor + E_OBJECT)
-            : (uint64_t)kread32(g_vmoCursor + E_OBJECT);
+        a[g_vmoFill].object = obj;
         a[g_vmoFill].entry  = g_vmoCursor;
         g_vmoFill++;
-        g_vmoCursor = kread_ptr(g_vmoCursor + off_vm_map_entry_links_next);
+        g_vmoCursor = nextCursor;
     }
 
     if (g_vmoFill < g_vmoTotal) {

@@ -4909,10 +4909,10 @@ static inline uint64_t ESPPhaseNowUS(void) {
             [self clearAllContent];
             return;
         }
-        // ✅ FIX FPS DROP: ESPSyncFromPrefs chỉ gọi mỗi 1 giây, không phải mỗi frame
+        // Refresh synced prefs at 4 Hz (guarded by mtime stat in ESPSyncFromPrefs)
         static CFTimeInterval lastPrefSync = 0;
         CFTimeInterval now = CACurrentMediaTime();
-        if (now - lastPrefSync > 1.0) {
+        if (now - lastPrefSync > 0.25) {
             ESPSyncFromPrefs();
             lastPrefSync = now;
         }
@@ -4920,10 +4920,10 @@ static inline uint64_t ESPPhaseNowUS(void) {
         // gate state even when the render path bails out immediately.
         ESPDiagHeartbeat();
         
-        // Color / thickness: use synced globals most frames. Re-read prefs only while
-        // rainbow is on or ~8×/s so RGB picker still feels live without 16 prefs
-        // reads every vsync (that hitch made ESP stutter on Pro).
-        {
+        // Skip local CAShapeLayer color/width updates when running solely as an
+        // offscreen mirror source (SpringBoardOverlay renders its own palette).
+        const BOOL localCanvasVisible = (self.window != nil && self.window.alpha >= 0.01f);
+        if (localCanvasVisible) {
             static CFTimeInterval s_lastColorPref = 0;
             static int s_liveBoxMode = 0, s_liveLineMode = 0, s_liveBoneMode = 0, s_liveFovMode = 0;
             static float s_liveBoxR = 0, s_liveBoxG = 0.898f, s_liveBoxB = 1;
@@ -5004,16 +5004,16 @@ static inline uint64_t ESPPhaseNowUS(void) {
                 self.fovLayer.strokeColor = [UIColor colorWithRed:wantFovR green:wantFovG blue:wantFovB alpha:1.0f].CGColor;
                 s_appFovR = wantFovR; s_appFovG = wantFovG; s_appFovB = wantFovB;
             }
-        }
 
-        static float s_appAimR = -1.f, s_appAimG = -1.f, s_appAimB = -1.f, s_appAimW = -1.f;
-        if (s_appAimW != aimAssistThick) {
-            self.aimAssistLayer.lineWidth = aimAssistThick;
-            s_appAimW = aimAssistThick;
-        }
-        if (s_appAimR != aimAssistR || s_appAimG != aimAssistG || s_appAimB != aimAssistB) {
-            self.aimAssistLayer.strokeColor = [UIColor colorWithRed:aimAssistR green:aimAssistG blue:aimAssistB alpha:1.0f].CGColor;
-            s_appAimR = aimAssistR; s_appAimG = aimAssistG; s_appAimB = aimAssistB;
+            static float s_appAimR = -1.f, s_appAimG = -1.f, s_appAimB = -1.f, s_appAimW = -1.f;
+            if (s_appAimW != aimAssistThick) {
+                self.aimAssistLayer.lineWidth = aimAssistThick;
+                s_appAimW = aimAssistThick;
+            }
+            if (s_appAimR != aimAssistR || s_appAimG != aimAssistG || s_appAimB != aimAssistB) {
+                self.aimAssistLayer.strokeColor = [UIColor colorWithRed:aimAssistR green:aimAssistG blue:aimAssistB alpha:1.0f].CGColor;
+                s_appAimR = aimAssistR; s_appAimG = aimAssistG; s_appAimB = aimAssistB;
+            }
         }
 
         // Keep frame alive when Brutal needs work (ON, still patched, or has saved addrs to restore).
@@ -5213,7 +5213,7 @@ static inline uint64_t ESPPhaseNowUS(void) {
         }
 
         bool showVisuals = (isESP || isESP2);
-        
+
         MenuViewApplyPath(self.bgFillBlackLayer, showVisuals ? buffers.bgFillBlackPath : nil, buffers.bgFillBlackDirty);
         MenuViewApplyPath(self.boxLayer, showVisuals ? buffers.boxPath : nil, buffers.boxDirty);
         MenuViewApplyPath(self.boxBotLayer, showVisuals ? buffers.boxBotPath : nil, buffers.boxBotDirty);
@@ -5261,8 +5261,6 @@ static inline uint64_t ESPPhaseNowUS(void) {
         }
 
         ESPGeometryBuffersRelease(&buffers);
-
-        CGMutablePathRef fovPath = CGPathCreateMutable();
         // Drawn only where the ring is a true statement, which is exactly where
         // the aim is gated by it: aimFovSq at esp.mm:4067 is (isAimbot &&
         // !useSphereAim) ? aimFov^2 : 0.
@@ -5281,10 +5279,35 @@ static inline uint64_t ESPPhaseNowUS(void) {
         // Silent has no sphere mode, so the ring is its only range guide.
         // Draw it when silent is on as well as when Aimbot is in FOV mode.
         const BOOL fovBoundsAim = isShowFovCircle && (isAimSilent || (isAimbot && aimSphereMode == 0));
-        BOOL hasFov = RenderFOVCirclePath(fovPath, viewWidth, viewHeight,
-                                          fovBoundsAim, fovSize);
-        self.fovLayer.path = hasFov ? fovPath : nil;
-        CGPathRelease(fovPath);
+        {
+            static CGMutablePathRef s_cachedFovPath = NULL;
+            static BOOL s_cachedHasFov = NO;
+            static BOOL s_cachedFovBounds = NO;
+            static float s_cachedFovSize = -1.0f;
+            static CGFloat s_cachedFovW = -1.0, s_cachedFovH = -1.0;
+            if (!s_cachedFovPath || s_cachedFovBounds != fovBoundsAim ||
+                fabsf(s_cachedFovSize - fovSize) > 0.01f ||
+                fabs(s_cachedFovW - viewWidth) > 0.5 ||
+                fabs(s_cachedFovH - viewHeight) > 0.5) {
+                if (!s_cachedFovPath) s_cachedFovPath = CGPathCreateMutable();
+                else {
+                    CGPathRelease(s_cachedFovPath);
+                    s_cachedFovPath = CGPathCreateMutable();
+                }
+                s_cachedHasFov = RenderFOVCirclePath(s_cachedFovPath, viewWidth, viewHeight,
+                                                     fovBoundsAim, fovSize);
+                s_cachedFovBounds = fovBoundsAim;
+                s_cachedFovSize = fovSize;
+                s_cachedFovW = viewWidth;
+                s_cachedFovH = viewHeight;
+                self.fovLayer.path = s_cachedHasFov ? s_cachedFovPath : nil;
+            } else {
+                CGPathRef wantFov = s_cachedHasFov ? s_cachedFovPath : nil;
+                if (self.fovLayer.path != wantFov) {
+                    self.fovLayer.path = wantFov;
+                }
+            }
+        }
 
         // Every layer has now been assigned, fovLayer and aimAssistLayer
         // included, so this is the first point at which the counts describe
@@ -5318,9 +5341,17 @@ static inline uint64_t ESPPhaseNowUS(void) {
             if (![self.lastStatusString isEqualToString:countText]) {
                 self.lastStatusString = countText;
                 self.statusLayer.string = countText;
-                self.statusLayer.foregroundColor = countColor.CGColor;
+                if (localCanvasVisible) {
+                    self.statusLayer.foregroundColor = countColor.CGColor;
+                }
                 self.statusLayer.fontSize = fontSize;
-                self.statusLayer.font = (__bridge CFTypeRef)LoadCountFont(fontSize).fontName;
+                static NSString *s_countFontName = nil;
+                if (!s_countFontName) {
+                    s_countFontName = LoadCountFont(fontSize).fontName;
+                }
+                if (s_countFontName) {
+                    self.statusLayer.font = (__bridge CFTypeRef)s_countFontName;
+                }
             }
 
             CGFloat countWidth = 100.0f;
@@ -5332,7 +5363,9 @@ static inline uint64_t ESPPhaseNowUS(void) {
             if (!CGRectEqualToRect(self.statusLayer.frame, newStatusFrame)) {
                 self.statusLayer.frame = newStatusFrame;
             }
-            self.statusLayer.masksToBounds = NO;
+            if (localCanvasVisible && self.statusLayer.masksToBounds) {
+                self.statusLayer.masksToBounds = NO;
+            }
             if (self.statusLayer.hidden) self.statusLayer.hidden = NO;
         } else {
             if (!self.statusLayer.hidden) self.statusLayer.hidden = YES;
