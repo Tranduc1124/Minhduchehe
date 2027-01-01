@@ -514,11 +514,14 @@ void GameTargetSetSelectedId(NSString *gameId) {
     GameOffsetsReload();
 }
 
+static uint32_t gLoadedSlotIdx = UINT32_MAX;
+
 void GameOffsetsLockAndScrub(void) {
     pthread_mutex_lock(&gOffsetsMtx);
     volatile uint8_t *p = reinterpret_cast<volatile uint8_t *>(&gRuntimeOffsets);
     for (size_t i = 0; i < sizeof(gRuntimeOffsets); i++) p[i] = 0u;
     gOffsetsUnlocked = false;
+    gLoadedSlotIdx = UINT32_MAX;
     gLastResolvedMatchGame = 0;
     gLastResolvedLocalPlayer = 0;
     gLastResolvedMgPid = 0;
@@ -532,6 +535,11 @@ void GameOffsetsReload(void) {
     gIsMax = GameIdIsMax(selectedId);
     gIsGlobal = GameIdIsGlobal(selectedId);
     uint32_t slotIdx = gIsGlobal ? 2u : (gIsMax ? 1u : 0u);
+    if (gOffsetsUnlocked && gLoadedSlotIdx == slotIdx && MDShieldInlineCapCheck()) {
+        gActiveOffsets = &gRuntimeOffsets;
+        pthread_mutex_unlock(&gOffsetsMtx);
+        return;
+    }
     GameOffsets decrypted = {};
     if (MDShieldUnlockGameOffsets(&g_mdSealedOffsets,
                                   sizeof(g_mdSealedOffsets),
@@ -540,10 +548,12 @@ void GameOffsetsReload(void) {
                                   sizeof(decrypted))) {
         gRuntimeOffsets = decrypted;
         gOffsetsUnlocked = true;
+        gLoadedSlotIdx = slotIdx;
     } else {
         volatile uint8_t *p = reinterpret_cast<volatile uint8_t *>(&gRuntimeOffsets);
         for (size_t i = 0; i < sizeof(gRuntimeOffsets); i++) p[i] = 0u;
         gOffsetsUnlocked = false;
+        gLoadedSlotIdx = UINT32_MAX;
     }
     volatile uint8_t *dp = reinterpret_cast<volatile uint8_t *>(&decrypted);
     for (size_t i = 0; i < sizeof(decrypted); i++) dp[i] = 0u;

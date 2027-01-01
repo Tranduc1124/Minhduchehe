@@ -1820,7 +1820,7 @@ static void SilentAimThread(uint64_t localPlayer) {
                 bool needOffPageSlotPin = false;
                 uint64_t offPageInfoTarget = 0;
                 const bool firingSpin = g_silentFiringHint.load(std::memory_order_relaxed);
-                const uint64_t burstBudgetUS = firingSpin ? 1500ULL : 500ULL;
+                const uint64_t burstBudgetUS = firingSpin ? 1500ULL : 1200ULL;
                 const uint64_t burstEndUS = watchNowUS() + burstBudgetUS;
 
                 if ((!spanH.valid() || ds_direct_epoch() == spanH.epoch) &&
@@ -1955,7 +1955,7 @@ static void SilentAimThread(uint64_t localPlayer) {
                 if (firingSpin) {
                     sched_yield();
                 } else {
-                    std::this_thread::sleep_for(std::chrono::microseconds(40));
+                    std::this_thread::sleep_for(std::chrono::microseconds(120));
                 }
                 continue;
             }
@@ -6070,14 +6070,6 @@ static void EspEmitStatusLine(void) {
         }
         s_lastMatchDiag = match;
         s_lastMatchGame = matchGame;
-        static CFTimeInterval s_cacheLog = 0;
-        CFTimeInterval nowC = CACurrentMediaTime();
-        if (nowC - s_cacheLog > 5.0) {
-            s_cacheLog = nowC;
-            DSPageCacheDiag cd = ds_page_cache_diag();
-            NSLog(@"[DS] DIAG cache gen=%llu live=%d staleGen=%d",
-                  (unsigned long long)cd.generation, cd.liveSlots, cd.staleGen);
-        }
     }
 
     uint64_t myPawnObject = getLocalPlayer(match);
