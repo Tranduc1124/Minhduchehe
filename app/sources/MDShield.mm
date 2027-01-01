@@ -42,6 +42,8 @@ extern void StopESPHost(void);
 extern void kernelBootStart(void);
 extern void kernelBootStartKernelOnly(void);
 extern int HUDMainEntry(int argc, char *argv[]);
+extern void GameOffsetsReload(void);
+extern void GameOffsetsLockAndScrub(void);
 #ifdef __cplusplus
 }
 #endif
@@ -473,11 +475,27 @@ static BOOL MDFunctionPrologueOK(const void *rawFn, const void *mainBase) {
     uint32_t w[8];
     for (size_t k = 0; k < rawInsns; k++) w[k] = ins[k];
 
+    auto isMovImmW0X0 = [](uint32_t op) -> bool {
+        return ((op & 0xFFE0001Fu) == 0x52800000u ||
+                (op & 0xFFE0001Fu) == 0xD2800000u ||
+                (op & 0xFFE0001Fu) == 0x12800000u ||
+                (op & 0xFFE0001Fu) == 0x92800000u ||
+                op == 0x2A1F03E0u || op == 0xAA1F03E0u);
+    };
+
     size_t effInsns = rawInsns;
     bool seenCondPre = false;
+    int lastBlIdx = -1;
     for (size_t k = 0; k < rawInsns; k++) {
         uint32_t op = w[k];
         if (MDArm64IsReturn(op)) {
+            if (!seenCondPre && k > 0u) {
+                if ((int)(k - 1u) > lastBlIdx && isMovImmW0X0(w[k - 1u])) return NO;
+                if (k >= 2u && (int)(k - 2u) > lastBlIdx && isMovImmW0X0(w[k - 2u]) &&
+                    ((w[k - 1u] & 0xFFC07FFFu) == 0xA8C07BFDu || (w[k - 1u] & 0xFFC07FFFu) == 0xA9407BFDu)) {
+                    return NO;
+                }
+            }
             effInsns = k;
             break;
         }
@@ -487,6 +505,7 @@ static BOOL MDFunctionPrologueOK(const void *rawFn, const void *mainBase) {
         }
         bool isB  = ((op & 0xFC000000u) == 0x14000000u);
         bool isBL = ((op & 0xFC000000u) == 0x94000000u);
+        if (isBL) lastBlIdx = (int)k;
         if ((isB || isBL) && textStart < textEnd) {
             uintptr_t pc = fnAddr + (uintptr_t)(k * 4u);
             uintptr_t tgt = (uintptr_t)((uint64_t)pc + (uint64_t)MDArm64DecodeBranch26(op));
@@ -1180,7 +1199,7 @@ static BOOL MDHasBlockedDylib(void) {
 
     char n0[16], n1[16], n2[24], n3[16], n4[20], n5[20], n6[16], n7[16], n8[16], n9[20];
     char n10[16], n11[16], n12[16], n13[16], n14[16], n15[16], n16[16], n17[16], n18[16], n19[16];
-    char n20[16], n21[16], n22[16], n23[16];
+    char n20[16], n21[16], n22[16], n23[16], n24[16], n25[16], n26[16], n27[16];
     MD_OBF_CSTR("frida", n0);
     MD_OBF_CSTR("cycript", n1);
     MD_OBF_CSTR("sslkillswitch", n2);
@@ -1205,14 +1224,19 @@ static BOOL MDHasBlockedDylib(void) {
     MD_OBF_CSTR("dumpdecrypted", n21);
     MD_OBF_CSTR("bfinject", n22);
     MD_OBF_CSTR("objection", n23);
-    const char *needles[24] = {
+    MD_OBF_CSTR("zyrex", n24);
+    MD_OBF_CSTR("mindzegate", n25);
+    MD_OBF_CSTR("cheatiosvip", n26);
+    MD_OBF_CSTR("crackcyipa", n27);
+    const char *needles[28] = {
         n0, n1, n2, n3, n4, n5, n6, n7, n8, n9, n10, n11,
-        n12, n13, n14, n15, n16, n17, n18, n19, n20, n21, n22, n23
+        n12, n13, n14, n15, n16, n17, n18, n19, n20, n21, n22, n23,
+        n24, n25, n26, n27
     };
 
     BOOL hit = NO;
     if (insEnv && insEnv[0] != '\0') {
-        for (int k = 0; k < 24; k++) {
+        for (int k = 0; k < 28; k++) {
             if (strcasestr(insEnv, needles[k]) != nullptr) {
                 hit = YES;
                 break;
@@ -1225,7 +1249,7 @@ static BOOL MDHasBlockedDylib(void) {
         const char *name = _dyld_get_image_name(i);
         if (!name) continue;
         if (MDIsSystemDylibPath(name)) continue;
-        for (int k = 0; k < 24; k++) {
+        for (int k = 0; k < 28; k++) {
             if (strcasestr(name, needles[k]) != nullptr) {
                 hit = YES;
                 break;
@@ -1239,6 +1263,7 @@ static BOOL MDHasBlockedDylib(void) {
     MDZeroMem(n12, sizeof(n12)); MDZeroMem(n13, sizeof(n13)); MDZeroMem(n14, sizeof(n14)); MDZeroMem(n15, sizeof(n15));
     MDZeroMem(n16, sizeof(n16)); MDZeroMem(n17, sizeof(n17)); MDZeroMem(n18, sizeof(n18)); MDZeroMem(n19, sizeof(n19));
     MDZeroMem(n20, sizeof(n20)); MDZeroMem(n21, sizeof(n21)); MDZeroMem(n22, sizeof(n22)); MDZeroMem(n23, sizeof(n23));
+    MDZeroMem(n24, sizeof(n24)); MDZeroMem(n25, sizeof(n25)); MDZeroMem(n26, sizeof(n26)); MDZeroMem(n27, sizeof(n27));
     return hit;
 }
 
@@ -1258,6 +1283,7 @@ static void MDShieldEarlyConstructorCheck(void) {
     MDApplyAttachGuard();
 
     const void *mainBase = _dyld_get_image_header(0);
+    APIClientRequireSealedCore();
     if (MDDebuggerAttached() ||
         !MDVerifyCodePagesRX() ||
         !MDFunctionPrologueOK((const void *)&MDShieldEnvironmentIntegrityOK, mainBase) ||
@@ -1265,12 +1291,18 @@ static void MDShieldEarlyConstructorCheck(void) {
         !MDFunctionPrologueOK((const void *)&MDShieldVerifyRenderTick, mainBase) ||
         !MDFunctionPrologueOK((const void *)&MDShieldEnforceIntegrityOrTerminate, mainBase) ||
         !MDFunctionPrologueOK((const void *)&MDShieldSyncWithSDK, mainBase) ||
+        !MDFunctionPrologueOK((const void *)&APIClientValidConfirmed, mainBase) ||
+        !MDFunctionPrologueOK((const void *)&APIClientIsValid, mainBase) ||
+        !MDFunctionPrologueOK((const void *)&APIClientPerformAuthorized, mainBase) ||
+        !MDFunctionPrologueOK((const void *)&APIClientContentKey, mainBase) ||
         MDHasBlockedDylib() ||
         MDHasInstrumentationThreads()) {
+        MD_INLINE_TERMINATE();
         MDTerminateAppNow();
     }
 
     if (g_mdBinarySeal.sealedFlag != MD_BUILD_SEAL_FLAG || (g_mdBinarySeal.flags & 0x02u) == 0) {
+        MD_INLINE_TERMINATE();
         MDTerminateAppNow();
     }
 
@@ -1294,6 +1326,7 @@ static void MDShieldEarlyConstructorCheck(void) {
     MDZeroMem(expectedLc, sizeof(expectedLc));
     MDZeroMem(liveLc, sizeof(liveLc));
     if (!match) {
+        MD_INLINE_TERMINATE();
         MDTerminateAppNow();
     }
 
@@ -1319,7 +1352,9 @@ static void MDShieldEarlyConstructorCheck(void) {
         (const void *)&MDFunctionPrologueOK,
         (const void *)&MDDebuggerAttached,
         (const void *)&APIClientValidConfirmed,
+        (const void *)&APIClientIsValid,
         (const void *)&APIClientPerformAuthorized,
+        (const void *)&APIClientContentKey,
         (const void *)&APIClientStartAuthorizationWithEvents,
         (const void *)&APIClientHandleOpenURL,
         (const void *)&StartESPHost,
@@ -1412,9 +1447,121 @@ BOOL MDShieldEnvironmentIntegrityOK(NSString **outReason) {
         if (outReason) *outReason = MD_OBF_STR("Phát hiện sửa đổi hàm kiểm tra.");
         return NO;
     }
-    if (MDHasBlockedDylib() || MDHasInstrumentationThreads() || !MDVerifyLazyPtrsOK(NO)) {
+    if (MDHasBlockedDylib() || MDHasInstrumentationThreads() || !MDVerifyLazyPtrsOK(NO) ||
+        !MDShieldVerifyMainImageSelectors()) {
         if (outReason) *outReason = MD_OBF_STR("Phát hiện thư viện hoặc liên kết runtime bất thường.");
         return NO;
+    }
+    return YES;
+}
+
+BOOL MDShieldKeyFormatValid(NSString *keyOrMasked) {
+    if (![keyOrMasked isKindOfClass:[NSString class]]) return NO;
+    NSString *trimmed = [[keyOrMasked stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] uppercaseString];
+    NSArray<NSString *> *prefixes = @[
+        MD_OBF_STR("VANHUMINDZE-"),
+        MD_OBF_STR("MINHDUC-"),
+        MD_OBF_STR("MINDZE-"),
+    ];
+    NSUInteger pLen = 0u;
+    for (NSString *prefix in prefixes) {
+        if ([trimmed hasPrefix:prefix]) {
+            pLen = prefix.length;
+            break;
+        }
+    }
+    if (pLen == 0u) return NO;
+    NSUInteger len = trimmed.length;
+
+    auto isAlnum = [](unichar c) -> bool {
+        return (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9');
+    };
+
+    // Exact full key: <PREFIX>-XXXX-XXXX-XXXX (pLen + 14 chars)
+    if (len == pLen + 14u) {
+        if ([trimmed characterAtIndex:(pLen + 4u)] != '-' ||
+            [trimmed characterAtIndex:(pLen + 9u)] != '-') {
+            return NO;
+        }
+        for (NSUInteger i = pLen; i < len; i++) {
+            if (i == pLen + 4u || i == pLen + 9u) continue;
+            if (!isAlnum([trimmed characterAtIndex:i])) return NO;
+        }
+        return YES;
+    }
+    // Server-masked key: <PREFIX>-****-XXXX (or <PREFIX>-****-****-XXXX)
+    if (len >= pLen + 9u && len <= pLen + 17u && [trimmed characterAtIndex:(len - 5u)] == '-') {
+        NSUInteger stars = 0;
+        for (NSUInteger i = pLen; i < len - 5u; i++) {
+            unichar c = [trimmed characterAtIndex:i];
+            if (c == '*') stars++;
+            else if (c != '-') return NO;
+        }
+        if (stars < 4u) return NO;
+        for (NSUInteger i = len - 4u; i < len; i++) {
+            if (!isAlnum([trimmed characterAtIndex:i])) return NO;
+        }
+        return YES;
+    }
+    return NO;
+}
+
+static BOOL MDContentKeyLooksNonDegenerate(NSData *ck) {
+    if (![ck isKindOfClass:[NSData class]] || ck.length != 32u) return NO;
+    const uint8_t *b = (const uint8_t *)ck.bytes;
+    uint8_t accOr = 0u;
+    bool allSame = true;
+    for (size_t i = 0; i < 32u; i++) {
+        accOr |= b[i];
+        if (b[i] != b[0]) allSame = false;
+    }
+    return (accOr != 0u && !allSame) ? YES : NO;
+}
+
+BOOL MDShieldVerifyMainImageSelectors(void) {
+    const void *mainBase = _dyld_get_image_header(0);
+    if (!mainBase) return NO;
+
+    auto checkMethod = [mainBase](Class cls, SEL sel) -> BOOL {
+        if (!cls || !sel) return YES;
+        Method m = class_getInstanceMethod(cls, sel);
+        if (!m) return YES;
+        const void *imp = MDStripPtr((const void *)method_getImplementation(m));
+        if (!imp) return NO;
+        Dl_info info{};
+        if (dladdr(imp, &info) == 0 || info.dli_fbase != mainBase) return NO;
+        return YES;
+    };
+
+    Class licCls = NSClassFromString(MD_OBF_STR("_0x913726c"));
+    if (licCls) {
+        if (!checkMethod(licCls, NSSelectorFromString(MD_OBF_STR("_0x92fea67"))) ||
+            !checkMethod(licCls, NSSelectorFromString(MD_OBF_STR("_0x92f2200"))) ||
+            !checkMethod(licCls, NSSelectorFromString(MD_OBF_STR("currentKey"))) ||
+            !checkMethod(licCls, NSSelectorFromString(MD_OBF_STR("isLifetime"))) ||
+            !checkMethod(licCls, NSSelectorFromString(MD_OBF_STR("maxDevices"))) ||
+            !checkMethod(licCls, NSSelectorFromString(MD_OBF_STR("isAuthorized"))) ||
+            !checkMethod(licCls, NSSelectorFromString(MD_OBF_STR("refreshMetadataFromSDK"))) ||
+            !checkMethod(licCls, NSSelectorFromString(MD_OBF_STR("startWithAuthorizedHandler:revokedHandler:")))) {
+            return NO;
+        }
+    }
+    Class gvcCls = NSClassFromString(MD_OBF_STR("_0x91065d9"));
+    if (gvcCls) {
+        if (!checkMethod(gvcCls, NSSelectorFromString(MD_OBF_STR("viewWillAppear:"))) ||
+            !checkMethod(gvcCls, NSSelectorFromString(MD_OBF_STR("_0x92c4c4c"))) ||
+            !checkMethod(gvcCls, NSSelectorFromString(MD_OBF_STR("_0x92595c8"))) ||
+            !checkMethod(gvcCls, NSSelectorFromString(MD_OBF_STR("_0x926761a:")))) {
+            return NO;
+        }
+    }
+    Class setCls = NSClassFromString(MD_OBF_STR("_0x91cbccc"));
+    if (setCls) {
+        if (!checkMethod(setCls, NSSelectorFromString(MD_OBF_STR("viewWillAppear:"))) ||
+            !checkMethod(setCls, NSSelectorFromString(MD_OBF_STR("contact"))) ||
+            !checkMethod(setCls, NSSelectorFromString(MD_OBF_STR("_0x92f70b6")))) {
+            return NO;
+        }
     }
     return YES;
 }
@@ -1427,6 +1574,8 @@ void MDShieldEnforceIntegrityOrTerminate(uint32_t siteId) {
         !MDBrandVerifyInfoPlistIntegrity() ||
         !MDVerifySealedArtifacts(fullMatrix) ||
         !MDShieldEnvironmentIntegrityOK(nil)) {
+        GameOffsetsLockAndScrub();
+        MD_INLINE_TERMINATE();
         MDTerminateAppNow();
     }
 }
@@ -1451,10 +1600,28 @@ void MDShieldStartWatchdog(void) {
 }
 
 BOOL MDShieldSyncWithSDK(void) {
+    APIClientRequireSealedCore();
     MDShieldEnforceIntegrityOrTerminate(0x9002u);
+    if (!MDShieldVerifyMainImageSelectors()) {
+        MDShieldInvalidateLease();
+        return NO;
+    }
     BOOL sdkValid = APIClientValidConfirmed() &&
+                    APIClientIsValid() &&
                     APIClientPerformAuthorized(MD_OBF_STR("paid"), nil, nil);
     if (!sdkValid) {
+        MDShieldInvalidateLease();
+        return NO;
+    }
+
+    NSData *contentKey = APIClientContentKey();
+    if (!MDContentKeyLooksNonDegenerate(contentKey)) {
+        MDShieldInvalidateLease();
+        return NO;
+    }
+
+    NSString *activeKey = APIClientRenderTemplate(MD_OBF_STR("%tserver_key%"));
+    if (!MDShieldKeyFormatValid(activeKey)) {
         MDShieldInvalidateLease();
         return NO;
     }
@@ -1466,6 +1633,7 @@ BOOL MDShieldSyncWithSDK(void) {
     g_mdCapWordB = (~expectedCap) ^ MD_BUILD_MASK_B;
     g_mdSealShadow = MD_BUILD_SHADOW_VAL ^ MD_BUILD_SHADOW_MSK;
     g_mdSealArmed = MD_BUILD_ARM_MAGIC;
+    GameOffsetsReload();
     return YES;
 }
 
@@ -1476,6 +1644,146 @@ void MDShieldInvalidateLease(void) {
     g_mdCapWordB = 0;
     g_mdSealShadow = 0;
     g_mdSealArmed = 0;
+    GameOffsetsLockAndScrub();
+}
+
+BOOL MDShieldUnlockGameOffsets(const volatile void *slotPtr,
+                               size_t slotBytes,
+                               uint32_t slotIndex,
+                               void *outStruct,
+                               size_t outStructBytes) {
+    if (!outStruct || outStructBytes == 0u) return NO;
+    MDZeroMem(outStruct, outStructBytes);
+
+    if (!slotPtr || slotBytes < 72u + (outStructBytes * 2u)) return NO;
+    if (!MDShieldInlineGateCheck() || !MDShieldVerifyMainImageSelectors()) return NO;
+    if (!APIClientValidConfirmed() || !APIClientIsValid() ||
+        !APIClientPerformAuthorized(MD_OBF_STR("paid"), nil, nil)) {
+        return NO;
+    }
+    NSData *contentKey = APIClientContentKey();
+    if (!MDContentKeyLooksNonDegenerate(contentKey)) return NO;
+    NSString *activeKey = APIClientRenderTemplate(MD_OBF_STR("%tserver_key%"));
+    if (!MDShieldKeyFormatValid(activeKey)) return NO;
+
+    const volatile uint8_t *raw = (const volatile uint8_t *)slotPtr;
+    if (raw[16] != MD_BUILD_OFFSETS_FLAG) return NO;
+
+    const uint32_t slotCount = (raw[17] >= 2u && raw[17] <= 8u) ? (uint32_t)raw[17] : 2u;
+    if (slotIndex >= slotCount || slotBytes < 72u + (outStructBytes * (size_t)slotCount)) return NO;
+
+    uint32_t storedStructBytes =
+        (uint32_t)raw[20] |
+        ((uint32_t)raw[21] << 8) |
+        ((uint32_t)raw[22] << 16) |
+        ((uint32_t)raw[23] << 24);
+    if (storedStructBytes != (uint32_t)outStructBytes) return NO;
+
+    // Independently recompute live code/header/bundle digests so stubbing MDVerifySealedArtifacts
+    // cannot produce the decryption key for GameOffsets.
+    uint8_t sealKey[32], buildSalt[32], dynMask[32];
+    MDReconstructBuildSealMaterial(sealKey, buildSalt, dynMask);
+
+    uint8_t liveLc[32] = {0}, liveText[32] = {0}, liveMat[32] = {0};
+    BOOL hasMatrix = ((g_mdBinarySeal.flags & 0x01u) != 0);
+    BOOL digestOk = MDComputeMachOLoadCmdDigest(buildSalt, liveLc) &&
+                    MDComputeMultiTextDigest(buildSalt, liveText);
+    if (digestOk && hasMatrix) {
+        digestOk = MDComputeBundleMatrixAndTemplatesDigest(g_mdBinarySeal.matrixBytes, liveMat);
+    }
+    if (!digestOk) {
+        MDZeroMem(sealKey, sizeof(sealKey));
+        MDZeroMem(buildSalt, sizeof(buildSalt));
+        MDZeroMem(dynMask, sizeof(dynMask));
+        MDZeroMem(liveLc, sizeof(liveLc));
+        MDZeroMem(liveText, sizeof(liveText));
+        MDZeroMem(liveMat, sizeof(liveMat));
+        return NO;
+    }
+
+    // offsetKey = HMAC-SHA256(sealKey, "MD-OFFSETS-V7:" || liveText || liveLc || liveMat)
+    char prefixBuf[20];
+    MD_OBF_CSTR("MD-OFFSETS-V7:", prefixBuf);
+    const size_t prefixLen = strlen(prefixBuf);
+    uint8_t kdfMsg[128];
+    memcpy(kdfMsg, prefixBuf, prefixLen);
+    memcpy(kdfMsg + prefixLen, liveText, 32u);
+    memcpy(kdfMsg + prefixLen + 32u, liveLc, 32u);
+    memcpy(kdfMsg + prefixLen + 64u, liveMat, 32u);
+
+    uint8_t offsetKey[32] = {0};
+    CCHmac(kCCHmacAlgSHA256, sealKey, 32u, kdfMsg, prefixLen + 96u, offsetKey);
+
+    MDZeroMem(prefixBuf, sizeof(prefixBuf));
+    MDZeroMem(kdfMsg, sizeof(kdfMsg));
+    MDZeroMem(sealKey, sizeof(sealKey));
+    MDZeroMem(buildSalt, sizeof(buildSalt));
+    MDZeroMem(dynMask, sizeof(dynMask));
+    MDZeroMem(liveLc, sizeof(liveLc));
+    MDZeroMem(liveText, sizeof(liveText));
+    MDZeroMem(liveMat, sizeof(liveMat));
+
+    uint8_t nonce[16];
+    uint8_t storedTag[32];
+    for (size_t i = 0; i < 16u; i++) nonce[i] = raw[24u + i];
+    for (size_t i = 0; i < 32u; i++) storedTag[i] = raw[40u + i];
+
+    const size_t totalCtLen = outStructBytes * (size_t)slotCount;
+    std::vector<uint8_t> ct(totalCtLen);
+    for (size_t i = 0; i < totalCtLen; i++) ct[i] = raw[72u + i];
+
+    // Authenticate HMAC-SHA256(offsetKey, nonce || ct)
+    CCHmacContext hmacCtx;
+    uint8_t liveTag[32] = {0};
+    CCHmacInit(&hmacCtx, kCCHmacAlgSHA256, offsetKey, sizeof(offsetKey));
+    CCHmacUpdate(&hmacCtx, nonce, sizeof(nonce));
+    CCHmacUpdate(&hmacCtx, ct.data(), ct.size());
+    CCHmacFinal(&hmacCtx, liveTag);
+    MDZeroMem(&hmacCtx, sizeof(hmacCtx));
+
+    if (!MDConstTimeEqual(liveTag, storedTag, 32u)) {
+        MDZeroMem(liveTag, sizeof(liveTag));
+        MDZeroMem(storedTag, sizeof(storedTag));
+        MDZeroMem(offsetKey, sizeof(offsetKey));
+        MDZeroMem(nonce, sizeof(nonce));
+        MDZeroMem(ct.data(), ct.size());
+        return NO;
+    }
+
+    // Decrypt via SHA-256 CTR keystream: SHA256(offsetKey || nonce || le32(blk))
+    std::vector<uint8_t> plain(totalCtLen);
+    uint8_t blockIn[32u + 16u + 4u];
+    memcpy(blockIn, offsetKey, 32u);
+    memcpy(blockIn + 32u, nonce, 16u);
+    uint32_t blk = 0u;
+    size_t pos = 0u;
+    while (pos < totalCtLen) {
+        blockIn[48] = (uint8_t)(blk & 0xFFu);
+        blockIn[49] = (uint8_t)((blk >> 8) & 0xFFu);
+        blockIn[50] = (uint8_t)((blk >> 16) & 0xFFu);
+        blockIn[51] = (uint8_t)((blk >> 24) & 0xFFu);
+        uint8_t ks[32];
+        CC_SHA256(blockIn, sizeof(blockIn), ks);
+        size_t take = (totalCtLen - pos < 32u) ? (totalCtLen - pos) : 32u;
+        for (size_t j = 0; j < take; j++) {
+            plain[pos + j] = (uint8_t)(ct[pos + j] ^ ks[j]);
+        }
+        MDZeroMem(ks, sizeof(ks));
+        pos += take;
+        blk++;
+    }
+
+    const size_t srcOff = (size_t)slotIndex * outStructBytes;
+    memcpy(outStruct, plain.data() + srcOff, outStructBytes);
+
+    MDZeroMem(blockIn, sizeof(blockIn));
+    MDZeroMem(liveTag, sizeof(liveTag));
+    MDZeroMem(storedTag, sizeof(storedTag));
+    MDZeroMem(offsetKey, sizeof(offsetKey));
+    MDZeroMem(nonce, sizeof(nonce));
+    MDZeroMem(ct.data(), ct.size());
+    MDZeroMem(plain.data(), plain.size());
+    return YES;
 }
 
 BOOL MDShieldVerifyLive(uint32_t siteId) {

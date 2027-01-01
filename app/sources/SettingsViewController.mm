@@ -291,7 +291,7 @@ typedef NS_ENUM(NSInteger, SettingsSection) {
                 [cell applyIconNamed:MD_OBF_STR("flame.fill") color:MDThemeOrange()];
                 [cell applyTitle:MDText(MD_OBF_STR("Target Game"), MD_OBF_STR("Trò chơi mục tiêu"))
                          subtitle:nil
-                            value:(GameTargetIsMax() ? MD_OBF_STR("Free Fire Max") : MD_OBF_STR("Free Fire Vn"))
+                            value:GameTargetDisplayName()
                      showsChevron:YES
                          tappable:YES];
             } else if (row == 1) {

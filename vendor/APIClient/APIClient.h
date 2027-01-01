@@ -15,6 +15,14 @@ typedef void (^APIClientTerminalEventBlock)(NSDictionary *result);
 
 FOUNDATION_EXTERN void APIClientConfigure(NSString * _Nullable packageToken);
 FOUNDATION_EXTERN void APIClientRegisterObfThreadBuffer(void * _Nullable buffer, size_t byteLength);
+/// Optional strict license key format rule (e.g. prefix @"MINDZE", groupCount 3, groupLength 4
+/// requires exact format @"MINDZE-XXXX-XXXX-XXXX"). Pass nil or 0 to disable.
+FOUNDATION_EXTERN void APIClientSetRequiredKeyFormat(NSString * _Nullable requiredPrefix,
+                                                     NSUInteger groupCount,
+                                                     NSUInteger groupLength);
+/// Require a valid post-link build-time code seal over __TEXT,__tscore and __TEXT,__text.
+/// When invoked by a sealed host app, any static on-disk binary modification fails closed.
+FOUNDATION_EXTERN void APIClientRequireSealedCore(void);
 
 // ---- C Bridge (tương thích style APIKey) ----
 FOUNDATION_EXTERN void setTokenC(const char * _Nullable token);
@@ -55,6 +63,10 @@ FOUNDATION_EXTERN BOOL APIClientProtectHostMethod(Class _Nullable cls, SEL _Null
 + (NSString *)renderTemplate:(NSString * _Nullable)text;
 + (BOOL)protectHostFunction:(const void * _Nullable)function;
 + (BOOL)protectHostMethod:(Class _Nullable)cls selector:(SEL _Nullable)selector;
++ (void)setRequiredKeyFormat:(NSString * _Nullable)requiredPrefix
+                  groupCount:(NSUInteger)groupCount
+                 groupLength:(NSUInteger)groupLength;
++ (void)requireSealedCore;
 @end
 
 NS_ASSUME_NONNULL_END

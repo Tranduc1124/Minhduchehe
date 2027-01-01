@@ -7,8 +7,15 @@ import hmac
 import json
 import os
 import plistlib
+import secrets
 import struct
 import sys
+
+SDK_CORE_SEAL_MAGIC = bytes([
+    0x9D, 0x41, 0xE7, 0x2B, 0x84, 0x16, 0xC3, 0x5A,
+    0xF1, 0x38, 0x6D, 0xA9, 0x0E, 0x74, 0xBD, 0x23,
+])
+SDK_CORE_SEAL_ARMED = 0xA7
 
 FAT_MAGIC = 0xCAFEBABE
 FAT_CIGAM = 0xBEBAFECA
@@ -61,18 +68,23 @@ WATCHED_OBJC_METHODS = [
     ("MDLicenseManager", "isAuthorized"),
     ("MDLicenseManager", "refreshMetadataFromSDK"),
     ("MDLicenseManager", "clearAuthorizationState"),
+    ("MDLicenseManager", "maskedCurrentKey"),
+    ("MDLicenseManager", "remainingDisplayString"),
     ("MDLicenseManager", "startWithAuthorizedHandler:revokedHandler:"),
     ("MainApplicationDelegate", "applicationDidBecomeActive:"),
     ("MainApplicationDelegate", "showMainTabsAnimated:"),
     ("MainApplicationDelegate", "showGateBackdrop"),
     ("MainApplicationDelegate", "buildMainTabController"),
+    ("GameViewController", "viewWillAppear:"),
     ("GameViewController", "actionTapped"),
     ("GameViewController", "presentBootLogAndStart"),
     ("GameViewController", "startHUDForRequest:"),
     ("ESP_View", "updateFrame"),
     ("ESP_View", "renderESPWithBuffers:viewWidth:viewHeight:matrixVpWidth:matrixVpHeight:screenCenter:"),
     ("ESPAimViewController", "toggleChangedForKey:isOn:"),
+    ("SettingsViewController", "viewWillAppear:"),
     ("SettingsViewController", "stopESP"),
+    ("SettingsViewController", "contact"),
     ("LaunchOptionsViewController", "switchChanged:"),
     ("ModMenuViewController", "viewDidLoad"),
     ("ModMenuViewController", "switchChanged:"),
@@ -259,11 +271,27 @@ def arm64_prologue_check(buf: bytes | bytearray, foff: int, fn_va: int, text_sta
     if w[0] == 0xD503201F and (is_ret(w[1]) or is_ret(w[2])):
         return False, "NOP_RET"
 
+    def is_mov_imm_w0_x0(op: int) -> bool:
+        return (
+            (op & 0xFFE0001F) in (0x52800000, 0xD2800000, 0x12800000, 0x92800000)
+            or op in (0x2A1F03E0, 0xAA1F03E0)
+        )
+
     eff = raw_insns
     seen_cond_pre = False
+    last_bl_idx = -1
     for k in range(raw_insns):
         op = w[k]
         if is_ret(op):
+            if not seen_cond_pre and k > 0:
+                if (k - 1) > last_bl_idx and is_mov_imm_w0_x0(w[k - 1]):
+                    return False, f"CONST_RET_STUB@{k}"
+                if (
+                    (k - 2) > last_bl_idx
+                    and is_mov_imm_w0_x0(w[k - 2])
+                    and ((w[k - 1] & 0xFFC07FFF) in (0xA8C07BFD, 0xA9407BFD))
+                ):
+                    return False, f"CAVE_CONST_RET_STUB@{k}"
             eff = k
             break
         if match_uncond_ind(op) is not None:
@@ -271,6 +299,8 @@ def arm64_prologue_check(buf: bytes | bytearray, foff: int, fn_va: int, text_sta
             break
         is_b = (op & 0xFC000000) == 0x14000000
         is_bl = (op & 0xFC000000) == 0x94000000
+        if is_bl:
+            last_bl_idx = k
         if is_b or is_bl:
             imm26 = op & 0x03FFFFFF
             swords = (imm26 - 0x04000000) if (imm26 & 0x02000000) else imm26
@@ -585,6 +615,60 @@ def seal_or_verify_slice(
     exp_flag = meta["seal_flag"] & 0xFF
     exp_flags_field = (0x01 if has_matrix else 0x00) | 0x02
 
+    def ctr_xor_sha256(key32: bytes, nonce16: bytes, payload: bytes) -> bytes:
+        out = bytearray(len(payload))
+        blk = 0
+        pos_i = 0
+        n = len(payload)
+        while pos_i < n:
+            ks = hashlib.sha256(key32 + nonce16 + struct.pack("<I", blk)).digest()
+            take = min(32, n - pos_i)
+            for j in range(take):
+                out[pos_i + j] = payload[pos_i + j] ^ ks[j]
+            pos_i += take
+            blk += 1
+        return bytes(out)
+
+    # Locate Slot 2: TserverShield external post-link core seal (libAPIClient.a __DATA,__data)
+    sdk_pos = buf.find(SDK_CORE_SEAL_MAGIC, search_start, search_end)
+    if sdk_pos < 0:
+        raise RuntimeError(f"[{label}] TserverShield external core seal marker not found in __DATA,__data")
+    if buf.find(SDK_CORE_SEAL_MAGIC, sdk_pos + 1, search_end) >= 0:
+        raise RuntimeError(f"[{label}] Duplicate TserverShield external core seal marker in __DATA,__data")
+    if "__tscore" not in text_sections:
+        raise RuntimeError(f"[{label}] Missing __TEXT,__tscore section for SDK core seal")
+    tscore_off, tscore_sz = text_sections["__tscore"]
+    text_off, text_sz = text_sections["__text"]
+    tscore_bytes = bytes(buf[tscore_off : tscore_off + tscore_sz])
+    text_bytes = bytes(buf[text_off : text_off + text_sz])
+
+    # Locate Slot 3: Encrypted GameOffsets slot (GameOffsets.mm __DATA,__data)
+    offsets_magic = bytes.fromhex(meta["offsets_magic"])
+    offsets_flag = meta["offsets_flag"] & 0xFF
+    off_pos = buf.find(offsets_magic, search_start, search_end)
+    if off_pos < 0:
+        raise RuntimeError(f"[{label}] GameOffsets seal marker not found in __DATA,__data")
+    if buf.find(offsets_magic, off_pos + 1, search_end) >= 0:
+        raise RuntimeError(f"[{label}] Duplicate GameOffsets seal marker in __DATA,__data")
+    struct_bytes = struct.unpack_from("<I", buf, off_pos + 20)[0]
+    if struct_bytes < 64 or struct_bytes > 65536 or (struct_bytes % 8) != 0:
+        raise RuntimeError(f"[{label}] Invalid GameOffsets structBytes={struct_bytes}")
+    slot_count = buf[off_pos + 17]
+    if slot_count == 0:
+        slot_count = 2
+    elif slot_count < 2 or slot_count > 8:
+        raise RuntimeError(f"[{label}] Invalid GameOffsets slotCount={slot_count}")
+    off_data_start = off_pos + 72
+    off_data_len = struct_bytes * slot_count
+    off_data_end = off_data_start + off_data_len
+    if off_data_end > search_end:
+        raise RuntimeError(f"[{label}] GameOffsets slot overflows __DATA,__data")
+    offset_key = hmac.new(
+        seal_key,
+        b"MD-OFFSETS-V7:" + text_digest + lc_digest + effective_mat,
+        hashlib.sha256,
+    ).digest()
+
     if verify_only:
         got_flag = buf[pos + 16]
         got_flags_field = buf[pos + 17]
@@ -607,13 +691,54 @@ def seal_or_verify_slice(
                 f"lc_ok={got_lc_xor == exp_lc_xor}, text_ok={got_text_xor == exp_text_xor}, "
                 f"mat_ok={got_mat_xor == exp_mat_xor}, hmac_ok={got_hmac == auth_hmac})"
             )
+
+        # Verify Slot 2: TserverShield external core seal
+        sdk_armed = buf[sdk_pos + 16]
+        sdk_flags = buf[sdk_pos + 17]
+        sdk_mask = bytes(buf[sdk_pos + 24 : sdk_pos + 56])
+        sdk_key_xor = bytes(buf[sdk_pos + 56 : sdk_pos + 88])
+        sdk_tscore_mac = bytes(buf[sdk_pos + 88 : sdk_pos + 120])
+        sdk_text_mac = bytes(buf[sdk_pos + 120 : sdk_pos + 152])
+        sdk_tscore_sz, sdk_text_sz = struct.unpack_from("<QQ", buf, sdk_pos + 152)
+        sdk_key = bytes(sdk_mask[i] ^ sdk_key_xor[i] for i in range(32))
+        exp_tscore_mac = hmac.new(sdk_key, tscore_bytes, hashlib.sha256).digest()
+        exp_text_mac = hmac.new(sdk_key, text_bytes, hashlib.sha256).digest()
+        if (
+            sdk_armed != SDK_CORE_SEAL_ARMED
+            or sdk_flags != 0x03
+            or sdk_tscore_sz != tscore_sz
+            or sdk_text_sz != text_sz
+            or not hmac.compare_digest(sdk_tscore_mac, exp_tscore_mac)
+            or not hmac.compare_digest(sdk_text_mac, exp_text_mac)
+        ):
+            raise RuntimeError(f"[{label}] SDK EXTERNAL CORE SEAL VERIFY FAILED")
+
+        # Verify Slot 3: Encrypted GameOffsets slot
+        got_off_flag = buf[off_pos + 16]
+        got_nonce = bytes(buf[off_pos + 24 : off_pos + 40])
+        got_off_tag = bytes(buf[off_pos + 40 : off_pos + 72])
+        got_ct = bytes(buf[off_data_start:off_data_end])
+        exp_off_tag = hmac.new(offset_key, got_nonce + got_ct, hashlib.sha256).digest()
+        if got_off_flag != offsets_flag or not hmac.compare_digest(got_off_tag, exp_off_tag):
+            raise RuntimeError(f"[{label}] GAMEOFFSETS SEAL VERIFY FAILED (flag={got_off_flag:#x}/{offsets_flag:#x})")
+        dec_plain = ctr_xor_sha256(offset_key, got_nonce, got_ct)
+        for s_idx in range(slot_count):
+            s0 = struct.unpack_from("<Q", dec_plain, s_idx * struct_bytes)[0]
+            if s0 == 0:
+                raise RuntimeError(f"[{label}] Decrypted GameOffsets sanity check failed (slot={s_idx} val={s0:#x})")
+        # Ensure zero plaintext GameOffsets struct copy leaked anywhere in the final binary
+        if buf.find(dec_plain[:64], slice_off, slice_off + slice_size) >= 0:
+            raise RuntimeError(f"[{label}] Plaintext GameOffsets copy detected inside binary!")
+
         verify_watched_objc_methods(buf, slice_off, segments, all_sections, label)
         print(
             f"[seal_binary] VERIFY_OK {label}: segs={seg_cnt} meta={meta_cnt} dylibs={dylib_cnt} "
-            f"sections={len(sizes_log)} mat={mat_size}B lc={lc_digest.hex()[:12]}"
+            f"sections={len(sizes_log)} mat={mat_size}B lc={lc_digest.hex()[:12]} "
+            f"sdk_core=OK offsets={struct_bytes}Bx{slot_count}_ENCRYPTED_OK"
         )
         return
 
+    # Write Slot 1: MDShield seal
     buf[pos + 16] = exp_flag
     buf[pos + 17] = exp_flags_field
     buf[pos + 18 : pos + 24] = b"\x00" * 6
@@ -623,10 +748,38 @@ def seal_or_verify_slice(
     buf[pos + 120 : pos + 152] = auth_hmac
     struct.pack_into("<Q", buf, pos + 152, mat_size)
 
+    # Write Slot 2: TserverShield external post-link core seal
+    sdk_mask = secrets.token_bytes(32)
+    sdk_key = secrets.token_bytes(32)
+    sdk_key_xor = bytes(sdk_mask[i] ^ sdk_key[i] for i in range(32))
+    sdk_tscore_mac = hmac.new(sdk_key, tscore_bytes, hashlib.sha256).digest()
+    sdk_text_mac = hmac.new(sdk_key, text_bytes, hashlib.sha256).digest()
+    buf[sdk_pos + 16] = SDK_CORE_SEAL_ARMED
+    buf[sdk_pos + 17] = 0x03
+    buf[sdk_pos + 18 : sdk_pos + 24] = b"\x00" * 6
+    buf[sdk_pos + 24 : sdk_pos + 56] = sdk_mask
+    buf[sdk_pos + 56 : sdk_pos + 88] = sdk_key_xor
+    buf[sdk_pos + 88 : sdk_pos + 120] = sdk_tscore_mac
+    buf[sdk_pos + 120 : sdk_pos + 152] = sdk_text_mac
+    struct.pack_into("<QQ", buf, sdk_pos + 152, tscore_sz, text_sz)
+
+    # Write Slot 3: Encrypt GameOffsets tables in-place bound to (text_digest, lc_digest, effective_mat)
+    if buf[off_pos + 16] != 0:
+        raise RuntimeError(f"[{label}] GameOffsets slot already sealed (flag={buf[off_pos + 16]:#x})")
+    off_nonce = secrets.token_bytes(16)
+    off_plain = bytes(buf[off_data_start:off_data_end])
+    off_ct = ctr_xor_sha256(offset_key, off_nonce, off_plain)
+    off_tag = hmac.new(offset_key, off_nonce + off_ct, hashlib.sha256).digest()
+    buf[off_pos + 16] = offsets_flag
+    buf[off_pos + 18 : off_pos + 20] = b"\x00\x00"
+    buf[off_pos + 24 : off_pos + 40] = off_nonce
+    buf[off_pos + 40 : off_pos + 72] = off_tag
+    buf[off_data_start:off_data_end] = off_ct
+
     print(
         f"[seal_binary] {label}: {' '.join(sizes_log[:3])} (+{max(0, len(sizes_log) - 3)} sects) "
         f"segs={seg_cnt} libs={dylib_cnt} matrix={mat_size}B sha256={text_digest.hex()[:16]}... "
-        f"sealed@0x{pos - slice_off:x}"
+        f"sealed@0x{pos - slice_off:x} sdk_seal@0x{sdk_pos - slice_off:x} offsets_enc@0x{off_pos - slice_off:x}({struct_bytes}Bx{slot_count})"
     )
 
 

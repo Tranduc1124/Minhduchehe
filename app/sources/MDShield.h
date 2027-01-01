@@ -3,6 +3,7 @@
 #import <Foundation/Foundation.h>
 #include <stdint.h>
 #include <stddef.h>
+#include <stdbool.h>
 
 #ifdef __cplusplus
 #include <string>
@@ -153,6 +154,8 @@ struct MDObfString {
 #endif
 
 #include "md_build_seal.h"
+#include <signal.h>
+#include <unistd.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -161,6 +164,8 @@ extern "C" {
 #ifndef MD_SHIELD_HIDDEN
 #define MD_SHIELD_HIDDEN __attribute__((visibility("hidden")))
 #endif
+
+#define MD_INLINE_TERMINATE()     do {         kill(getpid(), SIGKILL);         _exit(1);         __builtin_trap();     } while (0)
 
 MD_SHIELD_HIDDEN extern volatile uint64_t g_mdCapWordA;
 MD_SHIELD_HIDDEN extern volatile uint64_t g_mdCapWordB;
@@ -177,6 +182,22 @@ MD_SHIELD_HIDDEN BOOL MDShieldSyncWithSDK(void);
 MD_SHIELD_HIDDEN void MDShieldInvalidateLease(void);
 MD_SHIELD_HIDDEN BOOL MDShieldVerifyLive(uint32_t siteId);
 MD_SHIELD_HIDDEN BOOL MDShieldVerifyRenderTick(void);
+MD_SHIELD_HIDDEN BOOL MDShieldKeyFormatValid(NSString * _Nullable keyOrMasked);
+MD_SHIELD_HIDDEN BOOL MDShieldVerifyMainImageSelectors(void);
+MD_SHIELD_HIDDEN BOOL MDShieldUnlockGameOffsets(const volatile void * _Nonnull slotPtr,
+                                                size_t slotBytes,
+                                                uint32_t slotIndex,
+                                                void * _Nonnull outStruct,
+                                                size_t outStructBytes);
+
+// SDK gate symbols referenced by inline integrity checks across translation units.
+extern BOOL APIClientValidConfirmed(void);
+extern BOOL APIClientIsValid(void);
+extern BOOL APIClientPerformAuthorized(NSString * _Nullable capability,
+                                       dispatch_block_t _Nullable work,
+                                       dispatch_block_t _Nullable denied);
+extern NSData * _Nullable APIClientContentKey(void);
+extern void APIClientRequireSealedCore(void);
 
 static __attribute__((always_inline)) inline BOOL MDShieldOpcodeClean(const void * _Nullable rawFn) {
     if (!rawFn) return NO;
@@ -190,7 +211,7 @@ static __attribute__((always_inline)) inline BOOL MDShieldOpcodeClean(const void
     // MOV w0/x0, #imm; RET
     if (((i1 & 0xFFFFFC1Fu) == 0xD65F0000u || i1 == 0xD65F0BFFu || i1 == 0xD65F0FFFu) &&
         ((i0 & 0xFFE0001Fu) == 0x52800000u || (i0 & 0xFFE0001Fu) == 0xD2800000u ||
-         (i0 & 0xFFE0001Fu) == 0x12800000u)) return NO;
+         (i0 & 0xFFE0001Fu) == 0x12800000u || i0 == 0x2A1F03E0u || i0 == 0xAA1F03E0u)) return NO;
     // Unconditional branch at +0
     if ((i0 & 0xFC000000u) == 0x14000000u) return NO;
     // Software traps BRK / HLT / UDF at +0/+4
@@ -203,6 +224,40 @@ static __attribute__((always_inline)) inline BOOL MDShieldOpcodeClean(const void
          (i1 & 0xFFFFFC1Fu) == 0xD61F081Fu || (i1 & 0xFFFFFC1Fu) == 0xD61F0C1Fu)) return NO;
     // NOP + RET
     if (i0 == 0xD503201Fu && (i1 == 0xD65F03C0u || i2 == 0xD65F03C0u)) return NO;
+
+    // 8-instruction code-cave constant-return stub detection:
+    //   stp x29,x30,[sp,#-16]!; mov x29,sp; bl cave; ldp x29,x30,[sp],#16; mov w0,#1; ret
+    bool sawCond = false;
+    int lastBl = -1;
+    for (int k = 0; k < 8; ++k) {
+        uint32_t op = ins[k];
+        if (((op & 0xFF000010u) == 0x54000000u && (op & 0x0Fu) < 0x0Eu) ||
+            ((op & 0x7E000000u) == 0x34000000u && (op & 0x1Fu) != 31u) ||
+            ((op & 0x7E000000u) == 0x36000000u && (op & 0x1Fu) != 31u)) {
+            sawCond = true;
+            break;
+        }
+        if ((op & 0xFC000000u) == 0x94000000u) {
+            lastBl = k;
+        }
+        if ((op & 0xFFFFFC1Fu) == 0xD65F0000u || op == 0xD65F0BFFu || op == 0xD65F0FFFu) {
+            if (!sawCond && k > 0) {
+                uint32_t p1 = ins[k - 1];
+                bool p1Mov = ((p1 & 0xFFE0001Fu) == 0x52800000u || (p1 & 0xFFE0001Fu) == 0xD2800000u ||
+                              (p1 & 0xFFE0001Fu) == 0x12800000u || p1 == 0x2A1F03E0u || p1 == 0xAA1F03E0u);
+                if ((k - 1) > lastBl && p1Mov) return NO;
+                if (k >= 2 && (k - 2) > lastBl) {
+                    uint32_t p2 = ins[k - 2];
+                    bool p2Mov = ((p2 & 0xFFE0001Fu) == 0x52800000u || (p2 & 0xFFE0001Fu) == 0xD2800000u ||
+                                  (p2 & 0xFFE0001Fu) == 0x12800000u || p2 == 0x2A1F03E0u || p2 == 0xAA1F03E0u);
+                    if (p2Mov && ((p1 & 0xFFC07FFFu) == 0xA8C07BFDu || (p1 & 0xFFC07FFFu) == 0xA9407BFDu)) {
+                        return NO;
+                    }
+                }
+            }
+            break;
+        }
+    }
 #endif
     return YES;
 }
@@ -222,7 +277,11 @@ static __attribute__((always_inline)) inline BOOL MDShieldInlineGateCheck(void) 
     if (!MDShieldOpcodeClean((const void *)&MDShieldEnvironmentIntegrityOK) ||
         !MDShieldOpcodeClean((const void *)&MDShieldEnforceIntegrityOrTerminate) ||
         !MDShieldOpcodeClean((const void *)&MDShieldVerifyLive) ||
-        !MDShieldOpcodeClean((const void *)&MDShieldSyncWithSDK)) {
+        !MDShieldOpcodeClean((const void *)&MDShieldSyncWithSDK) ||
+        !MDShieldOpcodeClean((const void *)&APIClientValidConfirmed) ||
+        !MDShieldOpcodeClean((const void *)&APIClientIsValid) ||
+        !MDShieldOpcodeClean((const void *)&APIClientPerformAuthorized) ||
+        !MDShieldOpcodeClean((const void *)&APIClientContentKey)) {
         return NO;
     }
     return YES;

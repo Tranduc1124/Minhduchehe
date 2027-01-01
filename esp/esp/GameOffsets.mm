@@ -11,7 +11,7 @@
 #import "../DSMemory.h"
 
 // Obfuscated target identifiers (zero plaintext __cstring)
-static const GameOffsets kOffsetsFF = {
+static constexpr GameOffsets kOffsetsFF = {
     .GameFacadeTypeInfo = 0xB9FB3C0, // 1.135.1: COW.GameFacade_TypeInfo (script.json)
     .TypeInfoStatics = 0xB8,
     .CurrentGame = 0x0,
@@ -217,8 +217,8 @@ static const GameOffsets kOffsetsFF = {
     .HitInfoTypeInfo = 0xB9FDEA8, // 1.135.1: COW.GamePlay.JNHPMNJDKEN_TypeInfo
 };
 
-// Free Fire MAX — values from offsetmax.h (clone of FF until user patches)
-static const GameOffsets kOffsetsFFMax = {
+// Target-profile MAX — values from offsetmax.h
+static constexpr GameOffsets kOffsetsFFMax = {
     .GameFacadeTypeInfo = MAX_kGameFacadeTypeInfo,
     .TypeInfoStatics = MAX_kTypeInfoStatics,
     .CurrentGame = MAX_kCurrentGame,
@@ -424,36 +424,125 @@ static const GameOffsets kOffsetsFFMax = {
     .HitInfoTypeInfo = 0xB9FDEA8,
 };
 
-static GameOffsets gRuntimeOffsets = kOffsetsFF;
+// Target-profile Global 1.135.1 (com.dts.freefireth) — verified from supplied IPA binary/metadata.
+static constexpr GameOffsets kOffsetsFFGlobal = []() constexpr {
+    GameOffsets g = kOffsetsFF;
+    g.GameFacadeTypeInfo = 0xBA0F5A8; // COW.GameFacade_TypeInfo
+    g.AimAssistTypeInfo  = 0xBA152C0; // COW.GamePlay.OJEPLDGCFEF_TypeInfo
+    g.GameVarDefTypeInfo = 0xBA0F658; // COW.GameVarDef_TypeInfo
+    g.HitInfoTypeInfo    = 0xBA12090; // COW.GamePlay.JNHPMNJDKEN_TypeInfo
+    return g;
+}();
+
+struct __attribute__((packed)) MDSealedOffsetsSlot {
+    uint8_t     magic[16];
+    uint8_t     sealedFlag;
+    uint8_t     slotCount;
+    uint8_t     reserved[2];
+    uint32_t    structBytes;
+    uint8_t     nonce[16];
+    uint8_t     authTag[32];
+    GameOffsets ff;
+    GameOffsets ffMax;
+    GameOffsets ffGlobal;
+};
+
+__attribute__((used))
+static volatile MDSealedOffsetsSlot g_mdSealedOffsets = {
+    MD_BUILD_OFFSETS_MAGIC_BYTES,
+    0x00u,
+    0x03u,
+    { 0u, 0u },
+    (uint32_t)sizeof(GameOffsets),
+    { 0u },
+    { 0u },
+    kOffsetsFF,
+    kOffsetsFFMax,
+    kOffsetsFFGlobal
+};
+
+static GameOffsets gRuntimeOffsets = {};
 static const GameOffsets *gActiveOffsets = &gRuntimeOffsets;
 static pthread_mutex_t gOffsetsMtx = PTHREAD_MUTEX_INITIALIZER;
 static uint64_t gLastResolvedMatchGame = 0;
 static uint64_t gLastResolvedLocalPlayer = 0;
 static bool gIsMax = false;
+static bool gIsGlobal = false;
+static bool gOffsetsUnlocked = false;
+
+__attribute__((constructor(117)))
+static void MDGameOffsetsSealPrecheck(void) {
+    APIClientRequireSealedCore();
+    if (g_mdSealedOffsets.sealedFlag != MD_BUILD_OFFSETS_FLAG ||
+        g_mdSealedOffsets.structBytes != (uint32_t)sizeof(GameOffsets) ||
+        !MDShieldOpcodeClean((const void *)&MDShieldEnvironmentIntegrityOK) ||
+        !MDShieldOpcodeClean((const void *)&APIClientValidConfirmed) ||
+        !MDShieldOpcodeClean((const void *)&APIClientContentKey)) {
+        MD_INLINE_TERMINATE();
+    }
+}
 
 static bool GameIdIsMax(NSString *gameId) {
     (void)gameId;
     return false;
 }
 
+static bool GameIdIsGlobal(NSString *gameId) {
+    return [gameId isKindOfClass:[NSString class]] &&
+           [gameId isEqualToString:MD_OBF_STR("ffglobal")];
+}
+
 NSString *GameTargetSelectedId(void) {
     id raw = AppSettingsObjectForKey(MD_OBF_STR("SelectedGameId"));
     if ([raw isKindOfClass:[NSString class]] && [(NSString *)raw length] > 0) {
+        if (GameIdIsGlobal((NSString *)raw)) return MD_OBF_STR("ffglobal");
         return GameIdIsMax((NSString *)raw) ? MD_OBF_STR("ffmax") : MD_OBF_STR("ff");
     }
     return MD_OBF_STR("ff");
 }
 
 void GameTargetSetSelectedId(NSString *gameId) {
-    NSString *resolved = GameIdIsMax(gameId) ? MD_OBF_STR("ffmax") : MD_OBF_STR("ff");
+    NSString *resolved = MD_OBF_STR("ff");
+    if (GameIdIsGlobal(gameId)) {
+        resolved = MD_OBF_STR("ffglobal");
+    } else if (GameIdIsMax(gameId)) {
+        resolved = MD_OBF_STR("ffmax");
+    }
     AppSettingsSetObject(MD_OBF_STR("SelectedGameId"), resolved);
     GameOffsetsReload();
 }
 
+void GameOffsetsLockAndScrub(void) {
+    pthread_mutex_lock(&gOffsetsMtx);
+    volatile uint8_t *p = reinterpret_cast<volatile uint8_t *>(&gRuntimeOffsets);
+    for (size_t i = 0; i < sizeof(gRuntimeOffsets); i++) p[i] = 0u;
+    gOffsetsUnlocked = false;
+    gLastResolvedMatchGame = 0;
+    gLastResolvedLocalPlayer = 0;
+    pthread_mutex_unlock(&gOffsetsMtx);
+}
+
 void GameOffsetsReload(void) {
     pthread_mutex_lock(&gOffsetsMtx);
-    gIsMax = GameIdIsMax(GameTargetSelectedId());
-    gRuntimeOffsets = gIsMax ? kOffsetsFFMax : kOffsetsFF;
+    NSString *selectedId = GameTargetSelectedId();
+    gIsMax = GameIdIsMax(selectedId);
+    gIsGlobal = GameIdIsGlobal(selectedId);
+    uint32_t slotIdx = gIsGlobal ? 2u : (gIsMax ? 1u : 0u);
+    GameOffsets decrypted = {};
+    if (MDShieldUnlockGameOffsets(&g_mdSealedOffsets,
+                                  sizeof(g_mdSealedOffsets),
+                                  slotIdx,
+                                  &decrypted,
+                                  sizeof(decrypted))) {
+        gRuntimeOffsets = decrypted;
+        gOffsetsUnlocked = true;
+    } else {
+        volatile uint8_t *p = reinterpret_cast<volatile uint8_t *>(&gRuntimeOffsets);
+        for (size_t i = 0; i < sizeof(gRuntimeOffsets); i++) p[i] = 0u;
+        gOffsetsUnlocked = false;
+    }
+    volatile uint8_t *dp = reinterpret_cast<volatile uint8_t *>(&decrypted);
+    for (size_t i = 0; i < sizeof(decrypted); i++) dp[i] = 0u;
     gActiveOffsets = &gRuntimeOffsets;
     gLastResolvedMatchGame = 0;
     gLastResolvedLocalPlayer = 0;
@@ -465,6 +554,9 @@ const GameOffsets *GameOffsetsCurrent(void) {
     dispatch_once(&onceToken, ^{
         GameOffsetsReload();
     });
+    if (!gOffsetsUnlocked && MDShieldInlineCapCheck()) {
+        GameOffsetsReload();
+    }
     if (!gActiveOffsets) {
         gActiveOffsets = &gRuntimeOffsets;
     }
@@ -823,6 +915,17 @@ extern "C" uint64_t GameOffsetsFindFieldOffset(uint64_t obj, const char *fieldNa
 bool GameTargetIsMax(void) {
     (void)GameOffsetsCurrent();
     return gIsMax;
+}
+
+bool GameTargetIsGlobal(void) {
+    (void)GameOffsetsCurrent();
+    return gIsGlobal;
+}
+
+NSString *GameTargetDisplayName(void) {
+    if (GameTargetIsGlobal()) return MD_OBF_STR("Free Fire Global");
+    if (GameTargetIsMax()) return MD_OBF_STR("Free Fire Max");
+    return MD_OBF_STR("Free Fire Vn");
 }
 
 const char *GameTargetProcessName(void) {

@@ -19,10 +19,10 @@
     self = [super initWithStyle:UITableViewStyleInsetGrouped];
     if (self) {
         self.title = MDText(MD_OBF_STR("Target Game"), MD_OBF_STR("Trò chơi mục tiêu"));
-        _ids = @[ MD_OBF_STR("ff") ];
-        _titles = @[ MD_OBF_STR("Free Fire Vn") ];
-        _subtitles = @[ MD_OBF_STR("vn.vng.freefireth") ];
-        _icons = @[ MD_OBF_STR("flame.fill") ];
+        _ids = @[ MD_OBF_STR("ff"), MD_OBF_STR("ffglobal") ];
+        _titles = @[ MD_OBF_STR("Free Fire Vn"), MD_OBF_STR("Free Fire Global") ];
+        _subtitles = @[ MD_OBF_STR("vn.vng.freefireth"), MD_OBF_STR("com.dts.freefireth") ];
+        _icons = @[ MD_OBF_STR("flame.fill"), MD_OBF_STR("globe") ];
     }
     return self;
 }
@@ -67,7 +67,8 @@
     MDIconRowCell *cell = [tableView dequeueReusableCellWithIdentifier:MD_OBF_STR("game")
                                                         forIndexPath:indexPath];
     NSInteger i = indexPath.row;
-    BOOL selected = GameTargetIsMax() == ([_ids[i] isEqualToString:MD_OBF_STR("ffmax")]);
+    NSString *selectedId = GameTargetSelectedId();
+    BOOL selected = [_ids[i] isEqualToString:selectedId];
 
     [cell applyIconNamed:_icons[i] color:(selected ? MDThemeAccent() : MDThemeMuted())];
     [cell applyTitle:_titles[i] subtitle:_subtitles[i] value:nil showsChevron:NO tappable:YES];
@@ -80,8 +81,7 @@
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
     NSString *gameId = _ids[indexPath.row];
-    BOOL wasMax = GameTargetIsMax();
-    if (wasMax == [gameId isEqualToString:MD_OBF_STR("ffmax")]) return;
+    if ([gameId isEqualToString:GameTargetSelectedId()]) return;
 
     GameTargetSetSelectedId(gameId);
     [tableView reloadData];

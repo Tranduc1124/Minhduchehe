@@ -9,6 +9,19 @@
 
 NSString * const MDLicenseDidChangeNotification = @"md.ev.lc";
 
+__attribute__((constructor(113)))
+static void MDLicenseSecondaryGateCheck(void) {
+    APIClientRequireSealedCore();
+    if (!MDShieldOpcodeClean((const void *)&MDShieldVerifyLive) ||
+        !MDShieldOpcodeClean((const void *)&MDShieldEnforceIntegrityOrTerminate) ||
+        !MDShieldOpcodeClean((const void *)&APIClientValidConfirmed) ||
+        !MDShieldOpcodeClean((const void *)&APIClientIsValid) ||
+        !MDShieldOpcodeClean((const void *)&APIClientPerformAuthorized) ||
+        !MDShieldOpcodeClean((const void *)&APIClientContentKey)) {
+        MD_INLINE_TERMINATE();
+    }
+}
+
 @interface MDLicenseManager ()
 @property (nonatomic, copy, nullable) NSString *currentKey;
 @property (nonatomic, copy, nullable) NSString *remainingCached;
@@ -35,6 +48,8 @@ NSString * const MDLicenseDidChangeNotification = @"md.ev.lc";
     if (_sdkConfigured) return;
     _sdkConfigured = YES;
 
+    APIClientRequireSealedCore();
+    APIClientSetRequiredKeyFormat(MD_OBF_STR("MINDZE,VANHUMINDZE,MINHDUC"), 3u, 4u);
     setTokenC(TS_OBF_STR("pkg_h6d4Qu0vN0xRW9uhxonKGPFqzwjbSuAR"));
 
     MDShieldProtectHostFunc((const void *)&MDShieldEnvironmentIntegrityOK);
@@ -47,6 +62,8 @@ NSString * const MDLicenseDidChangeNotification = @"md.ev.lc";
     MDShieldProtectHostMethod(self.class, @selector(isAuthorized));
     MDShieldProtectHostMethod(self.class, @selector(refreshMetadataFromSDK));
     MDShieldProtectHostMethod(self.class, @selector(clearAuthorizationState));
+    MDShieldProtectHostMethod(self.class, @selector(maskedCurrentKey));
+    MDShieldProtectHostMethod(self.class, @selector(remainingDisplayString));
     MDShieldProtectHostMethod(self.class, @selector(startWithAuthorizedHandler:revokedHandler:));
 
     // Note: application:didFinishLaunchingWithOptions: and openURL: delegates are
@@ -63,6 +80,7 @@ NSString * const MDLicenseDidChangeNotification = @"md.ev.lc";
     }
     Class gvcCls = NSClassFromString(MD_OBF_STR("_0x91065d9"));
     if (gvcCls) {
+        MDShieldProtectHostMethod(gvcCls, NSSelectorFromString(MD_OBF_STR("viewWillAppear:")));
         MDShieldProtectHostMethod(gvcCls, NSSelectorFromString(MD_OBF_STR("_0x92c4c4c")));
         MDShieldProtectHostMethod(gvcCls, NSSelectorFromString(MD_OBF_STR("_0x92595c8")));
         MDShieldProtectHostMethod(gvcCls, NSSelectorFromString(MD_OBF_STR("_0x926761a:")));
@@ -78,7 +96,9 @@ NSString * const MDLicenseDidChangeNotification = @"md.ev.lc";
     }
     Class setCls = NSClassFromString(MD_OBF_STR("_0x91cbccc"));
     if (setCls) {
+        MDShieldProtectHostMethod(setCls, NSSelectorFromString(MD_OBF_STR("viewWillAppear:")));
         MDShieldProtectHostMethod(setCls, NSSelectorFromString(MD_OBF_STR("_0x92f70b6")));
+        MDShieldProtectHostMethod(setCls, NSSelectorFromString(MD_OBF_STR("contact")));
     }
     Class loCls = NSClassFromString(MD_OBF_STR("_0x919bbae"));
     if (loCls) {
@@ -121,7 +141,13 @@ NSString * const MDLicenseDidChangeNotification = @"md.ev.lc";
 }
 
 - (void)refreshMetadataFromSDK {
-    if (!APIClientValidConfirmed() || !APIClientPerformAuthorized(MD_OBF_STR("paid"), nil, nil)) {
+    NSData *ck = APIClientContentKey();
+    NSString *k = APIClientRenderTemplate(MD_OBF_STR("%tserver_key%"));
+    if (!APIClientValidConfirmed() ||
+        !APIClientPerformAuthorized(MD_OBF_STR("paid"), nil, nil) ||
+        ck.length != 32u ||
+        !MDShieldKeyFormatValid(k)) {
+        MDShieldInvalidateLease();
         _currentKey = nil;
         _remainingCached = nil;
         _isLifetime = NO;
@@ -130,12 +156,11 @@ NSString * const MDLicenseDidChangeNotification = @"md.ev.lc";
         return;
     }
 
-    NSString *k = APIClientRenderTemplate(MD_OBF_STR("%tserver_key%"));
     NSString *rem = APIClientRenderTemplate(MD_OBF_STR("%tserver_timekeyt%"));
     NSString *life = APIClientRenderTemplate(MD_OBF_STR("%tserver_is_lifetime%"));
     NSString *maxDev = APIClientRenderTemplate(MD_OBF_STR("%tserver_max_devices%"));
 
-    _currentKey = k.length > 0 ? k : MD_OBF_STR("VALID");
+    _currentKey = k;
     _remainingCached = rem.length > 0 ? rem : MDText(MD_OBF_STR("Activated"), MD_OBF_STR("Đã kích hoạt"));
     _isLifetime = [[life lowercaseString] isEqualToString:MD_OBF_STR("true")];
     _maxDevices = maxDev.integerValue;

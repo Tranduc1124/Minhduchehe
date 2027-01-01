@@ -703,7 +703,7 @@
     NSString *ver = [[NSBundle mainBundle].infoDictionary objectForKey:MD_OBF_STR("CFBundleShortVersionString")] ?: @"";
     _metaBadgeLabel.text = ver.length ? [NSString stringWithFormat:MD_OBF_STR("v%@ · iOS %@"), ver, [[UIDevice currentDevice] systemVersion]] : @"";
 
-    NSString *targetTitle = GameTargetIsMax() ? MD_OBF_STR("Free Fire Max") : MD_OBF_STR("Free Fire Vn");
+    NSString *targetTitle = GameTargetDisplayName();
     _targetValueLabel.text = targetTitle;
     _licenseValueLabel.text = [[MDLicenseManager shared] remainingDisplayString];
 

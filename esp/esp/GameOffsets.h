@@ -205,7 +205,7 @@ typedef struct GameOffsets {
     uint64_t AttrsBuffEcaWeaponScatterScale;  // +0x120 (PlayerAttributes.BuffEcaWeaponScatterScale)
     uint64_t AttrsBuffEcaScatterNumScale;     // +0x128 (PlayerAttributes.BuffEcaScatterNumScale)
     uint64_t AttrsBuffEcaScatterMaxScale;     // +0x130 (PlayerAttributes.BuffEcaScatterMaxScale)
-    uint64_t AttrsBuffEcaIgnoreWeaponScatter; // +0x300 (SafeReference<uint>)
+    uint64_t AttrsBuffEcaIgnoreWeaponScatter; // +0x358 (SafeReference<uint>)
     uint64_t AttrsReloadNoConsumeAmmo;        // +0xD8 (PlayerAttributes.ReloadNoConsumeAmmoclip)
     uint64_t AttrsShootNoReload;              // +0xD9 (PlayerAttributes.ShootNoReload)
     // FastFire player-level scales (dump: get/set FireIntervalScale* around these):
@@ -262,21 +262,26 @@ const GameOffsets *GameOffsetsCurrent(void);
 /** Re-read SelectedGameId prefs and switch table + process name. Call on Home select and HUD/ESP start. */
 void GameOffsetsReload(void);
 
+/** Wipe decrypted runtime offsets immediately on revoke/tamper. */
+void GameOffsetsLockAndScrub(void);
+
 /** Runtime IL2CPP field/object resolver for iOS: verifies and auto-adjusts offsets from live metadata. */
 void GameOffsetsResolveRuntime(uint64_t matchGame, uint64_t match, uint64_t localPlayer);
 uint64_t Il2CppFindHandlerInfoOffset(uint64_t handlerObj);
 bool GameOffsetsCheckObjectClass(uint64_t obj, const char *expectedClassName);
 uint64_t GameOffsetsFindFieldOffset(uint64_t obj, const char *fieldName);
 
-/** "ff" or "ffmax" (default "ff"). */
+/** "ff", "ffglobal", or "ffmax" (default "ff"). */
 #ifdef __OBJC__
 NSString *GameTargetSelectedId(void);
 void GameTargetSetSelectedId(NSString *gameId);
+NSString *GameTargetDisplayName(void);
 #endif
 
 /** Process p_comm: FreeFire | FreeFireMAX */
 const char *GameTargetProcessName(void);
 bool GameTargetIsMax(void);
+bool GameTargetIsGlobal(void);
 bool GameTargetIsRunning(void);
 int GameTargetProcessPid(void);
 uintptr_t GameTargetModuleBase(void);
