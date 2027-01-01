@@ -268,7 +268,7 @@ static bool pac_run_oracle_with_keys(uint32_t clearFlagOff1, uint32_t clearMask1
 
     ExceptionMessage exc;
     memset(&exc, 0, sizeof(exc));
-    bool got = wait_exception(exceptionPort, &exc, 120, false);
+    bool got = wait_exception(exceptionPort, &exc, 250, false);
     uint64_t x16 = got ? exc.threadState.__x[16] : 0;
     uint64_t excPC = got ? native_strip(exc.threadState.__pc) : 0;
     uint64_t excCode2 = got ? exc.codeSecond : 0;
@@ -482,8 +482,16 @@ uint64_t remote_pac(uint64_t remoteThreadAddr, uint64_t address, uint64_t modifi
     }
 
     if (g_pacOracleReady) {
-        pac_clear_slot_mask(pacThreadAddr, g_pacOracleClearFlagOff, g_pacOracleClearMask, NULL);
-        pac_clear_slot_mask(pacThreadAddr, g_pacOracleClearFlagOff2, g_pacOracleClearMask2, NULL);
+        if (!pac_clear_slot_mask(pacThreadAddr, g_pacOracleClearFlagOff, g_pacOracleClearMask, NULL) ||
+            !pac_clear_slot_mask(pacThreadAddr, g_pacOracleClearFlagOff2, g_pacOracleClearMask2, NULL)) {
+            printf("[%s:%d] pac_clear_slot_mask failed for remote_pac\n", __FUNCTION__, __LINE__);
+            pac_cleanup(pacThread, exceptionPort, stack);
+            return 0;
+        }
+    } else if (!pac_is_local_active()) {
+        printf("[%s:%d] remote_pac refused: PAC oracle not active\n", __FUNCTION__, __LINE__);
+        pac_cleanup(pacThread, exceptionPort, stack);
+        return 0;
     }
 
     thread_set_pac_keys(pacThreadAddr, keyA, keyB);
@@ -498,7 +506,7 @@ uint64_t remote_pac(uint64_t remoteThreadAddr, uint64_t address, uint64_t modifi
     ExceptionMessage exc;
     memset(&exc, 0, sizeof(exc));
 
-    if (!wait_exception(exceptionPort, &exc, 100, false)) {
+    if (!wait_exception(exceptionPort, &exc, 250, false)) {
         printf("[%s:%d] wait_exception failed\n", __FUNCTION__, __LINE__);
         pac_cleanup(pacThread, exceptionPort, stack);
         return 0;
@@ -508,17 +516,21 @@ uint64_t remote_pac(uint64_t remoteThreadAddr, uint64_t address, uint64_t modifi
 
     pac_cleanup(pacThread, exceptionPort, stack);
 
-    if (signedAddress != 0 && signedAddress != (uint64_t)-1 && signedAddress != address) {
-        pthread_mutex_lock(&g_pacCacheLock);
-        g_pacSigCache[g_pacSigCacheNext].valid = true;
-        g_pacSigCache[g_pacSigCacheNext].keyA = keyA;
-        g_pacSigCache[g_pacSigCacheNext].keyB = keyB;
-        g_pacSigCache[g_pacSigCacheNext].address = address;
-        g_pacSigCache[g_pacSigCacheNext].modifier = modifier;
-        g_pacSigCache[g_pacSigCacheNext].signedAddress = signedAddress;
-        g_pacSigCacheNext = (g_pacSigCacheNext + 1) % PAC_SIG_CACHE_CAP;
-        pthread_mutex_unlock(&g_pacCacheLock);
+    if (signedAddress == 0 || signedAddress == (uint64_t)-1 || signedAddress == address) {
+        printf("[%s:%d] remote_pac produced invalid/unsigned result=0x%llx for addr=0x%llx\n",
+               __FUNCTION__, __LINE__, (unsigned long long)signedAddress, (unsigned long long)address);
+        return 0;
     }
+
+    pthread_mutex_lock(&g_pacCacheLock);
+    g_pacSigCache[g_pacSigCacheNext].valid = true;
+    g_pacSigCache[g_pacSigCacheNext].keyA = keyA;
+    g_pacSigCache[g_pacSigCacheNext].keyB = keyB;
+    g_pacSigCache[g_pacSigCacheNext].address = address;
+    g_pacSigCache[g_pacSigCacheNext].modifier = modifier;
+    g_pacSigCache[g_pacSigCacheNext].signedAddress = signedAddress;
+    g_pacSigCacheNext = (g_pacSigCacheNext + 1) % PAC_SIG_CACHE_CAP;
+    pthread_mutex_unlock(&g_pacCacheLock);
 
     return signedAddress;
 }
