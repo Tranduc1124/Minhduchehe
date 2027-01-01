@@ -10,6 +10,8 @@
 #import <math.h>
 #import <pthread.h>
 #import <string.h>
+#import <pthread.h>
+#import <string.h>
 
 extern uint64_t Moudule_Base;
 
@@ -599,6 +601,8 @@ static inline bool ReadValidatedEAimAssistSlot(uint64_t localPlayerPawn, uint64_
     return true;
 }
 
+static void ClearDispersionSavedStateLocked(void);
+
 void ResetGameLogicProcessState(void) {
     g_facadeCachedOff = 0;
     g_facadeProbeTick = 0;
@@ -611,6 +615,7 @@ void ResetGameLogicProcessState(void) {
     g_savedEAimAssistMode = kEAimAssistAllOn;
     g_eAimAssistModeSaved = false;
     g_defaultAADisabled = false;
+    ClearDispersionSavedStateLocked();
 }
 
 void DisableGameDefaultAimAssist(uint64_t localPlayerPawn, bool disable) {
@@ -654,4 +659,387 @@ void DisableGameDefaultAimAssist(uint64_t localPlayerPawn, bool disable) {
     g_savedEAimAssistMode = kEAimAssistAllOn;
     g_defaultAADisabled = false;
     g_eAimAssistModeSaved = false;
+}
+
+// --- Reversible weapon parameter stabilization (recoil & dispersion) ---
+// Saves original values per address/curve so toggling OFF restores exact defaults.
+namespace {
+
+constexpr size_t kMaxSavedScalars = 512;
+constexpr size_t kMaxSavedInts    = 64;
+constexpr size_t kMaxSavedCurves  = 96;
+constexpr size_t kMaxCurveElems   = 64;
+constexpr size_t kMaxTrackedItems = 8;
+
+struct SavedBoolSlot  { uint64_t addr; uint8_t origVal; };
+struct SavedFloatSlot { uint64_t addr; float origVal; };
+struct SavedIntSlot   { uint64_t addr; int32_t origVal; };
+struct SavedCurveSlot {
+    uint64_t arrPtr;
+    uint64_t arrKlass;
+    uint32_t len;
+    float origVals[kMaxCurveElems];
+};
+
+static pthread_mutex_t g_dispMtx = PTHREAD_MUTEX_INITIALIZER;
+static SavedBoolSlot  g_savedBools[kMaxSavedScalars];
+static size_t         g_savedBoolCount = 0;
+static SavedFloatSlot g_savedFloats[kMaxSavedScalars];
+static size_t         g_savedFloatCount = 0;
+static SavedIntSlot   g_savedInts[kMaxSavedInts];
+static size_t         g_savedIntCount = 0;
+static SavedCurveSlot g_savedCurves[kMaxSavedCurves];
+static size_t         g_savedCurveCount = 0;
+static bool           g_dispersionWasEnabled = false;
+static uint64_t       g_lastDispMatchGame = 0;
+static uint32_t       g_dispThrottleTick = 0;
+
+static void DispSaveAndSetBool(uint64_t addr, uint8_t val) {
+    if (!isVaildPtr(addr)) return;
+    uint8_t cur = ReadAddr<uint8_t>(addr);
+    if (cur == val) return;
+    for (size_t i = 0; i < g_savedBoolCount; i++) {
+        if (g_savedBools[i].addr == addr) {
+            WriteAddr<uint8_t>(addr, val);
+            return;
+        }
+    }
+    if (g_savedBoolCount < kMaxSavedScalars) {
+        g_savedBools[g_savedBoolCount++] = {addr, cur};
+        WriteAddr<uint8_t>(addr, val);
+    }
+}
+
+static void DispSaveAndSetFloat(uint64_t addr, float val) {
+    if (!isVaildPtr(addr)) return;
+    float cur = ReadAddr<float>(addr);
+    if (!isfinite(cur) || fabsf(cur - val) < 1e-6f) return;
+    for (size_t i = 0; i < g_savedFloatCount; i++) {
+        if (g_savedFloats[i].addr == addr) {
+            WriteAddr<float>(addr, val);
+            return;
+        }
+    }
+    if (g_savedFloatCount < kMaxSavedScalars) {
+        g_savedFloats[g_savedFloatCount++] = {addr, cur};
+        WriteAddr<float>(addr, val);
+    }
+}
+
+static void DispSaveAndSetFloatInRange(uint64_t addr, float val, float minCur, float maxCur) {
+    if (!isVaildPtr(addr)) return;
+    float cur = ReadAddr<float>(addr);
+    if (!isfinite(cur) || fabsf(cur - val) < 1e-6f) return;
+    bool alreadySaved = false;
+    for (size_t i = 0; i < g_savedFloatCount; i++) {
+        if (g_savedFloats[i].addr == addr) { alreadySaved = true; break; }
+    }
+    if (!alreadySaved && (cur < minCur || cur > maxCur)) return;
+    DispSaveAndSetFloat(addr, val);
+}
+
+static void DispSaveAndSetIntInRange(uint64_t addr, int32_t val, int32_t minCur, int32_t maxCur) {
+    if (!isVaildPtr(addr)) return;
+    int32_t cur = ReadAddr<int32_t>(addr);
+    if (cur == val) return;
+    for (size_t i = 0; i < g_savedIntCount; i++) {
+        if (g_savedInts[i].addr == addr) {
+            WriteAddr<int32_t>(addr, val);
+            return;
+        }
+    }
+    if (cur < minCur || cur > maxCur) return;
+    if (g_savedIntCount < kMaxSavedInts) {
+        g_savedInts[g_savedIntCount++] = {addr, cur};
+        WriteAddr<int32_t>(addr, val);
+    }
+}
+
+static void DispSaveAndZeroCurve(uint64_t arrFieldAddr) {
+    if (!isVaildPtr(arrFieldAddr)) return;
+    uint64_t arrPtr = ReadAddr<uint64_t>(arrFieldAddr);
+    if (!isVaildPtr(arrPtr)) return;
+    uint64_t maxLenOff = kIl2CppArrayMaxLength ? (uint64_t)kIl2CppArrayMaxLength : 0x18ULL;
+    uint64_t itemsOff  = kIl2CppArrayItems ? (uint64_t)kIl2CppArrayItems : 0x20ULL;
+    uint32_t rawLen = ReadAddr<uint32_t>(arrPtr + maxLenOff);
+    if (rawLen == 0 || rawLen > 2048) return;
+    uint32_t len = rawLen > (uint32_t)kMaxCurveElems ? (uint32_t)kMaxCurveElems : rawLen;
+
+    size_t idx = g_savedCurveCount;
+    bool existing = false;
+    for (size_t i = 0; i < g_savedCurveCount; i++) {
+        if (g_savedCurves[i].arrPtr == arrPtr) {
+            idx = i;
+            existing = true;
+            break;
+        }
+    }
+    if (!existing) {
+        if (g_savedCurveCount >= kMaxSavedCurves) return;
+        uint64_t arrKlass = ReadAddr<uint64_t>(arrPtr);
+        if (!isVaildPtr(arrKlass)) return;
+        float buf[kMaxCurveElems];
+        if (!_read((long)(arrPtr + itemsOff), buf, (int)(len * sizeof(float)))) return;
+        for (uint32_t i = 0; i < len; i++) {
+            if (!isfinite(buf[i])) return;
+        }
+        g_savedCurves[idx].arrPtr = arrPtr;
+        g_savedCurves[idx].arrKlass = arrKlass;
+        g_savedCurves[idx].len = len;
+        memcpy(g_savedCurves[idx].origVals, buf, len * sizeof(float));
+        g_savedCurveCount++;
+    }
+    for (uint32_t i = 0; i < g_savedCurves[idx].len; i++) {
+        uint64_t elemAddr = arrPtr + itemsOff + (uint64_t)i * sizeof(float);
+        float cur = ReadAddr<float>(elemAddr);
+        if (isfinite(cur) && cur != 0.0f) {
+            WriteAddr<float>(elemAddr, 0.0f);
+        }
+    }
+}
+
+static void DispRestoreAllAndClear(void) {
+    uint64_t maxLenOff = kIl2CppArrayMaxLength ? (uint64_t)kIl2CppArrayMaxLength : 0x18ULL;
+    uint64_t itemsOff  = kIl2CppArrayItems ? (uint64_t)kIl2CppArrayItems : 0x20ULL;
+    for (size_t i = 0; i < g_savedBoolCount; i++) {
+        if (isVaildPtr(g_savedBools[i].addr)) {
+            WriteAddr<uint8_t>(g_savedBools[i].addr, g_savedBools[i].origVal);
+        }
+    }
+    for (size_t i = 0; i < g_savedFloatCount; i++) {
+        if (isVaildPtr(g_savedFloats[i].addr)) {
+            WriteAddr<float>(g_savedFloats[i].addr, g_savedFloats[i].origVal);
+        }
+    }
+    for (size_t i = 0; i < g_savedIntCount; i++) {
+        if (isVaildPtr(g_savedInts[i].addr)) {
+            WriteAddr<int32_t>(g_savedInts[i].addr, g_savedInts[i].origVal);
+        }
+    }
+    for (size_t i = 0; i < g_savedCurveCount; i++) {
+        uint64_t arrPtr = g_savedCurves[i].arrPtr;
+        if (!isVaildPtr(arrPtr)) continue;
+        if (g_savedCurves[i].arrKlass != 0 && ReadAddr<uint64_t>(arrPtr) != g_savedCurves[i].arrKlass) continue;
+        if (ReadAddr<uint32_t>(arrPtr + maxLenOff) < g_savedCurves[i].len) continue;
+        for (uint32_t j = 0; j < g_savedCurves[i].len; j++) {
+            WriteAddr<float>(arrPtr + itemsOff + (uint64_t)j * sizeof(float),
+                             g_savedCurves[i].origVals[j]);
+        }
+    }
+    g_savedBoolCount = 0;
+    g_savedFloatCount = 0;
+    g_savedIntCount = 0;
+    g_savedCurveCount = 0;
+    g_dispersionWasEnabled = false;
+    g_dispThrottleTick = 0;
+}
+
+static void ZeroGunFeelProfile(uint64_t profile) {
+    if (!isVaildPtr(profile)) return;
+    if (!GameOffsetsCheckObjectClass(profile, "WeaponGunFeelProfileData")) return;
+
+    static const uint64_t kCurveOffs[] = {
+        0x10, 0x38, 0x40, 0x48, 0x50, 0x58, 0x60, 0x68, 0x70, 0x78, 0x80,
+    };
+    for (size_t i = 0; i < sizeof(kCurveOffs) / sizeof(kCurveOffs[0]); i++) {
+        DispSaveAndZeroCurve(profile + kCurveOffs[i]);
+    }
+
+    static const uint64_t kFloatOffs[] = {
+        0x88, 0x8C, 0x90, 0xB8, 0xBC, 0xE0, 0xE4,
+        0x110, 0x114, 0x118, 0x11C,
+        0x124, 0x128, 0x12C, 0x130, 0x134, 0x138, 0x13C, 0x140, 0x144, 0x148,
+        0x150, 0x154, 0x158, 0x15C, 0x160, 0x164, 0x168, 0x16C, 0x170,
+        0x174, 0x178, 0x17C, 0x180, 0x184, 0x188, 0x18C, 0x190, 0x194, 0x198, 0x19C,
+        0x1A8, 0x1B0, 0x1B4, 0x1B8, 0x1BC, 0x1C0, 0x1C4, 0x1C8, 0x1CC,
+        0x1D0, 0x1D4, 0x1D8, 0x1DC, 0x1E0, 0x1E4, 0x1E8, 0x1EC, 0x1F0, 0x1F4, 0x1F8,
+        0x200, 0x208, 0x20C, 0x210,
+    };
+    for (size_t i = 0; i < sizeof(kFloatOffs) / sizeof(kFloatOffs[0]); i++) {
+        DispSaveAndSetFloat(profile + kFloatOffs[i], 0.0f);
+    }
+
+    static const uint64_t kBoolOffs[] = {
+        0x214, 0x215, 0x216, 0x217, 0x218, 0x21A, 0x21C,
+    };
+    for (size_t i = 0; i < sizeof(kBoolOffs) / sizeof(kBoolOffs[0]); i++) {
+        DispSaveAndSetBool(profile + kBoolOffs[i], 0);
+    }
+}
+
+static void ZeroWeaponDispersionFields(uint64_t weapon, uint64_t localPlayerPawn) {
+    if (!isVaildPtr(weapon)) return;
+    // Structural owner verification (+0x60 == localPlayerPawn) — invariant across builds.
+    if (ReadAddr<uint64_t>(weapon + 0x60ULL) != localPlayerPawn) return;
+
+    // 1. Embedded weapon dispersion struct (verified on 1.135.1: +0x110..+0x13C).
+    // Only apply when the companion CSV data pointer (+0x260) or GunFeel profile (+0x328) is valid.
+    const uint64_t csvData = ReadAddr<uint64_t>(weapon + 0x260ULL);
+    const uint64_t profile = (kWeaponGunFeelProfile != 0)
+        ? ReadAddr<uint64_t>(weapon + (uint64_t)kWeaponGunFeelProfile) : 0;
+    if (isVaildPtr(csvData) || isVaildPtr(profile)) {
+        DispSaveAndSetFloatInRange(weapon + 0x110ULL, 0.0f, 0.0001f, 50.0f); // ScatterMax
+        DispSaveAndSetIntInRange  (weapon + 0x11CULL, 999,  0,       50);    // ScatterNum
+        DispSaveAndSetFloatInRange(weapon + 0x124ULL, 0.0f, 0.0001f, 50.0f); // ScatterSpeed
+        DispSaveAndSetFloatInRange(weapon + 0x128ULL, 0.0f, 0.0001f, 50.0f); // ScatterSpeedCrouch
+        DispSaveAndSetFloatInRange(weapon + 0x12CULL, 0.0f, 0.0001f, 50.0f); // MinScatter
+        DispSaveAndSetFloatInRange(weapon + 0x13CULL, 0.0f, 0.0001f, 50.0f); // ScatterMove
+    }
+
+    // 2. WeaponGunFeelProfileData (direct + controller references at +0x320 -> +0x18/+0x20).
+    if (isVaildPtr(profile)) {
+        ZeroGunFeelProfile(profile);
+    }
+    const uint64_t gunFeelCtrl = ReadAddr<uint64_t>(weapon + 0x320ULL);
+    if (isVaildPtr(gunFeelCtrl)) {
+        ZeroGunFeelProfile(ReadAddr<uint64_t>(gunFeelCtrl + 0x18ULL));
+        ZeroGunFeelProfile(ReadAddr<uint64_t>(gunFeelCtrl + 0x20ULL));
+    }
+
+    // 3. UGCWeaponRepItem (guarded by FireInterval sanity check).
+    if (kWeaponRepItem != 0 && kRepFireInterval != 0) {
+        uint64_t rep = ReadAddr<uint64_t>(weapon + (uint64_t)kWeaponRepItem);
+        if (isVaildPtr(rep)) {
+            float fi = ReadAddr<float>(rep + (uint64_t)kRepFireInterval);
+            if (isfinite(fi) && fi >= 0.01f && fi <= 5.0f) {
+                if (kRepScatterMax)   DispSaveAndSetFloatInRange(rep + (uint64_t)kRepScatterMax,   0.0f, 0.0001f, 50.0f);
+                if (kRepScatterSpeed) DispSaveAndSetFloatInRange(rep + (uint64_t)kRepScatterSpeed, 0.0f, 0.0001f, 50.0f);
+                if (kRepScatterMove)  DispSaveAndSetFloatInRange(rep + (uint64_t)kRepScatterMove,  0.0f, 0.0001f, 50.0f);
+            }
+        }
+    }
+}
+
+static void ZeroScaleObject(uint64_t scaleObj) {
+    if (!isVaildPtr(scaleObj)) return;
+    // Structural check: valid Il2CppClass at +0x0 and valid backing Dictionary at +0x10.
+    if (!isVaildPtr(ReadAddr<uint64_t>(scaleObj))) return;
+    if (!isVaildPtr(ReadAddr<uint64_t>(scaleObj + 0x10ULL))) return;
+    const uint64_t accOffs[] = {
+        (uint64_t)kScaleAccumA, (uint64_t)kScaleAccumB, (uint64_t)kScaleAccumC,
+        (uint64_t)kScaleAccumD, (uint64_t)kScaleAccumE,
+    };
+    for (size_t i = 0; i < sizeof(accOffs) / sizeof(accOffs[0]); i++) {
+        if (accOffs[i]) DispSaveAndSetFloatInRange(scaleObj + accOffs[i], 0.0f, -10.0f, 100.0f);
+    }
+}
+
+static void CollectLocalWeapons(uint64_t localPlayerPawn, uint64_t *outWeapons, size_t *outCount) {
+    *outCount = 0;
+    auto pushUnique = [&](uint64_t w) {
+        if (!isVaildPtr(w)) return;
+        for (size_t i = 0; i < *outCount; i++) {
+            if (outWeapons[i] == w) return;
+        }
+        if (*outCount < kMaxTrackedItems) {
+            outWeapons[(*outCount)++] = w;
+        }
+    };
+
+    if (kActiveWeapon != 0) {
+        pushUnique(ReadAddr<uint64_t>(localPlayerPawn + (uint64_t)kActiveWeapon));
+    }
+    if (kRuntimeWeapon != 0) {
+        pushUnique(ReadAddr<uint64_t>(localPlayerPawn + (uint64_t)kRuntimeWeapon));
+    }
+    if (kWeaponHolder != 0) {
+        uint64_t holder = ReadAddr<uint64_t>(localPlayerPawn + (uint64_t)kWeaponHolder);
+        if (isVaildPtr(holder)) {
+            if (kHolderActiveWeapon != 0) {
+                pushUnique(ReadAddr<uint64_t>(holder + (uint64_t)kHolderActiveWeapon));
+            }
+            if (kHolderWeaponArray != 0) {
+                uint64_t arr = ReadAddr<uint64_t>(holder + (uint64_t)kHolderWeaponArray);
+                if (isVaildPtr(arr)) {
+                    uint64_t maxLenOff = kIl2CppArrayMaxLength ? (uint64_t)kIl2CppArrayMaxLength : 0x18ULL;
+                    uint64_t itemsOff  = kIl2CppArrayItems ? (uint64_t)kIl2CppArrayItems : 0x20ULL;
+                    uint32_t len = ReadAddr<uint32_t>(arr + maxLenOff);
+                    if (len > 0 && len <= 12) {
+                        for (uint32_t i = 0; i < len; i++) {
+                            pushUnique(ReadAddr<uint64_t>(arr + itemsOff + (uint64_t)i * 8ULL));
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+} // namespace
+
+static void ClearDispersionSavedStateLocked(void) {
+    pthread_mutex_lock(&g_dispMtx);
+    g_savedBoolCount = 0;
+    g_savedFloatCount = 0;
+    g_savedIntCount = 0;
+    g_savedCurveCount = 0;
+    g_dispersionWasEnabled = false;
+    g_lastDispMatchGame = 0;
+    g_dispThrottleTick = 0;
+    pthread_mutex_unlock(&g_dispMtx);
+}
+
+void ApplyWeaponDispersionControl(uint64_t matchGame, uint64_t localPlayerPawn, bool enable) {
+    pthread_mutex_lock(&g_dispMtx);
+    if (isVaildPtr(matchGame) && matchGame != g_lastDispMatchGame) {
+        g_savedBoolCount = 0;
+        g_savedFloatCount = 0;
+        g_savedIntCount = 0;
+        g_savedCurveCount = 0;
+        g_dispersionWasEnabled = false;
+        g_lastDispMatchGame = matchGame;
+        g_dispThrottleTick = 0;
+    }
+    if (!enable) {
+        if (g_dispersionWasEnabled) {
+            DispRestoreAllAndClear();
+        }
+        pthread_mutex_unlock(&g_dispMtx);
+        return;
+    }
+
+    // Throttle steady-state re-apply to ~7 Hz (every 16 frames at 120 Hz) for zero frame overhead.
+    if (g_dispersionWasEnabled && ((++g_dispThrottleTick) & 15u) != 0u) {
+        pthread_mutex_unlock(&g_dispMtx);
+        return;
+    }
+
+    if (isVaildPtr(localPlayerPawn)) {
+        uint64_t weapons[kMaxTrackedItems];
+        size_t weaponCount = 0;
+        CollectLocalWeapons(localPlayerPawn, weapons, &weaponCount);
+        for (size_t i = 0; i < weaponCount; i++) {
+            ZeroWeaponDispersionFields(weapons[i], localPlayerPawn);
+        }
+
+        if (kPlayerAttributes != 0) {
+            uint64_t attrs = ReadAddr<uint64_t>(localPlayerPawn + (uint64_t)kPlayerAttributes);
+            if (isVaildPtr(attrs)) {
+                // Clamp PlayerAttributes.GetScatterRate() to its 0.1f floor.
+                DispSaveAndSetFloatInRange(attrs + 0x19CULL, -1.0f, -2.0f, 10.0f);
+                DispSaveAndSetFloatInRange(attrs + 0x1A0ULL,  0.0f, -2.0f, 10.0f);
+                if (kAttrsBuffWeaponScatterScale)    ZeroScaleObject(ReadAddr<uint64_t>(attrs + (uint64_t)kAttrsBuffWeaponScatterScale));
+                if (kAttrsBuffEcaWeaponScatterScale) ZeroScaleObject(ReadAddr<uint64_t>(attrs + (uint64_t)kAttrsBuffEcaWeaponScatterScale));
+                if (kAttrsBuffEcaScatterNumScale)    ZeroScaleObject(ReadAddr<uint64_t>(attrs + (uint64_t)kAttrsBuffEcaScatterNumScale));
+                if (kAttrsBuffEcaScatterMaxScale)    ZeroScaleObject(ReadAddr<uint64_t>(attrs + (uint64_t)kAttrsBuffEcaScatterMaxScale));
+            }
+        }
+    }
+
+    if (isVaildPtr(matchGame) && kMatchGameModeSetting != 0) {
+        uint64_t gms = ReadAddr<uint64_t>(matchGame + (uint64_t)kMatchGameModeSetting);
+        if (isVaildPtr(gms)) {
+            if (kFppRecoil)              DispSaveAndSetBool(gms + (uint64_t)kFppRecoil, 0);
+            if (kFppRecoilYCycleTime)    DispSaveAndSetFloat(gms + (uint64_t)kFppRecoilYCycleTime, 0.0f);
+            if (kFppRecoilZCycleTime)    DispSaveAndSetFloat(gms + (uint64_t)kFppRecoilZCycleTime, 0.0f);
+            if (kFppRecoilYFactor)       DispSaveAndSetFloat(gms + (uint64_t)kFppRecoilYFactor, 0.0f);
+            if (kFppRecoilZFactor)       DispSaveAndSetFloat(gms + (uint64_t)kFppRecoilZFactor, 0.0f);
+            if (kFppRecoilBackwardX)     DispSaveAndSetFloat(gms + (uint64_t)kFppRecoilBackwardX, 0.0f);
+            if (kFppRecoilBackwardZ)     DispSaveAndSetFloat(gms + (uint64_t)kFppRecoilBackwardZ, 0.0f);
+            if (kFppRecoilBackwardSpeed) DispSaveAndSetFloat(gms + (uint64_t)kFppRecoilBackwardSpeed, 0.0f);
+        }
+    }
+
+    g_dispersionWasEnabled = true;
+    pthread_mutex_unlock(&g_dispMtx);
 }
