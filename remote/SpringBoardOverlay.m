@@ -644,7 +644,7 @@ void SBoardKickWinDeadmanLocked(BOOL enable) {
     }
 
     if (r_is_objc_ptr(g_sbWinDeadmanInv) && r_is_objc_ptr(g_sbWinDeadmanModes)) {
-        double delay = 2.8;
+        double delay = 10.0;
         uint64_t nilObj = 0;
         r_msg2_main_raw(g_sbWinDeadmanInv,
                         "performSelector:withObject:afterDelay:inModes:",
@@ -653,8 +653,8 @@ void SBoardKickWinDeadmanLocked(BOOL enable) {
                         &delay, sizeof(delay),
                         &g_sbWinDeadmanModes, sizeof(g_sbWinDeadmanModes));
         const uint64_t nowUS = now_us();
-        if (g_lastWinDeadmanUS != 0 && (nowUS - g_lastWinDeadmanUS) > 2500000ULL && g_sbOverlayOn) {
-            r_msg2_main(g_sbWin, "setHidden:", 0, 0, 0, 0);
+        if (g_lastWinDeadmanUS != 0 && (nowUS - g_lastWinDeadmanUS) > 9500000ULL && g_sbOverlayOn) {
+            r_msg2_main_async(g_sbWin, "setHidden:", 0, 0, 0, 0);
         }
         g_lastWinDeadmanUS = nowUS;
     }
@@ -3277,17 +3277,12 @@ int SBoardStartOverlay(void) {
 #if SB_IOSURFACE_RENDER
     {
         g_iosReady = NO;
-        double scale = 1.5;
+        // 1.0x surface scale cuts CPU CoreGraphics rasterization and remote_write
+        // bandwidth by 2.25x compared to 1.5x so quad-buffered frames stay well
+        // inside a 16.67ms 60Hz VBlank budget with zero drop-induced judder.
+        double scale = 1.0;
         int iosW = (int)lround(bounds[2] * scale);
         int iosH = (int)lround(bounds[3] * scale);
-        // RemoteCall.m caches SHMEM_CACHE_SIZE = 2048 pages (32 MB). Keep each of
-        // the 4 quad-buffered surfaces under 320 pages (~5.2 MB, <=1280 pages total)
-        // so all 4 buffers stay permanently pinned at crisp 1.5x scale on all iPhones.
-        if ((size_t)iosW * (size_t)iosH * 4ULL > 320ULL * 16384ULL) {
-            scale = 1.25;
-            iosW = (int)lround(bounds[2] * scale);
-            iosH = (int)lround(bounds[3] * scale);
-        }
         g_iosScale = scale;
 
         uint64_t clsIOS = r_class("IOSurface");

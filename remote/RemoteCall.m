@@ -774,7 +774,7 @@ static void reap_dead_port_names_if_needed(const char *reason)
 {
     static volatile uint32_t signCount = 0;
     uint32_t count = __sync_add_and_fetch(&signCount, 1);
-    if ((count & 0x3f) != 0) return;
+    if ((count & 0xfff) != 0) return;
     (void)reap_dead_port_names(reason);
 }
 

@@ -238,8 +238,8 @@ static void sbm_arm_deadman_locked(BOOL enable) {
     if (!r_is_objc_ptr(nsobjCls) || !invokeSel) return;
 
     if (r_is_objc_ptr(g_sbMenuDeadmanInv)) {
-        r_msg2_main(nsobjCls, "cancelPreviousPerformRequestsWithTarget:selector:object:",
-                    g_sbMenuDeadmanInv, invokeSel, 0, 0);
+        r_msg2_main_async(nsobjCls, "cancelPreviousPerformRequestsWithTarget:selector:object:",
+                          g_sbMenuDeadmanInv, invokeSel, 0, 0);
     }
     if (!enable || !r_is_objc_ptr(g_sbMenuWin)) {
         g_nextMenuDeadmanUS = 0;
@@ -286,7 +286,7 @@ static void sbm_arm_deadman_locked(BOOL enable) {
     }
 
     if (r_is_objc_ptr(g_sbMenuDeadmanInv) && r_is_objc_ptr(g_sbMenuDeadmanModes)) {
-        double delay = 2.8;
+        double delay = 10.0;
         uint64_t nilObj = 0;
         r_msg2_main_raw(g_sbMenuDeadmanInv,
                         "performSelector:withObject:afterDelay:inModes:",
@@ -295,11 +295,11 @@ static void sbm_arm_deadman_locked(BOOL enable) {
                         &delay, sizeof(delay),
                         &g_sbMenuDeadmanModes, sizeof(g_sbMenuDeadmanModes));
         const uint64_t nowUS = sbm_now_us();
-        if (g_lastMenuDeadmanUS != 0 && (nowUS - g_lastMenuDeadmanUS) > 2500000ULL) {
+        if (g_lastMenuDeadmanUS != 0 && (nowUS - g_lastMenuDeadmanUS) > 9500000ULL) {
             g_appliedMenuVisible = -1;
         }
         g_lastMenuDeadmanUS = nowUS;
-        g_nextMenuDeadmanUS = nowUS + 900000ULL;
+        g_nextMenuDeadmanUS = nowUS + 4000000ULL;
     }
 }
 
@@ -1806,17 +1806,17 @@ static void sbm_poll_step(void) {
         SBoardUnlockIoLock();
     }
 
-    // 3-tier timer cadence: 14ms active drag, 35ms open/burst, 100ms collapsed idle.
+    // 3-tier timer cadence: 14ms active drag, 35ms open/burst, 180ms collapsed idle.
     const BOOL nowDrag = (g_iconPan.dragging || g_headerPan.dragging);
     const int wantTier = nowDrag ? 2 : ((g_sbPanelExpanded || sbm_now_us() < g_sbFastUntilUS) ? 1 : 0);
     if (wantTier != g_sbCadenceTier && g_sbMenuTimer) {
         g_sbCadenceTier = wantTier;
         uint64_t interval = (wantTier == 2) ? (14ULL * NSEC_PER_MSEC)
                           : (wantTier == 1) ? (35ULL * NSEC_PER_MSEC)
-                                            : (100ULL * NSEC_PER_MSEC);
+                                            : (180ULL * NSEC_PER_MSEC);
         uint64_t leeway   = (wantTier == 2) ? (2ULL * NSEC_PER_MSEC)
                           : (wantTier == 1) ? (4ULL * NSEC_PER_MSEC)
-                                            : (12ULL * NSEC_PER_MSEC);
+                                            : (20ULL * NSEC_PER_MSEC);
         dispatch_source_set_timer(g_sbMenuTimer,
                                   dispatch_time(DISPATCH_TIME_NOW, (int64_t)interval),
                                   interval,

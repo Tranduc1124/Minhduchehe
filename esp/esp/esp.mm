@@ -88,9 +88,9 @@ void ClearProBoxScreenForPawn(uint64_t pawn);
 // The interval used to be a literal 16 ms. It is now read from EspTickHz so the
 // app can offer it, and dispatch_source_set_timer can be called again on a
 // running source, so changing it does not mean rebuilding the view.
-// Locked 90 Hz cadence with DISPATCH_TIMER_STRICT: prevents XNU background
-// timer coalescing while keeping WindowServer/SpringBoard surface sync crisp.
-#define ESP_LOCKED_TICK_HZ 90.0f
+// Locked 60 Hz cadence with DISPATCH_TIMER_STRICT: 1:1 VBlank pacing on 60 Hz
+// displays and 1:2 on 120 Hz displays without beat-frequency judder or XNU coalescing.
+#define ESP_LOCKED_TICK_HZ 60.0f
 
 static inline uint64_t ESPTickIntervalNS(void) {
     return (uint64_t)(1000000000.0 / (double)ESP_LOCKED_TICK_HZ);
