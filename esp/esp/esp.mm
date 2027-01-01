@@ -88,11 +88,9 @@ void ClearProBoxScreenForPawn(uint64_t pawn);
 // The interval used to be a literal 16 ms. It is now read from EspTickHz so the
 // app can offer it, and dispatch_source_set_timer can be called again on a
 // running source, so changing it does not mean rebuilding the view.
-// Always lock to maximum smooth cadence (120 Hz):
-// - On 120 Hz ProMotion panels: 1:1 with every VBlank (8.333 ms).
-// - On 60 Hz panels: exact 2x oversampling so WindowServer always receives a
-//   fresh <8.3 ms frame before every 60 Hz VBlank with zero missed-frame hitches.
-#define ESP_LOCKED_TICK_HZ 120.0f
+// Locked 60 Hz cadence: keeps WindowServer/SpringBoard surface sync smooth
+// without saturating the main GCD queue or causing thermal throttling.
+#define ESP_LOCKED_TICK_HZ 60.0f
 
 static inline uint64_t ESPTickIntervalNS(void) {
     return (uint64_t)(1000000000.0 / (double)ESP_LOCKED_TICK_HZ);
@@ -1639,11 +1637,11 @@ static void SilentAimThread(uint64_t localPlayer) {
 
         if (hasTarget && isVaildPtr(lp) && s_lastLiveMatch != 0 && lp == s_locPawn) {
             const uint64_t nowUS = SilentMonotonicMs() * 1000ULL;
+            const bool firingActive = g_silentFiringHint.load(std::memory_order_relaxed);
+            const uint64_t refreshGapUS = firingActive ? 2500ULL : 8000ULL;
             if (IsZeroVec(cachedFromNow)) cachedFromNow = fromLoc;
 
-            // Match PANELPC SilentWorkerLoop: refresh live target bone and local origin
-            // directly every 2.5ms without velocity extrapolation overshoot.
-            if (nowUS - lastFallbackRefreshUS >= 2500ULL) {
+            if (nowUS - lastFallbackRefreshUS >= refreshGapUS) {
                 lastFallbackRefreshUS = nowUS;
                 if (isVaildPtr(enemy)) {
                     Vector3 live = ResolveSilentAimWorldPos(enemy, posMode);
@@ -1795,7 +1793,8 @@ static void SilentAimThread(uint64_t localPlayer) {
                 bool epochBroken = false;
                 bool needOffPageInfoPin = false;
                 uint64_t offPageInfoTarget = 0;
-                const int spinCount = g_silentFiringHint.load(std::memory_order_relaxed) ? 1024 : 384;
+                const bool firingSpin = g_silentFiringHint.load(std::memory_order_relaxed);
+                const int spinCount = firingSpin ? 512 : 64;
 
                 if ((!spanH.valid() || ds_direct_epoch() == spanH.epoch) &&
                     (!spanI.valid() || ds_direct_epoch() == spanI.epoch) &&
@@ -1905,8 +1904,11 @@ static void SilentAimThread(uint64_t localPlayer) {
                     continue;
                 }
 
-                // Cooperative yield without XNU timer-coalesced sleep latency when target is active.
-                sched_yield();
+                if (g_silentFiringHint.load(std::memory_order_relaxed)) {
+                    sched_yield();
+                } else {
+                    std::this_thread::sleep_for(std::chrono::microseconds(1200));
+                }
                 continue;
             }
 
@@ -4697,14 +4699,14 @@ static void ESPDiagHeartbeat(void) {
         // batching or stretching our 8.33 ms cadence while another app is foreground.
         self.frameTimer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER,
                                                  0,
-                                                 DISPATCH_TIMER_STRICT,
+                                                 0,
                                                  dispatch_get_main_queue());
         if (self.frameTimer) {
             uint64_t intervalNS = ESPTickIntervalNS();
             dispatch_source_set_timer(self.frameTimer,
                                       dispatch_time(DISPATCH_TIME_NOW, (int64_t)intervalNS),
                                       intervalNS,
-                                      0);
+                                      1000000ULL);
             __weak ESP_View *wself = self;
             dispatch_source_set_event_handler(self.frameTimer, ^{
                 [wself updateFrame];
@@ -5693,7 +5695,10 @@ static void EspEmitStatusLine(void) {
         }
     }
 
+    static CFTimeInterval s_lastLoadingFlush = 0;
+
     if (!isVaildPtr(matchGame)) {
+        s_lastLoadingFlush = 0;
         clearAlertNumLayers();
         SilentAimClearTarget();
         AimLockClear();
@@ -5706,6 +5711,13 @@ static void EspEmitStatusLine(void) {
     }
 
     if (!isVaildPtr(camera) || !isVaildPtr(match)) {
+        CFTimeInterval nowLoad = CACurrentMediaTime();
+        if (s_lastLoadingFlush <= 0.0) {
+            s_lastLoadingFlush = nowLoad;
+        } else if ((nowLoad - s_lastLoadingFlush) >= 1.0) {
+            s_lastLoadingFlush = nowLoad;
+            ds_flush_page_cache();
+        }
         if (s_lastLiveMatch != 0) {
             stats.readErrorHold = true;
             return stats;
@@ -5716,6 +5728,7 @@ static void EspEmitStatusLine(void) {
         DIAG_EARLY(MD_OBF_STR("loading-match"));
         return stats;
     }
+    s_lastLoadingFlush = 0;
 
     static int s_okLog = 0;
     if (++s_okLog % 300 == 1) {
@@ -5723,16 +5736,11 @@ static void EspEmitStatusLine(void) {
               (unsigned long long)matchGame, (unsigned long long)match, (unsigned long long)camera);
     }
 
-    // A new match tears the game's address space down and rebuilds it. Every
-    // page mapping we hold aliases a vm_object the game has already freed, and
-    // nothing else invalidates them (ds_detach only runs on a pid change). The
-    // symptom of holding those is ESP frozen on screen: the boxes are the same
-    // pixels every frame because the data behind them is the same freed memory.
-    // Report it rather than guess: staleGen > 0 means the cache crossed a match.
     {
         const bool firstMatch    = (s_lastMatchDiag == 0);
         const bool newMatchGame  = (s_lastMatchGame != 0 && matchGame != s_lastMatchGame);
-        if (firstMatch || newMatchGame) {
+        const bool newMatch      = (s_lastMatchDiag != 0 && match != s_lastMatchDiag);
+        if (firstMatch || newMatchGame || newMatch) {
             SilentAimStop();
             AimLockClear();
             ResetGameLogicProcessState();
@@ -5975,7 +5983,7 @@ static void EspEmitStatusLine(void) {
     uint64_t entriesArr = isVaildPtr(playerDict) ? ReadAddr<uint64_t>(playerDict + kDictEntries) : 0;
     int byteDictCap = isVaildPtr(entriesArr) ? ReadAddr<int>(entriesArr + kIl2CppArrayMaxLength) : 0;
     if (isVaildPtr(playerDict) && isVaildPtr(entriesArr) &&
-        dictCount > 0 && byteDictCap >= dictCount && byteDictCap <= 256) {
+        dictCount > 0 && byteDictCap >= dictCount && byteDictCap <= 1024) {
         usedEntryStride = 24;
         usedEntryValueOff = 16;
     } else {
@@ -6584,7 +6592,6 @@ static void EspEmitStatusLine(void) {
             rej.hpBad++;
             continue;
         }
-        // Despawned/spectator shells often keep a free-list pointer with no identity.
         {
             uint64_t uid = ReadAddr<uint64_t>(PawnObject + kUserID);
             COW_GamePlay_PlayerID_o pid = ReadAddr<COW_GamePlay_PlayerID_o>(PawnObject + kPlayerID);
@@ -6593,6 +6600,13 @@ static void EspEmitStatusLine(void) {
                 rej.noUid++;
                 continue;
             }
+        }
+
+        if (useLocalDistance && looksLikeWorldPos(liveHead) &&
+            Vector3::Distance(myLocation, liveHead) > fmaxf(maxPossibleDistance + 15.0f, 270.0f)) {
+            esp_count_drop(PawnObject);
+            rej.far++;
+            continue;
         }
 
         // Use frozen frame matrix only (refreshViewMatrix is a no-op).
@@ -6897,7 +6911,7 @@ static void EspEmitStatusLine(void) {
     // ViewMatrix remained identical across the re-sample (up to 2 passes) so all boxes
     // share the exact same game frame as matrixData with zero camera-turn tearing.
     if (hasMatrixPre && snapN > 0 && memcmp(matrixPre, matrixData, sizeof(matrixData)) != 0) {
-        for (int resyncPass = 0; resyncPass < 2; resyncPass++) {
+        for (int resyncPass = 0; resyncPass < 1; resyncPass++) {
             float mBefore[16];
             memcpy(mBefore, matrixData, sizeof(mBefore));
             BeginTransformFrame();

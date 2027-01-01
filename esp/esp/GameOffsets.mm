@@ -466,6 +466,8 @@ static const GameOffsets *gActiveOffsets = &gRuntimeOffsets;
 static pthread_mutex_t gOffsetsMtx = PTHREAD_MUTEX_INITIALIZER;
 static uint64_t gLastResolvedMatchGame = 0;
 static uint64_t gLastResolvedLocalPlayer = 0;
+static pid_t gLastResolvedMgPid = 0;
+static pid_t gLastResolvedPlayerPid = 0;
 static bool gIsMax = false;
 static bool gIsGlobal = false;
 static bool gOffsetsUnlocked = false;
@@ -519,6 +521,8 @@ void GameOffsetsLockAndScrub(void) {
     gOffsetsUnlocked = false;
     gLastResolvedMatchGame = 0;
     gLastResolvedLocalPlayer = 0;
+    gLastResolvedMgPid = 0;
+    gLastResolvedPlayerPid = 0;
     pthread_mutex_unlock(&gOffsetsMtx);
 }
 
@@ -546,6 +550,8 @@ void GameOffsetsReload(void) {
     gActiveOffsets = &gRuntimeOffsets;
     gLastResolvedMatchGame = 0;
     gLastResolvedLocalPlayer = 0;
+    gLastResolvedMgPid = 0;
+    gLastResolvedPlayerPid = 0;
     pthread_mutex_unlock(&gOffsetsMtx);
 }
 
@@ -641,9 +647,14 @@ void GameOffsetsResolveRuntime(uint64_t matchGame, uint64_t match, uint64_t loca
     if (!ds_attached()) return;
     if (!il2cppPtrOk(matchGame) && !il2cppPtrOk(localPlayer)) return;
 
+    const pid_t curPid = ds_pid();
     pthread_mutex_lock(&gOffsetsMtx);
-    const bool needMatchGame = il2cppPtrOk(matchGame) && matchGame != gLastResolvedMatchGame;
-    const bool needPlayer    = il2cppPtrOk(localPlayer) && localPlayer != gLastResolvedLocalPlayer;
+    const bool needMatchGame = il2cppPtrOk(matchGame) &&
+        matchGame != gLastResolvedMatchGame &&
+        (curPid <= 0 || curPid != gLastResolvedMgPid);
+    const bool needPlayer    = il2cppPtrOk(localPlayer) &&
+        localPlayer != gLastResolvedLocalPlayer &&
+        (curPid <= 0 || curPid != gLastResolvedPlayerPid);
     if (!needMatchGame && !needPlayer) {
         pthread_mutex_unlock(&gOffsetsMtx);
         return;
@@ -788,8 +799,14 @@ void GameOffsetsResolveRuntime(uint64_t matchGame, uint64_t match, uint64_t loca
     (void)match;
     pthread_mutex_lock(&gOffsetsMtx);
     gRuntimeOffsets = updated;
-    if (needMatchGame) gLastResolvedMatchGame = matchGame;
-    if (needPlayer) gLastResolvedLocalPlayer = localPlayer;
+    if (needMatchGame) {
+        gLastResolvedMatchGame = matchGame;
+        if (resolvedCount > 0 && curPid > 0) gLastResolvedMgPid = curPid;
+    }
+    if (needPlayer) {
+        gLastResolvedLocalPlayer = localPlayer;
+        if (resolvedCount > 0 && curPid > 0) gLastResolvedPlayerPid = curPid;
+    }
     pthread_mutex_unlock(&gOffsetsMtx);
 
     if (resolvedCount > 0) {

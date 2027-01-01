@@ -380,6 +380,14 @@ int ds_attach(void) {
     NSLog(@"[DS] base walk: mapped=%d fail=%d best=0x%llx size=0x%llx",
           mappedCount, failCount, bestStart, bestSize);
     if (bestStart) {
+        static int s_smallMachoRetries = 0;
+        if (bestSize < 0x2000000ULL && mappedCount > 0 && s_smallMachoRetries < 3) {
+            s_smallMachoRetries++;
+            NSLog(@"[DS] base walk saw small image best=0x%llx size=0x%llx (retry %d/3 for engine framework)",
+                  bestStart, bestSize, s_smallMachoRetries);
+            return -1;
+        }
+        s_smallMachoRetries = 0;
         g_ff_base = bestStart;
     }
 
@@ -499,33 +507,15 @@ uint64_t ds_translate_page(uint64_t page_va) {
 //   _pageSlots[256] {VMShmem + lastUse}, _recentPageSlots[8], soft-age on txn end,
 //   NSRecursiveLock across map+insert, degraded after 3 consecutive map failures.
 #define DS_PAGE_CACHE_SLOTS 2048
-#define DS_FAIL_DEGRADE_THRESHOLD 12
+#define DS_FAIL_DEGRADE_THRESHOLD 24
 // How long a degrade pauses remapping before it is retried. Long enough not to
 // hammer a kernel that is refusing, short enough that a burst of failures costs
 // a fraction of a second of reads instead of stalling a crowded 50-player match.
 #define DS_DEGRADE_COOLDOWN_MS 80
 
-// Hard lifetime for a mapping, counted from the moment it was taken.
-//
-// Why this cannot be based on lastUse: a stale page is not an idle page. When
-// the game hands a recycled VA to new data we keep reading that VA every frame
-// and keep getting the old bytes, so the slot is permanently "hot" and any
-// idle-based scheme would never touch it. The device log shows world frozen at
-// (57.58,12.79,58.47) for 21 s while the camera kept moving. Age therefore has
-// to be measured from insertion and must expire even busy pages, which is what
-// shmemClock[256] in the reference does and what lastUse here could not.
-//
-// 2000 ms is a starting value, not a measured one. It is the knob that trades
-// tracking accuracy against remap cost, so both rates are logged every second
-// (see ds_end_read_transaction) and the value is meant to be tuned from the
-// device log, not defended.
-#define DS_PAGE_TTL_MS 30000ULL
+#define DS_PAGE_TTL_MS 10000ULL
 
-// Upper bound on mappings torn down in one transaction. Releasing all 256 at
-// once is what produced "Taking non-sleepable RW lock with preemption enabled"
-// (see the note in ds_end_read_transaction). Spreading the same total over many
-// transactions keeps the port deallocations apart in time.
-#define DS_MAX_EVICT_PER_TXN 4
+#define DS_MAX_EVICT_PER_TXN 8
 
 // Upper bound on mappings the sweep judge tears down in one pass, for the same
 // reason one level up. ds_vmo_publish_and_judge runs under g_pageCacheLock, and
@@ -604,7 +594,9 @@ uint64_t ds_translate_page(uint64_t page_va) {
 // finishes, which turns the interval between noticing a dead mapping from six seconds
 // into one cycle -- a couple of hundred milliseconds -- at a cost that is a few
 // hundred kernel reads per frame against the ~17,000 the render loop already makes.
-#define DS_VMO_SWEEP_PER_TICK 16
+static inline uint32_t ds_vmo_sweep_budget(void) {
+    return terminus_is_active() ? 96U : 48U;
+}
 #define DS_VMO_SNAP_MAX       16384
 // Backoff before restarting after the map could not be read at all, so a torn or
 // absent map does not become a kread per frame.
@@ -684,6 +676,8 @@ static struct {
 // active pages stay O(1) instead of falling back to a 2048-slot linear scan.
 #define DS_PAGE_INDEX_WAYS 4
 static int32_t     g_pageIndex[DS_PAGE_CACHE_SLOTS][DS_PAGE_INDEX_WAYS];
+static uint8_t     g_pageIndexOverflow[DS_PAGE_CACHE_SLOTS];
+static int         g_pageLiveCount = 0;
 
 // Short-lived negative page cache so unmapped/dead VA reads do not trigger
 // full kernel vm_map walks repeatedly on every frame.
@@ -714,6 +708,7 @@ static inline void ds_page_index_set(uint64_t pageVA, int slot) {
     for (int w = 0; w < DS_PAGE_INDEX_WAYS - 1; w++) {
         g_pageIndex[h][w] = g_pageIndex[h][w + 1];
     }
+    g_pageIndexOverflow[h] = 1;
     g_pageIndex[h][DS_PAGE_INDEX_WAYS - 1] = (int32_t)slot;
 }
 
@@ -860,6 +855,9 @@ static void ds_release_page_slot_locked(int i) {
     if (i < 0 || i >= DS_PAGE_CACHE_SLOTS) return;
     // Before the fields are cleared: ds_page_index_drop reads this slot's pageVA.
     ds_page_index_drop(i);
+    if (g_pageCache[i].localAddr != 0 || g_pageCache[i].port != 0) {
+        if (g_pageLiveCount > 0) g_pageLiveCount--;
+    }
     if (g_pageCache[i].localAddr) {
         mach_vm_deallocate(mach_task_self_,
                            (mach_vm_address_t)g_pageCache[i].localAddr,
@@ -1093,7 +1091,8 @@ static bool ds_vmo_walk_tick(uint64_t nowMs) {
         entryReadLen = E_END + 8U;
     }
 
-    for (uint32_t n = 0; n < DS_VMO_SWEEP_PER_TICK; n++) {
+    const uint32_t sweepLimit = ds_vmo_sweep_budget();
+    for (uint32_t n = 0; n < sweepLimit; n++) {
         if (g_vmoFill >= g_vmoTotal) break;
         if (g_vmoCursor == g_vmoWalkHdr) {
             g_vmoTotal = g_vmoFill;
@@ -1526,13 +1525,15 @@ static uint64_t ds_page_local(uint64_t pageVA) {
         return 0;
     }
 
-    for (int i = 0; i < DS_PAGE_CACHE_SLOTS; i++) {
-        const uint64_t aHit = ds_page_hit(i, pageVA);
-        if (aHit) {
-            // Found by scan, so teach the index for next time.
-            ds_page_index_set(pageVA, i);
-            ds_unlock();
-            return aHit;
+    const int hMiss = ds_page_index_hash(pageVA);
+    if (g_pageIndexOverflow[hMiss]) {
+        for (int i = 0; i < DS_PAGE_CACHE_SLOTS; i++) {
+            const uint64_t aHit = ds_page_hit(i, pageVA);
+            if (aHit) {
+                ds_page_index_set(pageVA, i);
+                ds_unlock();
+                return aHit;
+            }
         }
     }
 
@@ -1548,69 +1549,41 @@ static uint64_t ds_page_local(uint64_t pageVA) {
     uint64_t snapStart = 0, snapEnd = 0, snapEntry = 0;
     const uint64_t snapObj = ds_vmo_lookup_entry(pageVA, &snapKnown, &snapStart, &snapEnd, &snapEntry);
 
-    // Prefer an empty slot. Otherwise evict the genuinely coldest one.
-    //
-    // This used to scan only the recent window and pick the coldest within it,
-    // which is the opposite of what the comment claimed. g_recentPageSlots holds
-    // the DS_RECENT_SLOTS most recently touched slots, most recent first, so
-    // "coldest among the recent window" is the eighth-hottest page in the whole
-    // table -- hotter than the other 248. Every eviction therefore dropped a page
-    // that was in active use, the next read of it missed, and the re-mapped entry
-    // became the newest member of the same eight. That is a cascade: the hot set
-    // rotates through the victims while the genuinely cold pages stay pinned
-    // forever.
-    //
-    // It only bites once the working set passes DS_PAGE_CACHE_SLOTS, which is also
-    // why it looked mode-dependent on top of the degrade loop: Clash Squad fits in
-    // 256 pages and never evicts, Survival with fifty to a hundred players does.
-    //
-    // lastUse is a monotonic counter handed out per touch, so a full scan of 256
-    // slots is exact LRU and costs 256 comparisons on the miss path only.
     int victim = -1;
-    for (int i = 0; i < DS_PAGE_CACHE_SLOTS; i++) {
-        if (g_pageCache[i].localAddr == 0 && g_pageCache[i].port == 0) {
-            victim = i;
-            break;
+    if (g_pageLiveCount < DS_PAGE_CACHE_SLOTS) {
+        for (int off = 0; off < DS_PAGE_CACHE_SLOTS; off++) {
+            const int i = (g_pageCacheNext + off) & (DS_PAGE_CACHE_SLOTS - 1);
+            if (g_pageCache[i].localAddr == 0 && g_pageCache[i].port == 0) {
+                victim = i;
+                break;
+            }
         }
     }
     if (victim < 0) {
         uint64_t bestUse = UINT64_MAX;
+        uint64_t oldestAny = UINT64_MAX;
+        int fallbackVictim = -1;
         for (int i = 0; i < DS_PAGE_CACHE_SLOTS; i++) {
-            if (g_pageCache[i].localAddr == 0 && g_pageCache[i].port == 0) continue;
+            if (g_pageCache[i].localAddr == 0 && g_pageCache[i].port == 0) {
+                victim = i;
+                break;
+            }
             if (g_pageCache[i].pinCount > 0) continue;
-            // LRU order is unchanged -- this only removes from the candidate set
-            // the pages this frame has already read. Evicting one of those is how a
-            // full table becomes a remap storm: the next frame asks for it again,
-            // misses, and re-maps it.
-            if (g_pageCache[i].touchedFrame == (uint32_t)g_txnFrameStamp) continue;
-            if (g_pageCache[i].lastUse < bestUse) { bestUse = g_pageCache[i].lastUse; victim = i; }
+            const uint64_t u = g_pageCache[i].lastUse;
+            if (u < oldestAny) {
+                oldestAny = u;
+                fallbackVictim = i;
+            }
+            if (g_pageCache[i].touchedFrame != (uint32_t)g_txnFrameStamp && u < bestUse) {
+                bestUse = u;
+                victim = i;
+            }
         }
-        // No empty slot and no slot this frame has not read: all 256 are live work.
-        // This used to fall through to g_pageCacheNext and evict one anyway, which
-        // is what made a crowded match unfixable by any cache size. Evicting
-        // round-robin against a working set larger than the table gives every
-        // reference a miss -- each one destroys a mapping the frame still needs,
-        // and the same page comes back next frame -- so the table sustains zero
-        // hits and the miss rate is the whole working set, every frame. Refusing
-        // bounds misses by (working set - table) instead, and the resident window
-        // rotates around the working set rather than thrashing inside it.
+        if (victim < 0) victim = fallbackVictim;
         if (victim < 0) {
-            // Fallback to globally coldest slot if all 2048 slots were touched in
-            // the same frame, so end-of-frame reads (GetViewMatrixInto, Aim) are
-            // never starved or refused.
-            uint64_t oldestAny = UINT64_MAX;
-            for (int i = 0; i < DS_PAGE_CACHE_SLOTS; i++) {
-                if (g_pageCache[i].pinCount > 0) continue;
-                if (g_pageCache[i].lastUse < oldestAny) {
-                    oldestAny = g_pageCache[i].lastUse;
-                    victim = i;
-                }
-            }
-            if (victim < 0) {
-                g_dsNoVictimCount++;
-                ds_unlock();
-                return 0;
-            }
+            g_dsNoVictimCount++;
+            ds_unlock();
+            return 0;
         }
     }
 
@@ -1659,6 +1632,7 @@ static uint64_t ds_page_local(uint64_t pageVA) {
     g_pageCache[victim].pageVA = pageVA;
     g_pageCache[victim].localAddr = page.localAddress;
     g_pageCache[victim].port = page.port;
+    g_pageLiveCount++;
     ds_page_index_set(pageVA, victim);
     ds_neg_cache_drop_locked(pageVA);
     g_pageCache[victim].gen = g_cacheGeneration;
@@ -1836,6 +1810,8 @@ void ds_detach(void) {
         }
     }
     memset(g_negCache, 0, sizeof(g_negCache));
+    memset(g_pageIndexOverflow, 0, sizeof(g_pageIndexOverflow));
+    g_pageLiveCount = 0;
     g_pageCacheNext = 0;
     g_consecutiveMapFailures = 0;
     g_degraded = false;
@@ -1911,6 +1887,8 @@ void ds_flush_page_cache(void) {
         }
     }
     memset(g_negCache, 0, sizeof(g_negCache));
+    memset(g_pageIndexOverflow, 0, sizeof(g_pageIndexOverflow));
+    g_pageLiveCount = 0;
     g_pageCacheNext = 0;
     g_pageUseCounter++;
     // Clearing the mappings without clearing the flag was the worst of both: an
