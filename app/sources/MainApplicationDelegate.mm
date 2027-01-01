@@ -319,16 +319,6 @@ static void MDResetAccentPrefs(void) {
     [[KeepAlive shared] start];
 }
 
-- (void)application:(UIApplication *)application didDiscardSceneSessions:(NSSet<UISceneSession *> *)sceneSessions API_AVAILABLE(ios(13.0)) {
-    (void)sceneSessions;
-    if (application.openSessions.count == 0) {
-        StopESPHost();
-        SBoardTeardownOverlayForExit();
-        SetHUDEnabled(NO);
-        [[KeepAlive shared] stop];
-    }
-}
-
 - (void)applicationWillTerminate:(UIApplication *)application {
     (void)application;
     StopESPHost();
