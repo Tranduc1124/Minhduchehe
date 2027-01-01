@@ -22,5 +22,3 @@ XPF/external/ChOma/include/choma/
 *.tar.*
 .git/
 *.DS_Store
-__pycache__/
-*.pyc
