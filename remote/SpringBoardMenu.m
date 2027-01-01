@@ -286,7 +286,7 @@ static void sbm_arm_deadman_locked(BOOL enable) {
     }
 
     if (r_is_objc_ptr(g_sbMenuDeadmanInv) && r_is_objc_ptr(g_sbMenuDeadmanModes)) {
-        double delay = 10.0;
+        double delay = 15.0;
         uint64_t nilObj = 0;
         r_msg2_main_raw(g_sbMenuDeadmanInv,
                         "performSelector:withObject:afterDelay:inModes:",
@@ -295,11 +295,11 @@ static void sbm_arm_deadman_locked(BOOL enable) {
                         &delay, sizeof(delay),
                         &g_sbMenuDeadmanModes, sizeof(g_sbMenuDeadmanModes));
         const uint64_t nowUS = sbm_now_us();
-        if (g_lastMenuDeadmanUS != 0 && (nowUS - g_lastMenuDeadmanUS) > 9500000ULL) {
+        if (g_lastMenuDeadmanUS != 0 && (nowUS - g_lastMenuDeadmanUS) > 14000000ULL) {
             g_appliedMenuVisible = -1;
         }
         g_lastMenuDeadmanUS = nowUS;
-        g_nextMenuDeadmanUS = nowUS + 4000000ULL;
+        g_nextMenuDeadmanUS = nowUS + 6000000ULL;
     }
 }
 

@@ -645,7 +645,7 @@ void SBoardKickWinDeadmanLocked(BOOL enable) {
     }
 
     if (r_is_objc_ptr(g_sbWinDeadmanInv) && r_is_objc_ptr(g_sbWinDeadmanModes)) {
-        double delay = 10.0;
+        double delay = 15.0;
         uint64_t nilObj = 0;
         r_msg2_main_raw(g_sbWinDeadmanInv,
                         "performSelector:withObject:afterDelay:inModes:",
@@ -654,7 +654,7 @@ void SBoardKickWinDeadmanLocked(BOOL enable) {
                         &delay, sizeof(delay),
                         &g_sbWinDeadmanModes, sizeof(g_sbWinDeadmanModes));
         const uint64_t nowUS = now_us();
-        if (g_lastWinDeadmanUS != 0 && (nowUS - g_lastWinDeadmanUS) > 9500000ULL && g_sbOverlayOn) {
+        if (g_lastWinDeadmanUS != 0 && (nowUS - g_lastWinDeadmanUS) > 14000000ULL && g_sbOverlayOn) {
             r_msg2_main_async(g_sbWin, "setHidden:", 0, 0, 0, 0);
         }
         g_lastWinDeadmanUS = nowUS;

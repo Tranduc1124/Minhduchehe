@@ -5155,45 +5155,10 @@ static inline uint64_t ESPPhaseNowUS(void) {
                 const double dseMaxMS = (double)s_phDsEndMax / 1000.0;
                 const double lyMS  = (double)s_phLayer / (double)n / 1000.0;
                 const double puMS  = (double)s_phPush / (double)n / 1000.0;
-                static uint32_t s_liveLogDiv = 0;
-                if ((++s_liveLogDiv & 1u) == 1u) {
-                    kernel_boot_log_fn logFn = kernelBootLog;
-                    if (logFn) {
-                        SBPerfSnapshot sbSnap{};
-                        SBGetPerfSnapshot(&sbSnap);
-                        RCPerfSnapshot rcSnap{};
-                        RCGetPerfSnapshot(&rcSnap);
-                        DSPageCacheStats cs{};
-                        ds_page_cache_stats(&cs);
-                        static uint64_t s_prevHits = 0, s_prevMiss = 0, s_prevRem = 0;
-                        const uint64_t dH = cs.hits - s_prevHits;
-                        const uint64_t dM = cs.misses - s_prevMiss;
-                        const uint64_t dR = cs.remaps - s_prevRem;
-                        s_prevHits = cs.hits; s_prevMiss = cs.misses; s_prevRem = cs.remaps;
-                        NSString *perfLine = [NSString stringWithFormat:
-                            @"[PERF] fps=%u rd=%.1f dse=%.1f(m%.1f) ly=%.1f pu=%.1f | sb=%s %.1fhz ren=%.1f wr=%.1f prs=%.1f lck=%.1f drp=%.1f %uKB | rc=%u/s %uus(%u/%u/%u)",
-                            (unsigned)s_phFrames, rdMS, dseMS, dseMaxMS, lyMS, puMS,
-                            sbSnap.iosReady ? "IOS" : "CGP",
-                            sbSnap.hz, sbSnap.renderMS, sbSnap.writeMS, sbSnap.presentMS, sbSnap.lockMS, sbSnap.bdropHz,
-                            (unsigned)sbSnap.dirtyKB,
-                            (unsigned)rcSnap.callsPerSec, (unsigned)rcSnap.perCallUS,
-                            (unsigned)rcSnap.w1US, (unsigned)rcSnap.pacUS, (unsigned)rcSnap.w2US];
-                        NSString *stateLine = [NSString stringWithFormat:
-                            @"[STATE] pid=%d mg=%d mt=%d lp=%d dc=%d snap=%d g=%d | mem=%d h=%llu m=%llu rem=%llu deg=%d | pin=%d",
-                            (int)ds_pid(),
-                            (int)(s_lastMatchGame != 0),
-                            (int)(s_lastLiveMatch != 0),
-                            (int)(s_locPawn != 0),
-                            g_st.dictCount, g_st.snapN, g_st.gate,
-                            cs.liveSlots, (unsigned long long)dH, (unsigned long long)dM, (unsigned long long)dR,
-                            cs.degradeActive,
-                            (int)g_silentPinnedHealthy.load(std::memory_order_relaxed)];
-                        dispatch_async(dispatch_get_main_queue(), ^{
-                            logFn(perfLine);
-                            logFn(stateLine);
-                        });
-                    }
-                }
+                NSLog(@"[PUSH-PHASE] fps=%u read=%.2fms dsend=%.2fms dsendmax=%.2fms "
+                      @"layer=%.2fms push=%.2fms total=%.2fms",
+                      (unsigned)s_phFrames, rdMS, dseMS, dseMaxMS, lyMS, puMS,
+                      rdMS + dseMS + lyMS + puMS);
                 s_phUS = tPhase3;
                 s_phFrames = 0;
                 s_phRender = s_phLayer = s_phPush = 0;
@@ -5709,45 +5674,6 @@ static inline uint64_t ESPPhaseNowUS(void) {
                       @"layer=%.2fms push=%.2fms total=%.2fms",
                       (unsigned)s_phFrames, rdMS, dseMS, dseMaxMS, lyMS, puMS,
                       rdMS + dseMS + lyMS + puMS);
-                static uint32_t s_liveLogDiv = 0;
-                if ((++s_liveLogDiv & 1u) == 1u) {
-                    kernel_boot_log_fn logFn = kernelBootLog;
-                    if (logFn) {
-                        SBPerfSnapshot sbSnap{};
-                        SBGetPerfSnapshot(&sbSnap);
-                        RCPerfSnapshot rcSnap{};
-                        RCGetPerfSnapshot(&rcSnap);
-                        DSPageCacheStats cs{};
-                        ds_page_cache_stats(&cs);
-                        static uint64_t s_prevHits = 0, s_prevMiss = 0, s_prevRem = 0;
-                        const uint64_t dH = cs.hits - s_prevHits;
-                        const uint64_t dM = cs.misses - s_prevMiss;
-                        const uint64_t dR = cs.remaps - s_prevRem;
-                        s_prevHits = cs.hits; s_prevMiss = cs.misses; s_prevRem = cs.remaps;
-                        NSString *perfLine = [NSString stringWithFormat:
-                            @"[PERF] fps=%u rd=%.1f dse=%.1f(m%.1f) ly=%.1f pu=%.1f | sb=%s %.1fhz ren=%.1f wr=%.1f prs=%.1f lck=%.1f drp=%.1f %uKB | rc=%u/s %uus(%u/%u/%u)",
-                            (unsigned)s_phFrames, rdMS, dseMS, dseMaxMS, lyMS, puMS,
-                            sbSnap.iosReady ? "IOS" : "CGP",
-                            sbSnap.hz, sbSnap.renderMS, sbSnap.writeMS, sbSnap.presentMS, sbSnap.lockMS, sbSnap.bdropHz,
-                            (unsigned)sbSnap.dirtyKB,
-                            (unsigned)rcSnap.callsPerSec, (unsigned)rcSnap.perCallUS,
-                            (unsigned)rcSnap.w1US, (unsigned)rcSnap.pacUS, (unsigned)rcSnap.w2US];
-                        NSString *stateLine = [NSString stringWithFormat:
-                            @"[STATE] pid=%d mg=%d mt=%d lp=%d dc=%d snap=%d g=%d | mem=%d h=%llu m=%llu rem=%llu deg=%d | pin=%d",
-                            (int)ds_pid(),
-                            (int)(s_lastMatchGame != 0),
-                            (int)(s_lastLiveMatch != 0),
-                            (int)(s_locPawn != 0),
-                            g_st.dictCount, g_st.snapN, g_st.gate,
-                            cs.liveSlots, (unsigned long long)dH, (unsigned long long)dM, (unsigned long long)dR,
-                            cs.degradeActive,
-                            (int)g_silentPinnedHealthy.load(std::memory_order_relaxed)];
-                        dispatch_async(dispatch_get_main_queue(), ^{
-                            logFn(perfLine);
-                            logFn(stateLine);
-                        });
-                    }
-                }
                 s_phUS = tPhase3;
                 s_phFrames = 0;
                 s_phRender = s_phLayer = s_phPush = 0;

@@ -507,11 +507,9 @@ uint64_t ds_translate_page(uint64_t page_va) {
 //   _pageSlots[256] {VMShmem + lastUse}, _recentPageSlots[8], soft-age on txn end,
 //   NSRecursiveLock across map+insert, degraded after 3 consecutive map failures.
 #define DS_PAGE_CACHE_SLOTS 2048
-#define DS_FAIL_DEGRADE_THRESHOLD 24
-// How long a degrade pauses remapping before it is retried. Long enough not to
-// hammer a kernel that is refusing, short enough that a burst of failures costs
-// a fraction of a second of reads instead of stalling a crowded 50-player match.
-#define DS_DEGRADE_COOLDOWN_MS 80
+#define DS_FAIL_DEGRADE_THRESHOLD 64
+// Short cooldown so transient respawn/map bursts never blank out live frames.
+#define DS_DEGRADE_COOLDOWN_MS 25
 
 #define DS_PAGE_TTL_MS 10000ULL
 
