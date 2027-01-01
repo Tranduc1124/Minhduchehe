@@ -92,10 +92,29 @@ static BOOL boot_verify_local_vm_remap(void) {
 
     struct VMShmem mapped1 = vm_map_remote_page(selfMap, (uint64_t)testBuf);
     uint64_t readback1 = mapped1.localAddress ? *(volatile uint64_t *)(uintptr_t)mapped1.localAddress : 0;
-    BOOL ok1 = (mapped1.localAddress != 0 && readback1 == kCanary1);
+    BOOL ok1 = (mapped1.localAddress != 0 && mapped1.port == 0 && readback1 == kCanary1);
     const char *why1 = ok1 ? "" : (vm_last_diag_error() ?: oxorany("unknown"));
     if (mapped1.localAddress) mach_vm_deallocate(mach_task_self_, (mach_vm_address_t)mapped1.localAddress, 0x4000ULL);
     if (mapped1.port) mach_port_deallocate(mach_task_self_, (mach_port_name_t)mapped1.port);
+
+    BOOL ok4 = ok1;
+    for (uint64_t iter = 0; ok4 && iter < 8; iter++) {
+        uint64_t pageOff = (iter & 1ULL) * 0x4000ULL;
+        uint64_t expect = (iter & 1ULL) ? (kCanary2 + iter) : (kCanary1 + iter);
+        *(volatile uint64_t *)(uintptr_t)(testBuf + pageOff) = expect;
+        struct VMShmem cycle = vm_map_remote_page(selfMap, (uint64_t)testBuf + pageOff);
+        uint64_t got = cycle.localAddress ? *(volatile uint64_t *)(uintptr_t)cycle.localAddress : 0;
+        if (!cycle.localAddress || cycle.port != 0 || got != expect) {
+            ok4 = NO;
+            why1 = vm_last_diag_error() ?: oxorany("remap cycle mismatch");
+            readback1 = got;
+        }
+        if (cycle.localAddress) mach_vm_deallocate(mach_task_self_, (mach_vm_address_t)cycle.localAddress, 0x4000ULL);
+        if (cycle.port) mach_port_deallocate(mach_task_self_, (mach_port_name_t)cycle.port);
+    }
+    *(volatile uint64_t *)(uintptr_t)testBuf = kCanary1;
+    *(volatile uint64_t *)(uintptr_t)(testBuf + 0x4000ULL) = kCanary2;
+    ok1 = ok4;
 
     BOOL ok2 = NO;
     uint64_t readback2 = 0;

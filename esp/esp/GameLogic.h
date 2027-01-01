@@ -57,6 +57,10 @@ void EnableFastReload(uint64_t localPlayerPawn, bool isEnabled, float speedMult)
 
 // Suppress vanilla game aim-assist while custom assist/aiming is active.
 void DisableGameDefaultAimAssist(uint64_t localPlayerPawn, bool disable);
+void ApplyWeaponDispersionControl(uint64_t matchGame, uint64_t localPlayerPawn, bool enable);
+void ApplyCombatStateMods(uint64_t matchGame, uint64_t localPlayerPawn,
+                          bool dualWeapon, bool fastSwitch, bool fastMedkit);
+bool WeaponCombatModsNeedFrame(void);
 void ResetGameLogicProcessState(void);
 
 #endif

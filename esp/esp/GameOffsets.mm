@@ -215,6 +215,16 @@ static constexpr GameOffsets kOffsetsFF = {
     .WeaponGunFeelProfile = 0x328, // 1.135.1: LLKBKJNHFAO.LFAHJNMAECL
     .HolderWeaponArray = 0x88, // 1.135.1: AACOHFNEAJJ.DNGAGPIMOCL
     .HitInfoTypeInfo = 0xB9FDEA8, // 1.135.1: COW.GamePlay.JNHPMNJDKEN_TypeInfo
+    .AttrsMedkitFasterRate = 0x104, // 1.135.1: PlayerAttributes.FSModeUseMedikitFasterRate
+    .PlayerSwapWeaponTime = 0x888,  // 1.135.1: Player.EGMDNABDNOM
+    .WeaponOwner = 0x60,            // 1.135.1: LGDPEFPFOBK.<NPLGDPBPNIM>k__BackingField
+    .WeaponPreSwitchTime = 0x100,   // 1.135.1: LLKBKJNHFAO.LDMJOIFBJKP
+    .WeaponPostSwitchTime = 0x104,  // 1.135.1: LLKBKJNHFAO.HDFANEOIHID
+    .WeaponSwitchTime = 0x108,      // 1.135.1: LLKBKJNHFAO.GMLKMMMIBEB
+    .WeaponCsvData = 0x260,         // 1.135.1: LLKBKJNHFAO.HBHGIOANJCL
+    .WeaponGunFeelCtrl = 0x320,     // 1.135.1: LLKBKJNHFAO gun-feel controller
+    .WeaponCombineType = 0x488,     // 1.135.1: LLKBKJNHFAO.OCHKILJGAMA
+    .RepCombineType = 0x238,        // 1.135.1: UGCWeaponRepItem.<CombineType>k__BackingField
 };
 
 // Target-profile MAX — values from offsetmax.h
@@ -422,6 +432,16 @@ static constexpr GameOffsets kOffsetsFFMax = {
     .WeaponGunFeelProfile = 0x328,
     .HolderWeaponArray = 0x88,
     .HitInfoTypeInfo = 0xB9FDEA8,
+    .AttrsMedkitFasterRate = MAX_kAttrsMedkitFasterRate,
+    .PlayerSwapWeaponTime = MAX_kPlayerSwapWeaponTime,
+    .WeaponOwner = MAX_kWeaponOwner,
+    .WeaponPreSwitchTime = MAX_kWeaponPreSwitchTime,
+    .WeaponPostSwitchTime = MAX_kWeaponPostSwitchTime,
+    .WeaponSwitchTime = MAX_kWeaponSwitchTime,
+    .WeaponCsvData = MAX_kWeaponCsvData,
+    .WeaponGunFeelCtrl = MAX_kWeaponGunFeelCtrl,
+    .WeaponCombineType = MAX_kWeaponCombineType,
+    .RepCombineType = MAX_kRepCombineType,
 };
 
 // Target-profile Global 1.135.1 (com.dts.freefireth) — verified from supplied IPA binary/metadata.
@@ -782,6 +802,7 @@ void GameOffsetsResolveRuntime(uint64_t matchGame, uint64_t match, uint64_t loca
                         else if (strcmp(name, "ReloadNoConsumeAmmoclip") == 0) { updated.AttrsReloadNoConsumeAmmo = off; resolvedCount++; }
                         else if (strcmp(name, "ShootNoReload") == 0) { updated.AttrsShootNoReload = off; resolvedCount++; }
                         else if (strcmp(name, "RunSpeedUpScale") == 0) { updated.RunSpeedUpScale = off; resolvedCount++; }
+                        else if (strcmp(name, "FSModeUseMedikitFasterRate") == 0) { updated.AttrsMedkitFasterRate = off; resolvedCount++; }
                         return true;
                     });
                 }

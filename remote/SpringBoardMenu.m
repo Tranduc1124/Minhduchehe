@@ -1361,6 +1361,12 @@ static void sbm_build_tab_locked(SBMenuTab tab) {
                                &y, svW, tc);
         sbm_add_slider_locked(tab, "Aim Distance", "Tầm xa ngắm", "AimDistance",
                               1.0f, 400.0f, 200.0f, NO, YES, NO, &y, svW, tc);
+
+        sbm_add_section_header_locked(sbm_loc("WEAPON & COMBAT", "VŨ KHÍ & CHIẾN ĐẤU"), &y, svW, tc);
+        sbm_add_switch_locked(tab, "No Recoil", "Không giật", "WeaponNoRecoil", NO, &y, svW, tc);
+        sbm_add_switch_locked(tab, "Dual Weapon", "Súng đôi", "DualWeapon", NO, &y, svW, tc);
+        sbm_add_switch_locked(tab, "Fast Weapon Switch", "Đổi súng nhanh", "FastWeaponSwitch", NO, &y, svW, tc);
+        sbm_add_switch_locked(tab, "Fast Medkit", "Hồi máu nhanh", "FastMedkit", NO, &y, svW, tc);
     } else {
         sbm_add_section_header_locked(sbm_loc("SETTINGS", "CÀI ĐẶT"), &y, svW, tc);
         sbm_add_switch_locked(tab, "Hide Screenshot/Recording", "Ẩn khi chụp & quay màn hình", "StreamerMode", NO, &y, svW, tc);

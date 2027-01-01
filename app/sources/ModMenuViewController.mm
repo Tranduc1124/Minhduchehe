@@ -1441,6 +1441,10 @@ typedef NS_ENUM(NSInteger, MenuTab) {
             y += 40;
         }
         addSwitchRow([self localized:@(oxorany("Fast Reload")) viText:@(oxorany("Thay đạn nhanh"))], @(oxorany("FastReload")), NO);
+        addSwitchRow([self localized:@(oxorany("No Recoil")) viText:@(oxorany("Không giật"))], @(oxorany("WeaponNoRecoil")), NO);
+        addSwitchRow([self localized:@(oxorany("Dual Weapon")) viText:@(oxorany("Súng đôi"))], @(oxorany("DualWeapon")), NO);
+        addSwitchRow([self localized:@(oxorany("Fast Weapon Switch")) viText:@(oxorany("Đổi súng nhanh"))], @(oxorany("FastWeaponSwitch")), NO);
+        addSwitchRow([self localized:@(oxorany("Fast Medkit")) viText:@(oxorany("Hồi máu nhanh"))], @(oxorany("FastMedkit")), NO);
         if (menuStyle == 0) {
             addSwitchRow([self localized:@(oxorany("FakeName")) viText:@(oxorany("Đổi Tên"))], @(oxorany("SetName")), NO);
         }

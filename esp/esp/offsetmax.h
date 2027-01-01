@@ -227,4 +227,15 @@
 #define MAX_kFppCameraMaxfireRotateAngle 0x8b4
 #define MAX_kFppCameraFireRotateTime 0x8b8
 #define MAX_kRuntimeWeapon 0x1800
+// Unverified on MAX target: isolated to 0 so unsupported targets skip safely.
+#define MAX_kAttrsMedkitFasterRate 0
+#define MAX_kPlayerSwapWeaponTime 0
+#define MAX_kWeaponOwner 0
+#define MAX_kWeaponPreSwitchTime 0
+#define MAX_kWeaponPostSwitchTime 0
+#define MAX_kWeaponSwitchTime 0
+#define MAX_kWeaponCsvData 0
+#define MAX_kWeaponGunFeelCtrl 0
+#define MAX_kWeaponCombineType 0
+#define MAX_kRepCombineType 0
 

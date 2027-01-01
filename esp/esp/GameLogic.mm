@@ -7,6 +7,7 @@
 #import "../../app/sources/MDShield.h"
 #import "../../remote/RemoteCall.h"
 #import <Foundation/Foundation.h>
+#import <atomic>
 #import <math.h>
 #import <pthread.h>
 #import <string.h>
@@ -599,6 +600,8 @@ static inline bool ReadValidatedEAimAssistSlot(uint64_t localPlayerPawn, uint64_
     return true;
 }
 
+static void ClearWeaponCombatSavedStateLocked(void);
+
 void ResetGameLogicProcessState(void) {
     g_facadeCachedOff = 0;
     g_facadeProbeTick = 0;
@@ -611,6 +614,7 @@ void ResetGameLogicProcessState(void) {
     g_savedEAimAssistMode = kEAimAssistAllOn;
     g_eAimAssistModeSaved = false;
     g_defaultAADisabled = false;
+    ClearWeaponCombatSavedStateLocked();
 }
 
 void DisableGameDefaultAimAssist(uint64_t localPlayerPawn, bool disable) {
@@ -654,4 +658,586 @@ void DisableGameDefaultAimAssist(uint64_t localPlayerPawn, bool disable) {
     g_savedEAimAssistMode = kEAimAssistAllOn;
     g_defaultAADisabled = false;
     g_eAimAssistModeSaved = false;
+}
+
+// --- Reversible weapon & combat state controls (verified against 1.135.1) ---
+namespace {
+
+enum ModFeatureTag : uint8_t {
+    kTagDispersion  = 0,
+    kTagDualWeapon  = 1,
+    kTagFastSwitch  = 2,
+    kTagFastMedkit  = 3,
+    kTagCount       = 4,
+};
+
+constexpr size_t kMaxSavedBools   = 512;
+constexpr size_t kMaxSavedFloats  = 768;
+constexpr size_t kMaxSavedInts    = 64;
+constexpr size_t kMaxSavedCurves  = 96;
+constexpr size_t kMaxCurveElems   = 64;
+constexpr size_t kMaxTrackedItems = 8;
+
+struct SavedBoolSlot  { uint8_t tag; uint64_t addr; uint8_t origVal; };
+struct SavedFloatSlot { uint8_t tag; uint64_t addr; float origVal; };
+struct SavedIntSlot   { uint8_t tag; uint64_t addr; int32_t origVal; };
+struct SavedCurveSlot {
+    uint8_t tag;
+    uint64_t arrPtr;
+    uint64_t arrKlass;
+    uint32_t len;
+    float origVals[kMaxCurveElems];
+};
+
+static pthread_mutex_t g_stateMtx = PTHREAD_MUTEX_INITIALIZER;
+static SavedBoolSlot  g_savedBools[kMaxSavedBools];
+static size_t         g_savedBoolCount = 0;
+static SavedFloatSlot g_savedFloats[kMaxSavedFloats];
+static size_t         g_savedFloatCount = 0;
+static SavedIntSlot   g_savedInts[kMaxSavedInts];
+static size_t         g_savedIntCount = 0;
+static SavedCurveSlot g_savedCurves[kMaxSavedCurves];
+static size_t         g_savedCurveCount = 0;
+
+static uint64_t g_lastMatchByTag[kTagCount] = {0};
+static bool     g_tagActive[kTagCount] = {false};
+static uint64_t g_lastDispActiveWeapon = 0;
+static uint64_t g_lastDispAttrs = 0;
+static uint32_t g_dispThrottleTick = 0;
+static uint64_t g_lastCombatActiveWeapon = 0;
+static uint32_t g_combatThrottleTick = 0;
+static std::atomic<uint32_t> g_activeModMask{0};
+
+static void RefreshActiveMaskLocked(void) {
+    uint32_t mask = 0;
+    for (size_t t = 0; t < kTagCount; t++) {
+        if (g_tagActive[t]) mask |= (1u << t);
+    }
+    for (size_t i = 0; i < g_savedBoolCount; i++)  mask |= (1u << g_savedBools[i].tag);
+    for (size_t i = 0; i < g_savedFloatCount; i++) mask |= (1u << g_savedFloats[i].tag);
+    for (size_t i = 0; i < g_savedIntCount; i++)   mask |= (1u << g_savedInts[i].tag);
+    for (size_t i = 0; i < g_savedCurveCount; i++) mask |= (1u << g_savedCurves[i].tag);
+    g_activeModMask.store(mask, std::memory_order_relaxed);
+}
+
+static void StateSaveAndSetBool(uint8_t tag, uint64_t addr, uint8_t val) {
+    if (!isVaildPtr(addr)) return;
+    uint8_t cur = ReadAddr<uint8_t>(addr);
+    if (cur == val) return;
+    for (size_t i = 0; i < g_savedBoolCount; i++) {
+        if (g_savedBools[i].tag == tag && g_savedBools[i].addr == addr) {
+            WriteAddr<uint8_t>(addr, val);
+            return;
+        }
+    }
+    if (g_savedBoolCount < kMaxSavedBools) {
+        g_savedBools[g_savedBoolCount++] = {tag, addr, cur};
+        WriteAddr<uint8_t>(addr, val);
+    }
+}
+
+static void StateSaveAndSetFloat(uint8_t tag, uint64_t addr, float val) {
+    if (!isVaildPtr(addr)) return;
+    float cur = ReadAddr<float>(addr);
+    if (!isfinite(cur) || fabsf(cur - val) < 1e-6f) return;
+    for (size_t i = 0; i < g_savedFloatCount; i++) {
+        if (g_savedFloats[i].tag == tag && g_savedFloats[i].addr == addr) {
+            WriteAddr<float>(addr, val);
+            return;
+        }
+    }
+    if (g_savedFloatCount < kMaxSavedFloats) {
+        g_savedFloats[g_savedFloatCount++] = {tag, addr, cur};
+        WriteAddr<float>(addr, val);
+    }
+}
+
+static void StateSaveAndSetFloatInRange(uint8_t tag, uint64_t addr, float val, float minCur, float maxCur) {
+    if (!isVaildPtr(addr)) return;
+    float cur = ReadAddr<float>(addr);
+    if (!isfinite(cur) || fabsf(cur - val) < 1e-6f) return;
+    bool alreadySaved = false;
+    for (size_t i = 0; i < g_savedFloatCount; i++) {
+        if (g_savedFloats[i].tag == tag && g_savedFloats[i].addr == addr) {
+            alreadySaved = true;
+            break;
+        }
+    }
+    if (!alreadySaved && (cur < minCur || cur > maxCur)) return;
+    StateSaveAndSetFloat(tag, addr, val);
+}
+
+static void StateSaveAndSetIntInRange(uint8_t tag, uint64_t addr, int32_t val, int32_t minCur, int32_t maxCur) {
+    if (!isVaildPtr(addr)) return;
+    int32_t cur = ReadAddr<int32_t>(addr);
+    if (cur == val) return;
+    for (size_t i = 0; i < g_savedIntCount; i++) {
+        if (g_savedInts[i].tag == tag && g_savedInts[i].addr == addr) {
+            WriteAddr<int32_t>(addr, val);
+            return;
+        }
+    }
+    if (cur < minCur || cur > maxCur) return;
+    if (g_savedIntCount < kMaxSavedInts) {
+        g_savedInts[g_savedIntCount++] = {tag, addr, cur};
+        WriteAddr<int32_t>(addr, val);
+    }
+}
+
+static void StateSaveAndZeroCurve(uint8_t tag, uint64_t arrFieldAddr) {
+    if (!isVaildPtr(arrFieldAddr)) return;
+    uint64_t arrPtr = ReadAddr<uint64_t>(arrFieldAddr);
+    if (!isVaildPtr(arrPtr)) return;
+    uint64_t maxLenOff = kIl2CppArrayMaxLength ? (uint64_t)kIl2CppArrayMaxLength : 0x18ULL;
+    uint64_t itemsOff  = kIl2CppArrayItems ? (uint64_t)kIl2CppArrayItems : 0x20ULL;
+    uint32_t rawLen = ReadAddr<uint32_t>(arrPtr + maxLenOff);
+    if (rawLen == 0 || rawLen > 2048) return;
+    uint32_t len = rawLen > (uint32_t)kMaxCurveElems ? (uint32_t)kMaxCurveElems : rawLen;
+
+    size_t idx = g_savedCurveCount;
+    bool existing = false;
+    for (size_t i = 0; i < g_savedCurveCount; i++) {
+        if (g_savedCurves[i].tag == tag && g_savedCurves[i].arrPtr == arrPtr) {
+            idx = i;
+            existing = true;
+            break;
+        }
+    }
+    if (!existing) {
+        if (g_savedCurveCount >= kMaxSavedCurves) return;
+        uint64_t arrKlass = ReadAddr<uint64_t>(arrPtr);
+        if (!isVaildPtr(arrKlass)) return;
+        float buf[kMaxCurveElems];
+        if (!_read((long)(arrPtr + itemsOff), buf, (int)(len * sizeof(float)))) return;
+        for (uint32_t i = 0; i < len; i++) {
+            if (!isfinite(buf[i])) return;
+        }
+        g_savedCurves[idx].tag = tag;
+        g_savedCurves[idx].arrPtr = arrPtr;
+        g_savedCurves[idx].arrKlass = arrKlass;
+        g_savedCurves[idx].len = len;
+        memcpy(g_savedCurves[idx].origVals, buf, len * sizeof(float));
+        g_savedCurveCount++;
+    }
+    for (uint32_t i = 0; i < g_savedCurves[idx].len; i++) {
+        uint64_t elemAddr = arrPtr + itemsOff + (uint64_t)i * sizeof(float);
+        float cur = ReadAddr<float>(elemAddr);
+        if (isfinite(cur) && cur != 0.0f) {
+            WriteAddr<float>(elemAddr, 0.0f);
+        }
+    }
+}
+
+template <typename SlotT>
+static void CompactTagSlots(SlotT *slots, size_t *count, uint8_t tag) {
+    size_t w = 0;
+    for (size_t r = 0; r < *count; r++) {
+        if (slots[r].tag != tag) {
+            if (w != r) slots[w] = slots[r];
+            w++;
+        }
+    }
+    *count = w;
+}
+
+static void StateClearTagLocked(uint8_t tag) {
+    CompactTagSlots(g_savedBools, &g_savedBoolCount, tag);
+    CompactTagSlots(g_savedFloats, &g_savedFloatCount, tag);
+    CompactTagSlots(g_savedInts, &g_savedIntCount, tag);
+    CompactTagSlots(g_savedCurves, &g_savedCurveCount, tag);
+    g_tagActive[tag] = false;
+    g_lastMatchByTag[tag] = 0;
+    if (tag == kTagDispersion) {
+        g_lastDispActiveWeapon = 0;
+        g_lastDispAttrs = 0;
+        g_dispThrottleTick = 0;
+    } else if (tag == kTagFastSwitch || tag == kTagDualWeapon) {
+        if (!g_tagActive[kTagDualWeapon] && !g_tagActive[kTagFastSwitch]) {
+            g_lastCombatActiveWeapon = 0;
+            g_combatThrottleTick = 0;
+        }
+    }
+    RefreshActiveMaskLocked();
+}
+
+static void StateRestoreTagLocked(uint8_t tag) {
+    uint64_t maxLenOff = kIl2CppArrayMaxLength ? (uint64_t)kIl2CppArrayMaxLength : 0x18ULL;
+    uint64_t itemsOff  = kIl2CppArrayItems ? (uint64_t)kIl2CppArrayItems : 0x20ULL;
+    for (size_t i = 0; i < g_savedBoolCount; i++) {
+        if (g_savedBools[i].tag == tag && isVaildPtr(g_savedBools[i].addr)) {
+            WriteAddr<uint8_t>(g_savedBools[i].addr, g_savedBools[i].origVal);
+        }
+    }
+    for (size_t i = 0; i < g_savedFloatCount; i++) {
+        if (g_savedFloats[i].tag == tag && isVaildPtr(g_savedFloats[i].addr)) {
+            WriteAddr<float>(g_savedFloats[i].addr, g_savedFloats[i].origVal);
+        }
+    }
+    for (size_t i = 0; i < g_savedIntCount; i++) {
+        if (g_savedInts[i].tag == tag && isVaildPtr(g_savedInts[i].addr)) {
+            WriteAddr<int32_t>(g_savedInts[i].addr, g_savedInts[i].origVal);
+        }
+    }
+    for (size_t i = 0; i < g_savedCurveCount; i++) {
+        if (g_savedCurves[i].tag != tag) continue;
+        uint64_t arrPtr = g_savedCurves[i].arrPtr;
+        if (!isVaildPtr(arrPtr)) continue;
+        if (g_savedCurves[i].arrKlass != 0 && ReadAddr<uint64_t>(arrPtr) != g_savedCurves[i].arrKlass) continue;
+        if (ReadAddr<uint32_t>(arrPtr + maxLenOff) < g_savedCurves[i].len) continue;
+        for (uint32_t j = 0; j < g_savedCurves[i].len; j++) {
+            WriteAddr<float>(arrPtr + itemsOff + (uint64_t)j * sizeof(float),
+                             g_savedCurves[i].origVals[j]);
+        }
+    }
+    StateClearTagLocked(tag);
+}
+
+static bool IsOwnedWeapon(uint64_t weapon, uint64_t localPlayerPawn) {
+    if (!isVaildPtr(weapon) || !isVaildPtr(localPlayerPawn)) return false;
+    if (kWeaponOwner == 0) return false;
+    return ReadAddr<uint64_t>(weapon + (uint64_t)kWeaponOwner) == localPlayerPawn;
+}
+
+static void ZeroGunFeelProfile(uint64_t profile) {
+    if (!isVaildPtr(profile)) return;
+    if (!GameOffsetsCheckObjectClass(profile, "WeaponGunFeelProfileData")) return;
+
+    static const uint64_t kCurveOffs[] = {
+        0x10, 0x38, 0x40, 0x48, 0x50, 0x58, 0x60, 0x68, 0x70, 0x78, 0x80,
+    };
+    for (size_t i = 0; i < sizeof(kCurveOffs) / sizeof(kCurveOffs[0]); i++) {
+        StateSaveAndZeroCurve(kTagDispersion, profile + kCurveOffs[i]);
+    }
+
+    static const uint64_t kFloatOffs[] = {
+        0x88, 0x8C, 0x90, 0xB8, 0xBC, 0xE0, 0xE4,
+        0x110, 0x114, 0x118, 0x11C,
+        0x124, 0x128, 0x12C, 0x130, 0x134, 0x138, 0x13C, 0x140, 0x144, 0x148,
+        0x150, 0x154, 0x158, 0x15C, 0x160, 0x164, 0x168, 0x16C, 0x170,
+        0x174, 0x178, 0x17C, 0x180, 0x184, 0x188, 0x18C, 0x190, 0x194, 0x198, 0x19C,
+        0x1A8, 0x1B0, 0x1B4, 0x1B8, 0x1BC, 0x1C0, 0x1C4, 0x1C8, 0x1CC,
+        0x1D0, 0x1D4, 0x1D8, 0x1DC, 0x1E0, 0x1E4, 0x1E8, 0x1EC, 0x1F0, 0x1F4, 0x1F8,
+        0x200, 0x208, 0x20C, 0x210,
+    };
+    for (size_t i = 0; i < sizeof(kFloatOffs) / sizeof(kFloatOffs[0]); i++) {
+        StateSaveAndSetFloat(kTagDispersion, profile + kFloatOffs[i], 0.0f);
+    }
+
+    static const uint64_t kBoolOffs[] = {
+        0x214, 0x215, 0x216, 0x217, 0x218, 0x21A, 0x21C,
+    };
+    for (size_t i = 0; i < sizeof(kBoolOffs) / sizeof(kBoolOffs[0]); i++) {
+        StateSaveAndSetBool(kTagDispersion, profile + kBoolOffs[i], 0);
+    }
+}
+
+static uint64_t ReadValidatedRepItem(uint64_t weapon) {
+    if (kWeaponRepItem == 0 || kRepFireInterval == 0) return 0;
+    uint64_t rep = ReadAddr<uint64_t>(weapon + (uint64_t)kWeaponRepItem);
+    if (!isVaildPtr(rep)) return 0;
+    float fi = ReadAddr<float>(rep + (uint64_t)kRepFireInterval);
+    if (!isfinite(fi) || fi < 0.01f || fi > 5.0f) return 0;
+    return rep;
+}
+
+static void ZeroWeaponDispersionFields(uint64_t weapon, uint64_t localPlayerPawn) {
+    if (!IsOwnedWeapon(weapon, localPlayerPawn)) return;
+
+    const uint64_t csvData = (kWeaponCsvData != 0)
+        ? ReadAddr<uint64_t>(weapon + (uint64_t)kWeaponCsvData) : 0;
+    const uint64_t profile = (kWeaponGunFeelProfile != 0)
+        ? ReadAddr<uint64_t>(weapon + (uint64_t)kWeaponGunFeelProfile) : 0;
+    if (kWeaponCsvData != 0 && (isVaildPtr(csvData) || isVaildPtr(profile))) {
+        StateSaveAndSetFloatInRange(kTagDispersion, weapon + 0x110ULL, 0.0f, 0.0001f, 50.0f); // ScatterMax
+        StateSaveAndSetIntInRange  (kTagDispersion, weapon + 0x11CULL, 999,  0,       50);    // ScatterNum
+        StateSaveAndSetFloatInRange(kTagDispersion, weapon + 0x124ULL, 0.0f, 0.0001f, 50.0f); // ScatterSpeed
+        StateSaveAndSetFloatInRange(kTagDispersion, weapon + 0x128ULL, 0.0f, 0.0001f, 50.0f); // ScatterSpeedCrouch
+        StateSaveAndSetFloatInRange(kTagDispersion, weapon + 0x12CULL, 0.0f, 0.0001f, 50.0f); // MinScatter
+        StateSaveAndSetFloatInRange(kTagDispersion, weapon + 0x13CULL, 0.0f, 0.0001f, 50.0f); // ScatterMove
+    }
+
+    if (isVaildPtr(profile)) {
+        ZeroGunFeelProfile(profile);
+    }
+    if (kWeaponGunFeelCtrl != 0) {
+        const uint64_t gunFeelCtrl = ReadAddr<uint64_t>(weapon + (uint64_t)kWeaponGunFeelCtrl);
+        if (isVaildPtr(gunFeelCtrl)) {
+            ZeroGunFeelProfile(ReadAddr<uint64_t>(gunFeelCtrl + 0x18ULL));
+            ZeroGunFeelProfile(ReadAddr<uint64_t>(gunFeelCtrl + 0x20ULL));
+        }
+    }
+
+    const uint64_t rep = ReadValidatedRepItem(weapon);
+    if (rep != 0) {
+        if (kRepScatterMax)   StateSaveAndSetFloatInRange(kTagDispersion, rep + (uint64_t)kRepScatterMax,   0.0f, 0.0001f, 50.0f);
+        if (kRepScatterSpeed) StateSaveAndSetFloatInRange(kTagDispersion, rep + (uint64_t)kRepScatterSpeed, 0.0f, 0.0001f, 50.0f);
+        if (kRepScatterMove)  StateSaveAndSetFloatInRange(kTagDispersion, rep + (uint64_t)kRepScatterMove,  0.0f, 0.0001f, 50.0f);
+    }
+}
+
+static void ZeroScaleObject(uint64_t scaleObj) {
+    if (!isVaildPtr(scaleObj)) return;
+    if (!isVaildPtr(ReadAddr<uint64_t>(scaleObj))) return;
+    if (!isVaildPtr(ReadAddr<uint64_t>(scaleObj + 0x10ULL))) return;
+    const uint64_t accOffs[] = {
+        (uint64_t)kScaleAccumA, (uint64_t)kScaleAccumB, (uint64_t)kScaleAccumC,
+        (uint64_t)kScaleAccumD, (uint64_t)kScaleAccumE,
+    };
+    for (size_t i = 0; i < sizeof(accOffs) / sizeof(accOffs[0]); i++) {
+        if (accOffs[i]) StateSaveAndSetFloatInRange(kTagDispersion, scaleObj + accOffs[i], 0.0f, -10.0f, 100.0f);
+    }
+}
+
+static void CollectLocalWeapons(uint64_t localPlayerPawn, uint64_t *outWeapons, size_t *outCount) {
+    *outCount = 0;
+    if (!isVaildPtr(localPlayerPawn)) return;
+    auto pushUnique = [&](uint64_t w) {
+        if (!isVaildPtr(w)) return;
+        for (size_t i = 0; i < *outCount; i++) {
+            if (outWeapons[i] == w) return;
+        }
+        if (*outCount < kMaxTrackedItems) {
+            outWeapons[(*outCount)++] = w;
+        }
+    };
+
+    if (kActiveWeapon != 0) {
+        pushUnique(ReadAddr<uint64_t>(localPlayerPawn + (uint64_t)kActiveWeapon));
+    }
+    if (kRuntimeWeapon != 0) {
+        pushUnique(ReadAddr<uint64_t>(localPlayerPawn + (uint64_t)kRuntimeWeapon));
+    }
+    if (kWeaponHolder != 0) {
+        uint64_t holder = ReadAddr<uint64_t>(localPlayerPawn + (uint64_t)kWeaponHolder);
+        if (isVaildPtr(holder)) {
+            if (kHolderActiveWeapon != 0) {
+                pushUnique(ReadAddr<uint64_t>(holder + (uint64_t)kHolderActiveWeapon));
+            }
+            if (kHolderWeaponArray != 0) {
+                uint64_t arr = ReadAddr<uint64_t>(holder + (uint64_t)kHolderWeaponArray);
+                if (isVaildPtr(arr)) {
+                    uint64_t maxLenOff = kIl2CppArrayMaxLength ? (uint64_t)kIl2CppArrayMaxLength : 0x18ULL;
+                    uint64_t itemsOff  = kIl2CppArrayItems ? (uint64_t)kIl2CppArrayItems : 0x20ULL;
+                    uint32_t len = ReadAddr<uint32_t>(arr + maxLenOff);
+                    if (len > 0 && len <= 12) {
+                        for (uint32_t i = 0; i < len; i++) {
+                            pushUnique(ReadAddr<uint64_t>(arr + itemsOff + (uint64_t)i * 8ULL));
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+static void HandleTagDisableOrMatchChange(uint8_t tag, uint64_t matchGame) {
+    if (matchGame == 0 || (g_lastMatchByTag[tag] != 0 && matchGame != g_lastMatchByTag[tag])) {
+        StateClearTagLocked(tag);
+    } else {
+        StateRestoreTagLocked(tag);
+    }
+}
+
+} // namespace
+
+static void ClearWeaponCombatSavedStateLocked(void) {
+    pthread_mutex_lock(&g_stateMtx);
+    g_savedBoolCount = 0;
+    g_savedFloatCount = 0;
+    g_savedIntCount = 0;
+    g_savedCurveCount = 0;
+    for (size_t t = 0; t < kTagCount; t++) {
+        g_tagActive[t] = false;
+        g_lastMatchByTag[t] = 0;
+    }
+    g_lastDispActiveWeapon = 0;
+    g_lastDispAttrs = 0;
+    g_dispThrottleTick = 0;
+    g_lastCombatActiveWeapon = 0;
+    g_combatThrottleTick = 0;
+    g_activeModMask.store(0, std::memory_order_relaxed);
+    pthread_mutex_unlock(&g_stateMtx);
+}
+
+bool WeaponCombatModsNeedFrame(void) {
+    return g_activeModMask.load(std::memory_order_relaxed) != 0;
+}
+
+void ApplyWeaponDispersionControl(uint64_t matchGame, uint64_t localPlayerPawn, bool enable) {
+    pthread_mutex_lock(&g_stateMtx);
+    if (!enable) {
+        if (g_tagActive[kTagDispersion] || (g_activeModMask.load(std::memory_order_relaxed) & (1u << kTagDispersion))) {
+            HandleTagDisableOrMatchChange(kTagDispersion, matchGame);
+        }
+        pthread_mutex_unlock(&g_stateMtx);
+        return;
+    }
+
+    if (g_lastMatchByTag[kTagDispersion] != 0 && matchGame != 0 && matchGame != g_lastMatchByTag[kTagDispersion]) {
+        StateClearTagLocked(kTagDispersion);
+    }
+    if (!isVaildPtr(localPlayerPawn)) {
+        pthread_mutex_unlock(&g_stateMtx);
+        return;
+    }
+
+    const uint64_t activeWeapon = kActiveWeapon ? ReadAddr<uint64_t>(localPlayerPawn + (uint64_t)kActiveWeapon) : 0;
+    const uint64_t attrs = kPlayerAttributes ? ReadAddr<uint64_t>(localPlayerPawn + (uint64_t)kPlayerAttributes) : 0;
+    if (g_tagActive[kTagDispersion] &&
+        matchGame == g_lastMatchByTag[kTagDispersion] &&
+        activeWeapon == g_lastDispActiveWeapon &&
+        attrs == g_lastDispAttrs &&
+        ((++g_dispThrottleTick) % 30u) != 0u) {
+        pthread_mutex_unlock(&g_stateMtx);
+        return;
+    }
+
+    g_lastMatchByTag[kTagDispersion] = matchGame;
+    g_lastDispActiveWeapon = activeWeapon;
+    g_lastDispAttrs = attrs;
+
+    uint64_t weapons[kMaxTrackedItems];
+    size_t weaponCount = 0;
+    CollectLocalWeapons(localPlayerPawn, weapons, &weaponCount);
+    for (size_t i = 0; i < weaponCount; i++) {
+        ZeroWeaponDispersionFields(weapons[i], localPlayerPawn);
+    }
+
+    if (isVaildPtr(attrs) && kAttrsBuffWeaponScatterScale != 0) {
+        StateSaveAndSetFloatInRange(kTagDispersion, attrs + 0x19CULL, -1.0f, -2.0f, 10.0f);
+        StateSaveAndSetFloatInRange(kTagDispersion, attrs + 0x1A0ULL,  0.0f, -2.0f, 10.0f);
+        if (kAttrsBuffWeaponScatterScale)    ZeroScaleObject(ReadAddr<uint64_t>(attrs + (uint64_t)kAttrsBuffWeaponScatterScale));
+        if (kAttrsBuffEcaWeaponScatterScale) ZeroScaleObject(ReadAddr<uint64_t>(attrs + (uint64_t)kAttrsBuffEcaWeaponScatterScale));
+        if (kAttrsBuffEcaScatterNumScale)    ZeroScaleObject(ReadAddr<uint64_t>(attrs + (uint64_t)kAttrsBuffEcaScatterNumScale));
+        if (kAttrsBuffEcaScatterMaxScale)    ZeroScaleObject(ReadAddr<uint64_t>(attrs + (uint64_t)kAttrsBuffEcaScatterMaxScale));
+    }
+
+    if (isVaildPtr(matchGame) && kMatchGameModeSetting != 0) {
+        uint64_t gms = ReadAddr<uint64_t>(matchGame + (uint64_t)kMatchGameModeSetting);
+        if (isVaildPtr(gms)) {
+            if (kFppRecoil)              StateSaveAndSetBool (kTagDispersion, gms + (uint64_t)kFppRecoil, 0);
+            if (kFppRecoilYCycleTime)    StateSaveAndSetFloat(kTagDispersion, gms + (uint64_t)kFppRecoilYCycleTime, 0.0f);
+            if (kFppRecoilZCycleTime)    StateSaveAndSetFloat(kTagDispersion, gms + (uint64_t)kFppRecoilZCycleTime, 0.0f);
+            if (kFppRecoilYFactor)       StateSaveAndSetFloat(kTagDispersion, gms + (uint64_t)kFppRecoilYFactor, 0.0f);
+            if (kFppRecoilZFactor)       StateSaveAndSetFloat(kTagDispersion, gms + (uint64_t)kFppRecoilZFactor, 0.0f);
+            if (kFppRecoilBackwardX)     StateSaveAndSetFloat(kTagDispersion, gms + (uint64_t)kFppRecoilBackwardX, 0.0f);
+            if (kFppRecoilBackwardZ)     StateSaveAndSetFloat(kTagDispersion, gms + (uint64_t)kFppRecoilBackwardZ, 0.0f);
+            if (kFppRecoilBackwardSpeed) StateSaveAndSetFloat(kTagDispersion, gms + (uint64_t)kFppRecoilBackwardSpeed, 0.0f);
+        }
+    }
+
+    g_tagActive[kTagDispersion] = true;
+    RefreshActiveMaskLocked();
+    pthread_mutex_unlock(&g_stateMtx);
+}
+
+void ApplyCombatStateMods(uint64_t matchGame, uint64_t localPlayerPawn,
+                          bool dualWeapon, bool fastSwitch, bool fastMedkit) {
+    pthread_mutex_lock(&g_stateMtx);
+
+    auto handleOff = [&](uint8_t tag, bool wantOn) {
+        if (wantOn) return;
+        if (g_tagActive[tag] || (g_activeModMask.load(std::memory_order_relaxed) & (1u << tag))) {
+            HandleTagDisableOrMatchChange(tag, matchGame);
+        }
+    };
+    handleOff(kTagDualWeapon, dualWeapon);
+    handleOff(kTagFastSwitch, fastSwitch);
+    handleOff(kTagFastMedkit, fastMedkit);
+
+    if (!dualWeapon && !fastSwitch && !fastMedkit) {
+        pthread_mutex_unlock(&g_stateMtx);
+        return;
+    }
+
+    if (matchGame != 0) {
+        const uint8_t combatTags[] = {kTagDualWeapon, kTagFastSwitch, kTagFastMedkit};
+        for (uint8_t tag : combatTags) {
+            if (g_lastMatchByTag[tag] != 0 && matchGame != g_lastMatchByTag[tag]) {
+                StateClearTagLocked(tag);
+            }
+        }
+    }
+
+    if (!isVaildPtr(localPlayerPawn)) {
+        pthread_mutex_unlock(&g_stateMtx);
+        return;
+    }
+
+    const uint64_t activeWeapon = kActiveWeapon ? ReadAddr<uint64_t>(localPlayerPawn + (uint64_t)kActiveWeapon) : 0;
+    const bool needWeaponWalk =
+        (dualWeapon && !g_tagActive[kTagDualWeapon]) ||
+        (fastSwitch && !g_tagActive[kTagFastSwitch]) ||
+        ((dualWeapon || fastSwitch) &&
+         (activeWeapon != g_lastCombatActiveWeapon || ((++g_combatThrottleTick) % 16u) == 0u));
+
+    // Check swap cooldown every frame when Fast Weapon Switch is active (1 read).
+    if (fastSwitch && kPlayerSwapWeaponTime != 0) {
+        g_lastMatchByTag[kTagFastSwitch] = matchGame;
+        StateSaveAndSetFloatInRange(kTagFastSwitch, localPlayerPawn + (uint64_t)kPlayerSwapWeaponTime,
+                                    0.0f, 0.0001f, 1.0e7f);
+        g_tagActive[kTagFastSwitch] = true;
+    }
+
+    if (needWeaponWalk) {
+        g_lastCombatActiveWeapon = activeWeapon;
+        uint64_t weapons[kMaxTrackedItems];
+        size_t weaponCount = 0;
+        CollectLocalWeapons(localPlayerPawn, weapons, &weaponCount);
+        for (size_t i = 0; i < weaponCount; i++) {
+            uint64_t w = weapons[i];
+            if (!IsOwnedWeapon(w, localPlayerPawn)) continue;
+            const uint64_t csvData = (kWeaponCsvData != 0)
+                ? ReadAddr<uint64_t>(w + (uint64_t)kWeaponCsvData) : 0;
+            const uint64_t profile = (kWeaponGunFeelProfile != 0)
+                ? ReadAddr<uint64_t>(w + (uint64_t)kWeaponGunFeelProfile) : 0;
+            const bool weaponStructValid = (kWeaponCsvData != 0) && (isVaildPtr(csvData) || isVaildPtr(profile));
+            const uint64_t rep = ReadValidatedRepItem(w);
+
+            if (dualWeapon) {
+                g_lastMatchByTag[kTagDualWeapon] = matchGame;
+                if (weaponStructValid && kWeaponCombineType != 0) {
+                    StateSaveAndSetIntInRange(kTagDualWeapon, w + (uint64_t)kWeaponCombineType, 1, 0, 2);
+                }
+                if (rep != 0 && kRepCombineType != 0) {
+                    StateSaveAndSetIntInRange(kTagDualWeapon, rep + (uint64_t)kRepCombineType, 1, 0, 2);
+                }
+                g_tagActive[kTagDualWeapon] = true;
+            }
+
+            if (fastSwitch) {
+                g_lastMatchByTag[kTagFastSwitch] = matchGame;
+                if (weaponStructValid) {
+                    if (kWeaponPreSwitchTime != 0)
+                        StateSaveAndSetFloatInRange(kTagFastSwitch, w + (uint64_t)kWeaponPreSwitchTime, 0.0f, 0.0001f, 10.0f);
+                    if (kWeaponPostSwitchTime != 0)
+                        StateSaveAndSetFloatInRange(kTagFastSwitch, w + (uint64_t)kWeaponPostSwitchTime, 0.0f, 0.0001f, 10.0f);
+                    if (kWeaponSwitchTime != 0)
+                        StateSaveAndSetFloatInRange(kTagFastSwitch, w + (uint64_t)kWeaponSwitchTime, 0.0f, 0.0001f, 10.0f);
+                }
+                if (rep != 0) {
+                    if (kSwitchWeaponTime != 0)
+                        StateSaveAndSetFloatInRange(kTagFastSwitch, rep + (uint64_t)kSwitchWeaponTime, 0.0f, 0.0001f, 10.0f);
+                    if (kPreSwitchWeaponTime != 0)
+                        StateSaveAndSetFloatInRange(kTagFastSwitch, rep + (uint64_t)kPreSwitchWeaponTime, 0.0f, 0.0001f, 10.0f);
+                    if (kPostSwitchWeaponTime != 0)
+                        StateSaveAndSetFloatInRange(kTagFastSwitch, rep + (uint64_t)kPostSwitchWeaponTime, 0.0f, 0.0001f, 10.0f);
+                }
+                g_tagActive[kTagFastSwitch] = true;
+            }
+        }
+    }
+
+    if (fastMedkit && kPlayerAttributes != 0 && kAttrsMedkitFasterRate != 0) {
+        g_lastMatchByTag[kTagFastMedkit] = matchGame;
+        uint64_t attrs = ReadAddr<uint64_t>(localPlayerPawn + (uint64_t)kPlayerAttributes);
+        if (isVaildPtr(attrs)) {
+            StateSaveAndSetFloatInRange(kTagFastMedkit, attrs + (uint64_t)kAttrsMedkitFasterRate,
+                                        0.75f, 0.25f, 5.0f);
+        }
+        g_tagActive[kTagFastMedkit] = true;
+    }
+
+    RefreshActiveMaskLocked();
+    pthread_mutex_unlock(&g_stateMtx);
 }

@@ -238,6 +238,7 @@ typedef NS_ENUM(NSInteger, ESPSection) {
     ESPSectionScreen = 0,
     ESPSectionDraw,
     ESPSectionAim,
+    ESPSectionWeapon,
     ESPSectionCount
 };
 
@@ -310,6 +311,14 @@ typedef NS_ENUM(NSInteger, ESPSection) {
                    @[ MDText(MD_OBF_STR("Crosshair"), MD_OBF_STR("Tâm")), MDText(MD_OBF_STR("Low HP"), MD_OBF_STR("Máu thấp")), MDText(MD_OBF_STR("Closest"), MD_OBF_STR("Gần nhất")) ] ],
                 @[ @"l", MDText(MD_OBF_STR("Aim Distance"),      MD_OBF_STR("Tầm xa ngắm")),            MD_OBF_STR("AimDistance"),   @(1.0f),  @(400.0f), @(200.0f) ],
             ];
+
+        case ESPSectionWeapon:
+            return @[
+                @[ @"s", MDText(MD_OBF_STR("No Recoil"),          MD_OBF_STR("Không giật")),     MD_OBF_STR("WeaponNoRecoil"),   @NO ],
+                @[ @"s", MDText(MD_OBF_STR("Dual Weapon"),        MD_OBF_STR("Súng đôi")),       MD_OBF_STR("DualWeapon"),       @NO ],
+                @[ @"s", MDText(MD_OBF_STR("Fast Weapon Switch"), MD_OBF_STR("Đổi súng nhanh")), MD_OBF_STR("FastWeaponSwitch"), @NO ],
+                @[ @"s", MDText(MD_OBF_STR("Fast Medkit"),        MD_OBF_STR("Hồi máu nhanh")),  MD_OBF_STR("FastMedkit"),       @NO ],
+            ];
     }
     return @[];
 }
@@ -329,6 +338,7 @@ typedef NS_ENUM(NSInteger, ESPSection) {
         case ESPSectionScreen: return MDText(MD_OBF_STR("PRIVACY"), MD_OBF_STR("RIÊNG TƯ"));
         case ESPSectionDraw:   return MDText(MD_OBF_STR("OVERLAY"), MD_OBF_STR("HIỂN THỊ"));
         case ESPSectionAim:    return MDText(MD_OBF_STR("AIM"), MD_OBF_STR("NGẮM"));
+        case ESPSectionWeapon: return MDText(MD_OBF_STR("WEAPON & COMBAT"), MD_OBF_STR("VŨ KHÍ & CHIẾN ĐẤU"));
     }
     return nil;
 }

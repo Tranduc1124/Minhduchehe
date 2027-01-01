@@ -254,6 +254,16 @@ typedef struct GameOffsets {
     uint64_t WeaponGunFeelProfile;   // Weapon.LFAHJNMAECL WeaponGunFeelProfileData* (0x328)
     uint64_t HolderWeaponArray;      // AACOHFNEAJJ.DNGAGPIMOCL Weapon[] (0x88)
     uint64_t HitInfoTypeInfo;        // COW.GamePlay.JNHPMNJDKEN_TypeInfo (1.135.1: 0xB9FDEA8)
+    uint64_t AttrsMedkitFasterRate;  // PlayerAttributes.FSModeUseMedikitFasterRate (1.135.1: 0x104)
+    uint64_t PlayerSwapWeaponTime;   // Player.EGMDNABDNOM swap timestamp (1.135.1: 0x888)
+    uint64_t WeaponOwner;            // Weapon base owner pawn backpointer (1.135.1: 0x60)
+    uint64_t WeaponPreSwitchTime;    // Weapon cached PreSwitchWeaponTime (1.135.1: 0x100)
+    uint64_t WeaponPostSwitchTime;   // Weapon cached PostSwitchWeaponTime (1.135.1: 0x104)
+    uint64_t WeaponSwitchTime;       // Weapon cached SwitchWeaponTime (1.135.1: 0x108)
+    uint64_t WeaponCsvData;          // Weapon CSV data pointer (1.135.1: 0x260)
+    uint64_t WeaponGunFeelCtrl;      // Weapon gun-feel controller pointer (1.135.1: 0x320)
+    uint64_t WeaponCombineType;      // Weapon combine/dual mode enum (1.135.1: 0x488)
+    uint64_t RepCombineType;         // RepItem CombineType backing field (1.135.1: 0x238)
 } GameOffsets;
 
 /** Active offset table for selected game (never NULL). */
@@ -496,6 +506,16 @@ uintptr_t GameTargetModuleBase(void);
 #define kWeaponGunFeelProfile         (GameOffsetsCurrent()->WeaponGunFeelProfile)
 #define kHolderWeaponArray            (GameOffsetsCurrent()->HolderWeaponArray)
 #define kHitInfoTypeInfo              (GameOffsetsCurrent()->HitInfoTypeInfo)
+#define kAttrsMedkitFasterRate        (GameOffsetsCurrent()->AttrsMedkitFasterRate)
+#define kPlayerSwapWeaponTime         (GameOffsetsCurrent()->PlayerSwapWeaponTime)
+#define kWeaponOwner                  (GameOffsetsCurrent()->WeaponOwner)
+#define kWeaponPreSwitchTime          (GameOffsetsCurrent()->WeaponPreSwitchTime)
+#define kWeaponPostSwitchTime         (GameOffsetsCurrent()->WeaponPostSwitchTime)
+#define kWeaponSwitchTime             (GameOffsetsCurrent()->WeaponSwitchTime)
+#define kWeaponCsvData                (GameOffsetsCurrent()->WeaponCsvData)
+#define kWeaponGunFeelCtrl            (GameOffsetsCurrent()->WeaponGunFeelCtrl)
+#define kWeaponCombineType            (GameOffsetsCurrent()->WeaponCombineType)
+#define kRepCombineType               (GameOffsetsCurrent()->RepCombineType)
 
 // Layout inside Vehicle / LevelStrop (stable MonoBehaviour-ish fields from dump).
 // Vehicle: Rigidbody @ 0x128, cached pos candidates @ 0x178/0x184/0x190, LevelVehicle @ 0x120

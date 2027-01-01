@@ -161,6 +161,7 @@ static BOOL     g_iosReady             = NO;
 static SBPerfSnapshot g_sbPerfSnap     = {0};
 static uint64_t g_iosSbSurf[SB_IOS_BUFFERS]  = {0}; // Quad-buffered IOSurfaces in SB process
 static uint64_t g_iosSbBase[SB_IOS_BUFFERS]  = {0}; // Base addresses of the IOSurfaces in SB
+static uint64_t g_iosSbStageBuf              = 0;   // Anonymous staging buffer in SB (avoids remapping IOSurface vm_objects)
 static int      g_iosLastPresentedBuf  = 0;      // Most recently presented SB surface index
 static size_t   g_iosBpr               = 0;      // bytes per row
 static int      g_iosW                 = 0;      // surface pixel width (portrait)
@@ -1378,6 +1379,10 @@ static void sb_forget_local_paint_state_ex(bool allowRemote) {
         g_iosSbBase[i] = 0;
         g_iosPrevRemoteBandMask[i] = 0;
     }
+    if (g_iosSbStageBuf && canCallRemote) {
+        dlsym_remote("free", g_iosSbStageBuf, 0,0,0,0,0,0,0);
+    }
+    g_iosSbStageBuf = 0;
     g_iosReady = NO;
     g_iosLastPresentedBuf = 0;
     g_iosLastPresentedMask = 0;
@@ -1835,6 +1840,7 @@ static BOOL sb_ensure_setcontents_invocation(void) {
 
 static uint64_t g_iosLockAddr        = 0;
 static uint64_t g_iosUnlockAddr      = 0;
+static uint64_t g_iosMemcpyAddr      = 0;
 static uint64_t g_iosObjcMsgSendAddr = 0;
 
 static inline void sb_ios_ensure_surface_fns(void) {
@@ -1843,6 +1849,9 @@ static inline void sb_ios_ensure_surface_fns(void) {
     }
     if (!g_iosUnlockAddr) {
         g_iosUnlockAddr = native_strip((uint64_t)dlsym(RTLD_DEFAULT, "IOSurfaceUnlock"));
+    }
+    if (!g_iosMemcpyAddr) {
+        g_iosMemcpyAddr = native_strip((uint64_t)dlsym(RTLD_DEFAULT, "memcpy"));
     }
     if (!g_iosObjcMsgSendAddr) {
         g_iosObjcMsgSendAddr = native_strip((uint64_t)dlsym(RTLD_DEFAULT, "objc_msgSend"));
@@ -2536,29 +2545,63 @@ static void sb_ios_kick_worker(SbIosFrameSnapshot *snap) {
                                     }
                                 }
                             }
-                            if (!g_iosSbBase[bufIdx] || !g_iosSbSurf[bufIdx]) canUpload = NO;
+                            if (!g_iosSbBase[bufIdx] || !g_iosSbSurf[bufIdx] || g_iosSbStageBuf <= 0x100000000ULL) canUpload = NO;
                         }
                         uint64_t uploadMask = canUpload ? (slotMask | g_iosPrevRemoteBandMask[bufIdx]) : 0;
                         if (canUpload && uploadMask != 0) {
-                            const bool lockOk = sb_ios_lock_surface_fast(g_iosSbSurf[bufIdx]);
+                            size_t copyStarts[SB_IOS_BANDS];
+                            size_t copyLens[SB_IOS_BANDS];
+                            int copyCount = 0;
                             const uint64_t tWrite0 = now_us();
-                            bool wOk = lockOk && remote_call_current_success();
+                            bool wOk = remote_call_current_success();
                             size_t writeLen = 0;
                             if (wOk) {
                                 size_t rStart = 0, rEnd = 0;
                                 uint64_t runRem = uploadMask;
                                 while (sb_next_band_run(&runRem, g_iosBpr, g_iosH, g_iosLocalSize, &rStart, &rEnd)) {
                                     size_t chunk = rEnd - rStart;
-                                    if (!remote_write(g_iosSbBase[bufIdx] + rStart,
+                                    if (!remote_write(g_iosSbStageBuf + rStart,
                                                       (const uint8_t *)g_iosLocalBuf + rStart,
                                                       chunk) ||
                                         !remote_call_current_success()) {
                                         wOk = false;
                                         break;
                                     }
+                                    if (copyCount < SB_IOS_BANDS) {
+                                        copyStarts[copyCount] = rStart;
+                                        copyLens[copyCount] = chunk;
+                                        copyCount++;
+                                    }
                                     writeLen += chunk;
                                 }
                                 if (wOk) __sync_synchronize();
+                            }
+                            bool lockOk = false;
+                            if (wOk) {
+                                lockOk = sb_ios_lock_surface_fast(g_iosSbSurf[bufIdx]);
+                                wOk = lockOk && remote_call_current_success();
+                                if (wOk) {
+                                    sb_ios_ensure_surface_fns();
+                                    for (int ci = 0; ci < copyCount; ci++) {
+                                        if (g_iosMemcpyAddr) {
+                                            do_remote_call_stable_addr(RC_TIMEOUT_NORET, g_iosMemcpyAddr, "memcpy",
+                                                                       g_iosSbBase[bufIdx] + copyStarts[ci],
+                                                                       g_iosSbStageBuf + copyStarts[ci],
+                                                                       (uint64_t)copyLens[ci],
+                                                                       0, 0, 0, 0, 0);
+                                        } else {
+                                            dlsym_remote_void("memcpy",
+                                                              g_iosSbBase[bufIdx] + copyStarts[ci],
+                                                              g_iosSbStageBuf + copyStarts[ci],
+                                                              (uint64_t)copyLens[ci],
+                                                              0, 0, 0, 0, 0);
+                                        }
+                                        if (!remote_call_current_success()) {
+                                            wOk = false;
+                                            break;
+                                        }
+                                    }
+                                }
                             }
                             const uint64_t writeUS = now_us() - tWrite0;
                             if (!wOk || !remote_call_current_success()) {
@@ -2567,7 +2610,7 @@ static void sb_ios_kick_worker(SbIosFrameSnapshot *snap) {
                                 }
                                 __atomic_add_fetch(&g_iosRepublishReqSeq, 1, __ATOMIC_RELEASE);
                                 if (++g_sbConsecFail >= 3) {
-                                    NSLog(@"[PUSH-DEAD] IOSurface remote_write failed %d times — rebuilding",
+                                    NSLog(@"[PUSH-DEAD] IOSurface staged publish failed %d times — rebuilding",
                                           g_sbConsecFail);
                                     sb_reset_broken_session_locked(2000000ULL);
                                 }
@@ -3752,7 +3795,27 @@ int SBoardStartOverlay(void) {
                     dlsym_remote("IOSurfaceUnlock", sbSurf[b], 0, 0, 0,0,0,0,0);
                 }
 
+                uint64_t sbStage = 0;
+                if (surfOk) {
+                    if (g_iosSbStageBuf) {
+                        dlsym_remote("free", g_iosSbStageBuf, 0,0,0,0,0,0,0);
+                        g_iosSbStageBuf = 0;
+                    }
+                    size_t bufSize = (size_t)sbBpr * (size_t)iosH;
+                    sbStage = dlsym_remote("malloc", (uint64_t)bufSize, 0,0,0,0,0,0,0);
+                    if (sbStage <= 0x100000000ULL) {
+                        sbStage = 0;
+                        surfOk = 0;
+                    } else {
+                        dlsym_remote("memset", sbStage, 0, (uint64_t)bufSize, 0,0,0,0,0);
+                    }
+                }
+
                 if (!surfOk) {
+                    if (sbStage) {
+                        dlsym_remote("free", sbStage, 0,0,0,0,0,0,0);
+                        sbStage = 0;
+                    }
                     for (int b = 0; b < SB_IOS_BUFFERS; b++) {
                         if (r_is_objc_ptr(sbSurf[b])) {
                             r_msg2_main(sbSurf[b], "release", 0,0,0,0);
@@ -3806,6 +3869,7 @@ int SBoardStartOverlay(void) {
                             g_iosSbBase[b] = sbBase[b];
                             g_iosPrevRemoteBandMask[b] = 0;
                         }
+                        g_iosSbStageBuf = sbStage;
                         g_iosLastPresentedBuf = 0;
                         g_iosLastPresentedMask = 0;
                         g_iosBpr = (size_t)sbBpr;
@@ -3839,6 +3903,10 @@ int SBoardStartOverlay(void) {
                         g_iosW = 0; g_iosH = 0; g_iosBpr = 0;
                         pthread_mutex_unlock(&g_iosMailMtx);
                         pthread_mutex_unlock(&g_iosRenderMtx);
+                        if (sbStage) {
+                            dlsym_remote("free", sbStage, 0,0,0,0,0,0,0);
+                            sbStage = 0;
+                        }
                         for (int b = 0; b < SB_IOS_BUFFERS; b++) {
                             if (r_is_objc_ptr(sbSurf[b])) r_msg2_main(sbSurf[b], "release", 0,0,0,0);
                         }
@@ -5515,17 +5583,14 @@ void SBoardStopOverlay(void) {
                         uint64_t rem = g_iosPrevRemoteBandMask[b];
                         if (g_iosSbBase[b] && rem != 0) {
                             if (sb_ios_lock_surface(g_iosSbSurf[b])) {
-                                size_t rs = 0, re = 0;
-                                while (sb_next_band_run(&rem, g_iosBpr, g_iosH, g_iosLocalSize, &rs, &re)) {
-                                    remote_write(g_iosSbBase[b] + rs,
-                                                 (const uint8_t *)g_iosLocalBuf + rs,
-                                                 re - rs);
-                                }
-                                __sync_synchronize();
+                                dlsym_remote("memset", g_iosSbBase[b], 0, (uint64_t)g_iosLocalSize, 0,0,0,0,0);
                                 sb_ios_unlock_surface(g_iosSbSurf[b]);
                             }
                         }
                         g_iosPrevRemoteBandMask[b] = 0;
+                    }
+                    if (g_iosSbStageBuf > 0x100000000ULL && g_iosLocalSize > 0) {
+                        dlsym_remote("memset", g_iosSbStageBuf, 0, (uint64_t)g_iosLocalSize, 0,0,0,0,0);
                     }
                     g_iosLastPresentedMask = 0;
                     pthread_mutex_unlock(&g_iosRenderMtx);

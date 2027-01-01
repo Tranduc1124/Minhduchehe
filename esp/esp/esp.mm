@@ -2657,6 +2657,10 @@ bool isEspCheckVisible = NO;
 bool isAimIgnoreBot = NO; bool isAimIgnoreKnock = NO;
 // isAimBehindWall defined near wall helpers (default NO).
 bool isAimRage = NO; bool isFastReload = NO;
+bool isWeaponNoRecoil = NO;
+bool isDualWeapon = NO;
+bool isFastWeaponSwitch = NO;
+bool isFastMedkit = NO;
 bool isAimLegit = NO;
 float fastReloadSpeed = 1.0f;
 
@@ -4313,9 +4317,12 @@ void ESPSyncFromPrefs(void) {
 
     isFastReload = ESPPrefsBool(MD_OBF_STR("FastReload"), NO);
     fastReloadSpeed = ESPPrefsFloat(MD_OBF_STR("FastReloadSpeed"), 1.0f);
-    // Legacy: force-off removed InstantHeal / Fast Weapon Switch prefs.
+    isWeaponNoRecoil   = ESPPrefsBool(MD_OBF_STR("WeaponNoRecoil"), NO);
+    isDualWeapon       = ESPPrefsBool(MD_OBF_STR("DualWeapon"), NO);
+    isFastWeaponSwitch = ESPPrefsBool(MD_OBF_STR("FastWeaponSwitch"), NO);
+    isFastMedkit       = ESPPrefsBool(MD_OBF_STR("FastMedkit"), NO);
+    // Legacy: force-off removed InstantHeal pref.
     if (ESPPrefsBool(MD_OBF_STR("InstantHeal"), NO)) ESPPrefsSetBool(MD_OBF_STR("InstantHeal"), NO);
-    if (ESPPrefsBool(MD_OBF_STR("FastWeaponSwitch"), NO)) ESPPrefsSetBool(MD_OBF_STR("FastWeaponSwitch"), NO);
     // CamPC is gone, not just unexposed. It wrote a float at (pawn + 0x628) + 0x70,
     // where 0x628 is read as a pointer by other code in this file and the offset
     // had no provenance of its own — the same shape of guess that wrote
@@ -5317,7 +5324,9 @@ static inline uint64_t ESPPhaseNowUS(void) {
 
         // Keep frame alive when Brutal needs work (ON, still patched, or has saved addrs to restore).
         // Critical: user turns Brutal OFF after leave → must NOT early-return before restore.
-        const bool brutalNeedsFrame = Norecoil || g_brutalPatched.load() || g_brutalHasAddrs.load();
+        const bool brutalNeedsFrame = Norecoil || g_brutalPatched.load() || g_brutalHasAddrs.load() ||
+            isWeaponNoRecoil || isDualWeapon || isFastWeaponSwitch || isFastMedkit ||
+            WeaponCombatModsNeedFrame();
         if (!isESP && !isESP2 && !isAimbot && !isAimAssist && !isAimSilent && !isSpeed && !brutalNeedsFrame) {
             [self clearAllContent];
             if (!self.hidden) self.hidden = YES;
@@ -6086,6 +6095,12 @@ static void EspEmitStatusLine(void) {
         if (!isKillGameAA) {
             DisableGameDefaultAimAssist(isVaildPtr(myPawnObject) ? myPawnObject : 0, false);
         }
+        if (!isWeaponNoRecoil) {
+            ApplyWeaponDispersionControl(matchGame, 0, false);
+        }
+        if (!isDualWeapon || !isFastWeaponSwitch || !isFastMedkit) {
+            ApplyCombatStateMods(matchGame, 0, isDualWeapon, isFastWeaponSwitch, isFastMedkit);
+        }
     }
 
     // Speed — Brutal run scale (slider) + menu Speed.
@@ -6186,6 +6201,8 @@ static void EspEmitStatusLine(void) {
         bool actualFastReload = isFastReload && (fastReloadSpeed > 1.0f);
         EnableFastReload(myPawnObject, actualFastReload, fastReloadSpeed);
         DisableGameDefaultAimAssist(myPawnObject, isKillGameAA);
+        ApplyWeaponDispersionControl(matchGame, myPawnObject, isWeaponNoRecoil);
+        ApplyCombatStateMods(matchGame, myPawnObject, isDualWeapon, isFastWeaponSwitch, isFastMedkit);
 
         // DIAG (once per 5s): confirm the cheat apply-path is actually running.
         {
