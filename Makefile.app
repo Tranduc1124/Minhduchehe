@@ -94,10 +94,61 @@ $(APPLICATION_NAME)_LDFLAGS += $(APICLIENT_LIB) -Wl,-headerpad_max_install_names
 $(APPLICATION_NAME)_CODESIGN_FLAGS += -S
 $(APPLICATION_NAME)_RESOURCE_DIRS = ./app/layout/Resources ./app/Font ./kexploit/terminus/resources
 
+# --- Optional / Auto LLVM 19 Hikari pass plugin ---
+HIKARI ?= auto
+UNAME_S := $(shell uname -s)
+ifneq ($(strip $(LLVM19_BIN)),)
+HIKARI_LLVM_BIN := $(LLVM19_BIN)
+else ifeq ($(UNAME_S),Darwin)
+HIKARI_LLVM_BIN := $(strip $(shell brew --prefix llvm@19 2>/dev/null)/bin)
+else
+HIKARI_LLVM_BIN := /usr/lib/llvm-19/bin
+endif
+ifeq ($(UNAME_S),Darwin)
+HIKARI_PLUGIN := $(abspath tools/hikari/build/hikari-plugin/Hikari.dylib)
+else
+HIKARI_PLUGIN := $(abspath tools/hikari/build/hikari-plugin/Hikari.so)
+endif
+
+USE_HIKARI := 0
+ifeq ($(HIKARI),1)
+USE_HIKARI := 1
+else ifeq ($(HIKARI),auto)
+ifneq ($(wildcard $(HIKARI_PLUGIN)),)
+ifneq ($(wildcard $(HIKARI_LLVM_BIN)/clang),)
+USE_HIKARI := 1
+endif
+endif
+endif
+
+ifeq ($(USE_HIKARI),1)
+ifeq ($(wildcard $(HIKARI_PLUGIN)),)
+$(error HIKARI=1 requires $(HIKARI_PLUGIN) (run tools/hikari/setup.sh))
+endif
+ifeq ($(wildcard $(HIKARI_LLVM_BIN)/clang),)
+$(error HIKARI=1 requires LLVM 19 clang under $(HIKARI_LLVM_BIN))
+endif
+HIKARI_LLVM_RES := $(strip $(shell $(HIKARI_LLVM_BIN)/clang -print-resource-dir))
+ifndef HIKARI_STOCK_CXX
+export HIKARI_STOCK_CXX := $(TARGET_CXX)
+endif
+$(APPLICATION_NAME)_CFLAGS += -fno-modules -fpass-plugin=$(HIKARI_PLUGIN) -resource-dir $(HIKARI_LLVM_RES)
+$(APPLICATION_NAME)_CCFLAGS += -stdlib=libc++ -isystem $(ISYSROOT)/usr/include/c++/v1
+$(APPLICATION_NAME)_OBJCXXFLAGS += -stdlib=libc++ -isystem $(ISYSROOT)/usr/include/c++/v1
+override TARGET_CC := $(HIKARI_LLVM_BIN)/clang
+override TARGET_CXX := $(HIKARI_LLVM_BIN)/clang++
+endif
+
 include $(THEOS_MAKE_PATH)/application.mk
 include $(THEOS_MAKE_PATH)/aggregate.mk
+ifeq ($(USE_HIKARI),1)
+override TARGET_LD := $(HIKARI_STOCK_CXX)
+endif
 
 before-all::
+ifeq ($(USE_HIKARI),1)
+	@cp -f tools/hikari/policy.json policy.json
+endif
 	@mkdir -p .theos/md_seal_build
 	@if [ ! -f .theos/md_seal_build/md_build_seal.json ] || [ ! -f .theos/md_seal_build/md_build_seal.h ] || ! grep -q offsets_magic .theos/md_seal_build/md_build_seal.json 2>/dev/null; then \
 		python3 scripts/gen_seal_material.py .theos/md_seal_build; \

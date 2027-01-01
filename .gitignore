@@ -22,3 +22,7 @@ XPF/external/ChOma/include/choma/
 *.tar.*
 .git/
 *.DS_Store
+/policy.json
+tools/hikari/build/
+__pycache__/
+*.pyc

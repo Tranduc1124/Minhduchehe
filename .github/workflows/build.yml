@@ -43,6 +43,21 @@ jobs:
       - name: Configure Theos env
         run: echo "THEOS=$GITHUB_WORKSPACE/theos" >> $GITHUB_ENV
 
+      - name: Install LLVM 19 & Ninja
+        run: |
+          brew install llvm@19 ninja
+          echo "LLVM19_BIN=$(brew --prefix llvm@19)/bin" >> $GITHUB_ENV
+
+      - name: Cache Hikari plugin
+        id: cache-hikari
+        uses: actions/cache@v4
+        with:
+          path: tools/hikari/build
+          key: hikari-macos15-${{ hashFiles('tools/hikari/setup.sh', 'tools/hikari/*.patch', 'tools/hikari/probe.c', 'tools/hikari/policy.json') }}
+
+      - name: Build Hikari plugin
+        run: bash tools/hikari/setup.sh
+
       - name: Install ldid
         run: |
           ARCH=$(uname -m)
@@ -57,7 +72,7 @@ jobs:
           cd "$GITHUB_WORKSPACE"
           rm -rf packages
           make -f Makefile.app BRAND=mindze clean || true
-          make -j"$(sysctl -n hw.ncpu)" -f Makefile.app BRAND=mindze ARCHS=arm64 IPA_NAME=Mindze.ipa package FINALPACKAGE=1 2>&1 | tail -60
+          make -j"$(sysctl -n hw.ncpu)" -f Makefile.app BRAND=mindze ARCHS=arm64 IPA_NAME=Mindze.ipa HIKARI=1 package FINALPACKAGE=1 2>&1 | tail -60
           echo "=== packages ==="
           ls -la packages/ || true
 

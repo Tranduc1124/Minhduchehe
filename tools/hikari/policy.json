@@ -1,0 +1,55 @@
+{
+  "policy_map": {
+    "module_settings": {
+      "indibran-use-stack": true,
+      "indibran-enc-jump-target": false
+    },
+    "native_functions": {
+      "enable-strcry": true,
+      "strcry_prob": 100,
+      "enable-splitobf": true,
+      "split_num": 2,
+      "enable-subobf": true,
+      "sub_loop": 1,
+      "sub_prob": 100,
+      "enable-indibran": true
+    },
+    "strcry_sub": {
+      "enable-strcry": true,
+      "strcry_prob": 100,
+      "enable-subobf": true,
+      "sub_loop": 1,
+      "sub_prob": 100
+    },
+    "strcry_only": {
+      "enable-strcry": true,
+      "strcry_prob": 100
+    }
+  },
+  "policies": [
+    {
+      "module": "/.*",
+      "policy": "module_settings"
+    },
+    {
+      "module": "/.*",
+      "func": "(?!.*(_lxy_oxor_any_|MDPolyObf)).*",
+      "policy": "native_functions"
+    },
+    {
+      "module": "/.*(esp/esp/|esp/DSMemory\\.mm).*",
+      "func": "(?!.*(_lxy_oxor_any_|MDPolyObf)).*",
+      "policy": "strcry_only"
+    },
+    {
+      "module": "/.*(kexploit/|XPF/|kpf/|remote/(PAC|Exception|RemoteCall|VM|Thread|MigFilterBypassThread)\\.m).*",
+      "func": "(?!.*(_lxy_oxor_any_|MDPolyObf)).*",
+      "policy": "strcry_sub"
+    },
+    {
+      "module": "/.*app/sources/(MDShield|MDLicenseManager|MainApplicationDelegate|GameViewController|ESPAimViewController|SettingsViewController|LaunchOptionsViewController|ModMenuViewController)\\.mm",
+      "func": "(?!.*(_lxy_oxor_any_|MDPolyObf)).*",
+      "policy": "strcry_sub"
+    }
+  ]
+}
