@@ -688,11 +688,22 @@ static void ESPRenderPawnCore(
     }
 
     // ---------------------------------------------------------
-    // SNAPLINE (Top-center origin -> topAnchorY of pill/box)
+    // SNAPLINE (0=Top, 1=Bottom, 2=Center origin -> matching box anchor)
     // ---------------------------------------------------------
     if (isLine && !g_espCrowdNoLines) {
-        CGPoint lineStart = CGPointMake(layerWidth / 2.0f, 4.0f);
-        CGPoint lineEnd = CGPointMake(centerX, topAnchorY);
+        const int curLinePos = linePos;
+        CGPoint lineStart;
+        CGPoint lineEnd;
+        if (curLinePos == 1) {
+            lineStart = CGPointMake(layerWidth * 0.5f, layerHeight - 4.0f);
+            lineEnd   = CGPointMake(centerX, sy + sh);
+        } else if (curLinePos == 2) {
+            lineStart = CGPointMake(layerWidth * 0.5f, layerHeight * 0.5f);
+            lineEnd   = CGPointMake(centerX, sy + sh * 0.5f);
+        } else {
+            lineStart = CGPointMake(layerWidth * 0.5f, 4.0f);
+            lineEnd   = CGPointMake(centerX, topAnchorY);
+        }
 
         if (isKnocked) { ESPAddFanRay(buffers->snaplineKnockedPath, lineStart, lineEnd, &buffers->snaplineKnockedFanStarted); buffers->snaplineKnockedDirty = true; }
         else if (isBot) { ESPAddFanRay(buffers->snaplineBotPath, lineStart, lineEnd, &buffers->snaplineBotFanStarted); buffers->snaplineBotDirty = true; }
@@ -710,12 +721,12 @@ static void ESPRenderPawnCore(
     }
 
     // ---------------------------------------------------------
-    // HEALTH BAR (Vertical left side with dark track + 3-tier gradient)
+    // HEALTH BAR (Vertical left/right side with dark track + 3-tier gradient)
     // ---------------------------------------------------------
     if (isHealth && validMaxHP) {
         float healthRatio = Clamp01f((float)CurHP / (float)MaxHP);
         const CGFloat barFillH = sh * healthRatio;
-        const CGFloat barLeft = sx - barGap - barW;
+        const CGFloat barLeft = (healthBarPos == 1) ? (sx + sw + barGap) : (sx - barGap - barW);
 
         if (buffers->bgFillBlackPath) {
             CGPathAddRect(buffers->bgFillBlackPath, NULL, CGRectMake(barLeft, sy, barW, sh));

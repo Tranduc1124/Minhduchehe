@@ -1072,7 +1072,31 @@ typedef NS_ENUM(NSInteger, MenuTab) {
                                                selectedIndex:(int)ESPPrefsFloat(@(oxorany("BoxMode")), 0.0f)
                                                            y:y width:contentWidth key:@(oxorany("BoxMode"))];
             [_contentContainer addSubview:boxRow];
-            y += boxRow.frame.size.height;
+            y += boxRow.frame.size.height + 8.0f;
+
+            int curLinePos = (int)ESPPrefsFloat(@(oxorany("LinePos")), 0.0f);
+            if (curLinePos < 0 || curLinePos > 2) curLinePos = 0;
+            NSArray *linePosOpts = self.isVietnamese
+                ? @[@(oxorany("Trên")), @(oxorany("Dưới")), @(oxorany("Giữa"))]
+                : @[@(oxorany("Top")), @(oxorany("Bottom")), @(oxorany("Center"))];
+            UIView *linePosRow = [self createSegmentRowWithTitle:[self localized:@(oxorany("Line Position")) viText:@(oxorany("Vị trí đường kẻ"))]
+                                                         options:linePosOpts
+                                                   selectedIndex:curLinePos
+                                                               y:y width:contentWidth key:@(oxorany("LinePos"))];
+            [_contentContainer addSubview:linePosRow];
+            y += linePosRow.frame.size.height + 8.0f;
+
+            int curHpPos = (int)ESPPrefsFloat(@(oxorany("HealthPos")), 0.0f);
+            if (curHpPos != 1) curHpPos = 0;
+            NSArray *hpPosOpts = self.isVietnamese
+                ? @[@(oxorany("Trái")), @(oxorany("Phải"))]
+                : @[@(oxorany("Left")), @(oxorany("Right"))];
+            UIView *hpPosRow = [self createSegmentRowWithTitle:[self localized:@(oxorany("Health Bar Side")) viText:@(oxorany("Vị trí thanh máu"))]
+                                                       options:hpPosOpts
+                                                 selectedIndex:curHpPos
+                                                             y:y width:contentWidth key:@(oxorany("HealthPos"))];
+            [_contentContainer addSubview:hpPosRow];
+            y += hpPosRow.frame.size.height + 8.0f;
         }
         else {
             addSwitchRow([self localized:@(oxorany("Enable Esp")) viText:@(oxorany("Bật ESP 2 (Lite)"))], @(oxorany("EnableESP2")), NO);
@@ -1080,6 +1104,30 @@ typedef NS_ENUM(NSInteger, MenuTab) {
             addSwitchRow([self localized:@(oxorany("Box Esp")) viText:@(oxorany("Khung ESP"))], @(oxorany("Box")), YES);
             addSwitchRow([self localized:@(oxorany("Health Esp")) viText:@(oxorany("Thanh Máu"))], @(oxorany("Health")), NO);
             addSwitchRow([self localized:@(oxorany("Show Count")) viText:@(oxorany("Đếm Người"))], @(oxorany("Count")), YES);
+
+            int curLinePos = (int)ESPPrefsFloat(@(oxorany("LinePos")), 0.0f);
+            if (curLinePos < 0 || curLinePos > 2) curLinePos = 0;
+            NSArray *linePosOpts = self.isVietnamese
+                ? @[@(oxorany("Trên")), @(oxorany("Dưới")), @(oxorany("Giữa"))]
+                : @[@(oxorany("Top")), @(oxorany("Bottom")), @(oxorany("Center"))];
+            UIView *linePosRow = [self createSegmentRowWithTitle:[self localized:@(oxorany("Line Position")) viText:@(oxorany("Vị trí đường kẻ"))]
+                                                         options:linePosOpts
+                                                   selectedIndex:curLinePos
+                                                               y:y width:contentWidth key:@(oxorany("LinePos"))];
+            [_contentContainer addSubview:linePosRow];
+            y += linePosRow.frame.size.height + 8.0f;
+
+            int curHpPos = (int)ESPPrefsFloat(@(oxorany("HealthPos")), 0.0f);
+            if (curHpPos != 1) curHpPos = 0;
+            NSArray *hpPosOpts = self.isVietnamese
+                ? @[@(oxorany("Trái")), @(oxorany("Phải"))]
+                : @[@(oxorany("Left")), @(oxorany("Right"))];
+            UIView *hpPosRow = [self createSegmentRowWithTitle:[self localized:@(oxorany("Health Bar Side")) viText:@(oxorany("Vị trí thanh máu"))]
+                                                       options:hpPosOpts
+                                                 selectedIndex:curHpPos
+                                                             y:y width:contentWidth key:@(oxorany("HealthPos"))];
+            [_contentContainer addSubview:hpPosRow];
+            y += hpPosRow.frame.size.height + 8.0f;
         }
 
         // ESP Preview card (HTML demo layout: checklist + dashed preview stage)
@@ -1206,7 +1254,9 @@ typedef NS_ENUM(NSInteger, MenuTab) {
                 [stage addSubview:name];
             }
             if (showHealth) {
-                UIView *hpBg = [[UIView alloc] initWithFrame:CGRectMake(18, 24, 5, 120)];
+                int hpPos = (int)ESPPrefsFloat(@(oxorany("HealthPos")), 0.0f);
+                CGFloat hpX = (hpPos == 1) ? (stage.bounds.size.width - 23.0f) : 18.0f;
+                UIView *hpBg = [[UIView alloc] initWithFrame:CGRectMake(hpX, 24, 5, 120)];
                 hpBg.backgroundColor = [UIColor colorWithWhite:1 alpha:0.13f];
                 hpBg.layer.cornerRadius = 3;
                 [stage addSubview:hpBg];
@@ -1224,7 +1274,14 @@ typedef NS_ENUM(NSInteger, MenuTab) {
                 [stage addSubview:dist];
             }
             if (showLine) {
-                UIView *line = [[UIView alloc] initWithFrame:CGRectMake(scx - 0.75f, 0, 1.5f, 34)];
+                int lnPos = (int)ESPPrefsFloat(@(oxorany("LinePos")), 0.0f);
+                CGRect lnFrame = CGRectMake(scx - 0.75f, 0, 1.5f, 34);
+                if (lnPos == 1) {
+                    lnFrame = CGRectMake(scx - 0.75f, 146, 1.5f, stage.bounds.size.height - 146.0f);
+                } else if (lnPos == 2) {
+                    lnFrame = CGRectMake(scx - 0.75f, 82, 1.5f, 18);
+                }
+                UIView *line = [[UIView alloc] initWithFrame:lnFrame];
                 line.backgroundColor = MDAccentSoft(0.8f);
                 [stage addSubview:line];
             }

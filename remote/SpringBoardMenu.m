@@ -1339,6 +1339,14 @@ static void sbm_build_tab_locked(SBMenuTab tab) {
         sbm_add_switch_locked(tab, "Check Visible", "Kiểm tra tầm nhìn", "EspCheckVisible", NO, &y, svW, tc);
         sbm_add_slider_locked(tab, "ESP Distance", "Tầm xa ESP", "EspDistanceLimit",
                               10.0f, 500.0f, 150.0f, NO, YES, NO, &y, svW, tc);
+        sbm_add_segment_locked(tab, "Line Position", "Vị trí đường kẻ", "LinePos",
+                               sbm_is_vi() ? @[@"Trên", @"Dưới", @"Giữa"] : @[@"Top", @"Bottom", @"Center"],
+                               (int)ESPPrefsFloat(@"LinePos", 0.0f),
+                               &y, svW, tc);
+        sbm_add_segment_locked(tab, "Health Bar Side", "Vị trí thanh máu", "HealthPos",
+                               sbm_is_vi() ? @[@"Trái", @"Phải"] : @[@"Left", @"Right"],
+                               (int)ESPPrefsFloat(@"HealthPos", 0.0f),
+                               &y, svW, tc);
     } else if (tab == SBMenuTabAim) {
         sbm_add_section_header_locked(sbm_loc("AIM", "NGẮM"), &y, svW, tc);
         sbm_add_switch_locked(tab, "FOV Circle", "Vòng FOV", "ShowFovCircle", YES, &y, svW, tc);

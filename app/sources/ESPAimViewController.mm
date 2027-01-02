@@ -285,14 +285,18 @@ typedef NS_ENUM(NSInteger, ESPSection) {
 
         case ESPSectionDraw:
             return @[
-                @[ @"s", MDText(MD_OBF_STR("Enable ESP"),   MD_OBF_STR("Bật ESP")),      MD_OBF_STR("EnableESP"), @NO ],
-                @[ @"s", MDText(MD_OBF_STR("Line"),         MD_OBF_STR("Đường kẻ")),     MD_OBF_STR("Line"),      @NO ],
-                @[ @"s", MDText(MD_OBF_STR("Box"),          MD_OBF_STR("Khung hộp")),    MD_OBF_STR("Box"),       @YES ],
-                @[ @"s", MDText(MD_OBF_STR("Health"),       MD_OBF_STR("Thanh máu")),    MD_OBF_STR("Health"),    @YES ],
-                @[ @"s", MDText(MD_OBF_STR("Name"),         MD_OBF_STR("Tên")),          MD_OBF_STR("Name"),      @YES ],
-                @[ @"s", MDText(MD_OBF_STR("Distance"),     MD_OBF_STR("Khoảng cách")),  MD_OBF_STR("Distance"),  @YES ],
-                @[ @"s", MDText(MD_OBF_STR("Player Count"), MD_OBF_STR("Đếm người")),    MD_OBF_STR("Count"),     @YES ],
-                @[ @"l", MDText(MD_OBF_STR("ESP Distance"), MD_OBF_STR("Tầm xa ESP")),   MD_OBF_STR("EspDistanceLimit"), @(10.0f), @(500.0f), @(150.0f) ],
+                @[ @"s", MDText(MD_OBF_STR("Enable ESP"),      MD_OBF_STR("Bật ESP")),          MD_OBF_STR("EnableESP"), @NO ],
+                @[ @"s", MDText(MD_OBF_STR("Line"),            MD_OBF_STR("Đường kẻ")),         MD_OBF_STR("Line"),      @NO ],
+                @[ MD_OBF_STR("g"), MDText(MD_OBF_STR("Line Position"), MD_OBF_STR("Vị trí đường kẻ")), MD_OBF_STR("LinePos"), @(0.0f),
+                   @[ MDText(MD_OBF_STR("Top"), MD_OBF_STR("Trên")), MDText(MD_OBF_STR("Bottom"), MD_OBF_STR("Dưới")), MDText(MD_OBF_STR("Center"), MD_OBF_STR("Giữa")) ] ],
+                @[ @"s", MDText(MD_OBF_STR("Box"),             MD_OBF_STR("Khung hộp")),        MD_OBF_STR("Box"),       @YES ],
+                @[ @"s", MDText(MD_OBF_STR("Health"),          MD_OBF_STR("Thanh máu")),        MD_OBF_STR("Health"),    @YES ],
+                @[ MD_OBF_STR("g"), MDText(MD_OBF_STR("Health Bar Side"), MD_OBF_STR("Vị trí thanh máu")), MD_OBF_STR("HealthPos"), @(0.0f),
+                   @[ MDText(MD_OBF_STR("Left"), MD_OBF_STR("Trái")), MDText(MD_OBF_STR("Right"), MD_OBF_STR("Phải")) ] ],
+                @[ @"s", MDText(MD_OBF_STR("Name"),            MD_OBF_STR("Tên")),              MD_OBF_STR("Name"),      @YES ],
+                @[ @"s", MDText(MD_OBF_STR("Distance"),        MD_OBF_STR("Khoảng cách")),      MD_OBF_STR("Distance"),  @YES ],
+                @[ @"s", MDText(MD_OBF_STR("Player Count"),    MD_OBF_STR("Đếm người")),        MD_OBF_STR("Count"),     @YES ],
+                @[ @"l", MDText(MD_OBF_STR("ESP Distance"),    MD_OBF_STR("Tầm xa ESP")),       MD_OBF_STR("EspDistanceLimit"), @(10.0f), @(500.0f), @(150.0f) ],
             ];
 
         case ESPSectionAim:

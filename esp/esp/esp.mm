@@ -2635,8 +2635,9 @@ int g_PlayerDrawIndex = 1;
 bool isESP = YES;
 bool isESP2 = NO; 
 bool isBox = YES; bool isBone = YES; bool isHealth = YES;
-int boxMode = 0; 
+int boxMode = 0; int healthBarPos = 0;
 bool isName = YES; bool isDis = YES; bool isLine = YES;
+int linePos = 0;
 bool g_espCrowdNoLines = false;
 bool isEspBot = NO; bool isWeapon = NO; bool isCount = YES; 
 bool isAlert360 = NO; 
@@ -4265,10 +4266,18 @@ void ESPSyncFromPrefs(void) {
     isBox      = ESPPrefsBool(MD_OBF_STR("Box"), YES);
     boxMode    = (int)ESPPrefsFloat(MD_OBF_STR("BoxMode"), 0.0f);
     isBone     = ESPPrefsBool(MD_OBF_STR("Bone"), YES);
-    isHealth   = ESPPrefsBool(MD_OBF_STR("Health"), YES);
-    isName     = ESPPrefsBool(MD_OBF_STR("Name"), YES);
-    isDis      = ESPPrefsBool(MD_OBF_STR("Distance"), YES);
-    isLine     = ESPPrefsBool(MD_OBF_STR("Line"), YES);
+    isHealth     = ESPPrefsBool(MD_OBF_STR("Health"), YES);
+    {
+        int hpPos = (int)ESPPrefsFloat(MD_OBF_STR("HealthPos"), 0.0f);
+        healthBarPos = (hpPos == 1) ? 1 : 0;
+    }
+    isName       = ESPPrefsBool(MD_OBF_STR("Name"), YES);
+    isDis        = ESPPrefsBool(MD_OBF_STR("Distance"), YES);
+    isLine       = ESPPrefsBool(MD_OBF_STR("Line"), YES);
+    {
+        int lnPos = (int)ESPPrefsFloat(MD_OBF_STR("LinePos"), 0.0f);
+        linePos = (lnPos >= 0 && lnPos <= 2) ? lnPos : 0;
+    }
     isEspBot   = ESPPrefsBool(MD_OBF_STR("EspBot"), YES);
     isWeapon   = ESPPrefsBool(MD_OBF_STR("Weapon"), NO);
     isCount    = ESPPrefsBool(MD_OBF_STR("Count"), YES);

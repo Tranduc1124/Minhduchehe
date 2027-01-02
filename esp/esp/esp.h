@@ -147,11 +147,13 @@ extern bool isESP2;
 extern bool isBox;
 extern bool isBone;
 extern bool isHealth;
+extern int healthBarPos;
 extern bool isName;
 extern bool isDis;
 // Crowded-match LOD: drop snaplines so the call budget goes to boxes/HP.
 extern bool g_espCrowdNoLines;
 extern bool isLine;
+extern int linePos;
 extern bool isEspBot;
 extern bool isWeapon;
 extern bool isCount;
