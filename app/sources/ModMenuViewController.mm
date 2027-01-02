@@ -1104,6 +1104,7 @@ typedef NS_ENUM(NSInteger, MenuTab) {
             addSwitchRow([self localized:@(oxorany("Box Esp")) viText:@(oxorany("Khung ESP"))], @(oxorany("Box")), YES);
             addSwitchRow([self localized:@(oxorany("Health Esp")) viText:@(oxorany("Thanh Máu"))], @(oxorany("Health")), NO);
             addSwitchRow([self localized:@(oxorany("Show Count")) viText:@(oxorany("Đếm Người"))], @(oxorany("Count")), YES);
+            addSwitchRow([self localized:@(oxorany("Alert 360°")) viText:@(oxorany("Cảnh báo 360°"))], @(oxorany("Alert360")), NO);
 
             int curLinePos = (int)ESPPrefsFloat(@(oxorany("LinePos")), 0.0f);
             if (curLinePos < 0 || curLinePos > 2) curLinePos = 0;

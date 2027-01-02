@@ -252,6 +252,14 @@ void ESPSyncFromPrefs(void);
 
 void ESPSetAimBehindWallLive(bool behindWall);
 
+void ESPDrawOffscreenAlert360(
+    ESPGeometryBuffers *buffers,
+    float dirX, float dirY,
+    float dis, bool isBot, bool isKnocked,
+    float layerWidth, float layerHeight,
+    CGRect *placedRects, int *placedCount, int maxPlaced
+);
+
 #ifdef __cplusplus
 }
 // C++ only — Vector3 cannot be in extern "C".

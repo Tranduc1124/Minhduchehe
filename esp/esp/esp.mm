@@ -7320,6 +7320,9 @@ static void EspEmitStatusLine(void) {
     // truncates the name layers, so only snaplines are shed to keep the publish
     // bounded. Boxes and HP are batched rectangles and always go.
     g_espCrowdNoLines = veryCrowded;
+    // Track placed 360 offscreen alert pills so close-angle threats do not stack text.
+    CGRect alertPlaced[32];
+    int alertPlacedN = 0;
     // Use the single Phase-2 matrix sampled at line 5828 across the entire draw pass.
 
     // Draw pass (Lite + Pro) with the fresh matrix.
@@ -7430,76 +7433,24 @@ static void EspEmitStatusLine(void) {
         }
 
         // Alert only nearer off-screen threats; throttle harder when crowded.
-        const float alertMaxDis = veryCrowded ? 70.f : (crowded ? 95.f : 120.f);
+        const float alertMaxDis = fminf(espDistanceLimit, veryCrowded ? 90.f : (crowded ? 120.f : 180.f));
         if ((isAlert360 || isAlertNum) && !isOnScreen && s.dis < alertMaxDis) {
-            float viewX = aimW.x * matrixData[0] + aimW.y * matrixData[4] + aimW.z * matrixData[8] + matrixData[12];
-            float viewY = aimW.x * matrixData[1] + aimW.y * matrixData[5] + aimW.z * matrixData[9] + matrixData[13];
-            float viewZ = aimW.x * matrixData[2] + aimW.y * matrixData[6] + aimW.z * matrixData[10] + matrixData[14];
-
-            if (viewZ < 0.0f) { viewX *= -1.0f; viewY *= -1.0f; }
-            float angle = atan2(-viewY, viewX);
-
-            if (isAlert360) {
-                float alertRadius = (viewHeight < viewWidth ? viewHeight : viewWidth) / 2.0f - 55.0f;
-                float tipX = screenCenter.x + cos(angle) * alertRadius;
-                float tipY = screenCenter.y + sin(angle) * alertRadius;
-                float tailRadius = alertRadius - 18.0f;
-                float leftX = screenCenter.x + cos(angle - 0.09f) * tailRadius;
-                float leftY = screenCenter.y + sin(angle - 0.09f) * tailRadius;
-                float rightX = screenCenter.x + cos(angle + 0.09f) * tailRadius;
-                float rightY = screenCenter.y + sin(angle + 0.09f) * tailRadius;
-
-                // Onto the alert layer, not onto a snapline layer.
-                //
-                // It used to go onto whichever snapline path matched the player,
-                // which was two bugs at once. It put a moveTo in the middle of the
-                // fan, so the decoder split the run there and the layer that had
-                // just become one polyline per layer was back to several, and it
-                // meant the off-screen markers cost a remote call each, exactly the
-                // term the fan was introduced to remove.
-                //
-                // It also belongs on alertLayer on its own terms: it is a triangle
-                // drawn around a player who is off screen, not a line from the top
-                // of the screen, and alertLayer already exists and is already
-                // published at kShapeKeys index 13.
-                CGPathMoveToPoint(buffers->alertPath, NULL, leftX, leftY);
-                CGPathAddLineToPoint(buffers->alertPath, NULL, tipX, tipY);
-                CGPathAddLineToPoint(buffers->alertPath, NULL, rightX, rightY);
-                CGPathCloseSubpath(buffers->alertPath);
-                buffers->alertDirty = YES;
+            float dirX = 0.0f;
+            float dirY = 0.0f;
+            if (w2sAimCheck.z > 0.001f && std::isfinite(w2sAimCheck.x) && std::isfinite(w2sAimCheck.y)) {
+                dirX = w2sAimCheck.x - (float)screenCenter.x;
+                dirY = w2sAimCheck.y - (float)screenCenter.y;
+            } else {
+                const float clipX = aimW.x * matrixData[0] + aimW.y * matrixData[4] + aimW.z * matrixData[8] + matrixData[12];
+                const float clipY = aimW.x * matrixData[1] + aimW.y * matrixData[5] + aimW.z * matrixData[9] + matrixData[13];
+                dirX = clipX * (float)(viewWidth * 0.5);
+                dirY = -clipY * (float)(viewHeight * 0.5);
+                const float behindBias = fabsf(w2sAimCheck.z) * (float)(viewHeight * 0.22);
+                if (dirY < behindBias) dirY = behindBias;
             }
-
-            if (isAlertNum && !(veryCrowded && s.dis > 55.f)) {
-                float dx = cos(angle); float dy = sin(angle); float m = dy / dx;
-                float radius = 14.0f; float padding = radius + 6.0f;
-                float x_edge, y_edge;
-                if (dx > 0) x_edge = screenCenter.x - padding;
-                else        x_edge = -(screenCenter.x - padding);
-                y_edge = x_edge * m;
-                if (fabsf(y_edge) > screenCenter.y - padding) {
-                    if (dy > 0) y_edge = screenCenter.y - padding;
-                    else        y_edge = -(screenCenter.y - padding);
-                    x_edge = y_edge / m;
-                }
-                float edgeX = screenCenter.x + x_edge;
-                float edgeY = screenCenter.y + y_edge;
-                CGPathAddEllipseInRect(aNumBGPath, NULL, CGRectMake(edgeX - radius, edgeY - radius, radius * 2.0f, radius * 2.0f));
-                float hpPercent = Clamp01f((float)s.curHP / (float)s.maxHP);
-                if (hpPercent <= 0.0f) hpPercent = 0.01f;
-                float startAngle = -M_PI_2;
-                float endAngle = startAngle + (M_PI * 2.0f * hpPercent);
-                CGMutablePathRef targetArc = aNumGPath;
-                if (hpPercent < 0.35f || s.isKnocked) targetArc = aNumRPath;
-                else if (hpPercent < 0.70f) targetArc = aNumOPath;
-                CGMutablePathRef tempArc = CGPathCreateMutable();
-                CGPathAddArc(tempArc, NULL, edgeX, edgeY, radius, startAngle, endAngle, false);
-                CGPathAddPath(targetArc, NULL, tempArc);
-                CGPathRelease(tempArc);
-                NSString *distTextFormat = MD_OBF_STR("[%dM]");
-                NSString *distText = [NSString stringWithFormat:distTextFormat, (int)s.dis];
-                CGRect textFrame = CGRectMake(edgeX - radius, edgeY - 4.5f, radius * 2.0f, 10.0f);
-                ESPViewAddTextCallback((__bridge void *)self, distText, textFrame, [UIColor whiteColor], 8.0f, NO);
-            }
+            ESPDrawOffscreenAlert360(buffers, dirX, dirY, s.dis, s.isBot, s.isKnocked,
+                                     (float)viewWidth, (float)viewHeight,
+                                     alertPlaced, &alertPlacedN, 32);
         }
 
         // Lite ESP — body-ratio height (no ankle pump) + screen-space sticky box.

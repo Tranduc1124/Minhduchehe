@@ -604,7 +604,10 @@ static BOOL sbm_is_light(void) {
 }
 
 static BOOL sbm_is_vi(void) {
-    return ESPPrefsBool(@"AppLanguage", NO);
+    if (AppSettingsObjectForKey(@"AppLanguage") != nil) {
+        return ESPPrefsBool(@"AppLanguage", NO);
+    }
+    return ((int)llroundf(ESPPrefsFloat(@"AppLanguageMode", 0.0f)) == 1);
 }
 
 static const char *sbm_loc(const char *en, const char *vi) {
@@ -1330,23 +1333,24 @@ static void sbm_build_tab_locked(SBMenuTab tab) {
         sbm_add_section_header_locked(sbm_loc("OVERLAY", "HIỂN THỊ"), &y, svW, tc);
         sbm_add_switch_locked(tab, "Enable ESP", "Bật ESP", "EnableESP", NO, &y, svW, tc);
         sbm_add_switch_locked(tab, "Line", "Đường kẻ", "Line", NO, &y, svW, tc);
+        sbm_add_segment_locked(tab, "Line Position", "Vị trí đường kẻ", "LinePos",
+                               sbm_is_vi() ? @[@"Trên", @"Dưới", @"Giữa"] : @[@"Top", @"Bottom", @"Center"],
+                               (int)ESPPrefsFloat(@"LinePos", 0.0f),
+                               &y, svW, tc);
         sbm_add_switch_locked(tab, "Box", "Khung hộp", "Box", YES, &y, svW, tc);
         sbm_add_switch_locked(tab, "Health", "Thanh máu", "Health", YES, &y, svW, tc);
+        sbm_add_segment_locked(tab, "Health Bar Side", "Vị trí thanh máu", "HealthPos",
+                               sbm_is_vi() ? @[@"Trái", @"Phải"] : @[@"Left", @"Right"],
+                               (int)ESPPrefsFloat(@"HealthPos", 0.0f),
+                               &y, svW, tc);
         sbm_add_switch_locked(tab, "Name", "Tên", "Name", YES, &y, svW, tc);
         sbm_add_switch_locked(tab, "Distance", "Khoảng cách", "Distance", YES, &y, svW, tc);
         sbm_add_switch_locked(tab, "Player Count", "Đếm người", "Count", YES, &y, svW, tc);
         sbm_add_switch_locked(tab, "ESP Bot", "Bật vẽ BOT", "EspBot", YES, &y, svW, tc);
         sbm_add_switch_locked(tab, "Check Visible", "Kiểm tra tầm nhìn", "EspCheckVisible", NO, &y, svW, tc);
+        sbm_add_switch_locked(tab, "Alert 360°", "Cảnh báo 360°", "Alert360", NO, &y, svW, tc);
         sbm_add_slider_locked(tab, "ESP Distance", "Tầm xa ESP", "EspDistanceLimit",
                               10.0f, 500.0f, 150.0f, NO, YES, NO, &y, svW, tc);
-        sbm_add_segment_locked(tab, "Line Position", "Vị trí đường kẻ", "LinePos",
-                               sbm_is_vi() ? @[@"Trên", @"Dưới", @"Giữa"] : @[@"Top", @"Bottom", @"Center"],
-                               (int)ESPPrefsFloat(@"LinePos", 0.0f),
-                               &y, svW, tc);
-        sbm_add_segment_locked(tab, "Health Bar Side", "Vị trí thanh máu", "HealthPos",
-                               sbm_is_vi() ? @[@"Trái", @"Phải"] : @[@"Left", @"Right"],
-                               (int)ESPPrefsFloat(@"HealthPos", 0.0f),
-                               &y, svW, tc);
     } else if (tab == SBMenuTabAim) {
         sbm_add_section_header_locked(sbm_loc("AIM", "NGẮM"), &y, svW, tc);
         sbm_add_switch_locked(tab, "FOV Circle", "Vòng FOV", "ShowFovCircle", YES, &y, svW, tc);
@@ -1397,6 +1401,48 @@ static void sbm_build_tab_locked(SBMenuTab tab) {
     g_sbActiveBuildContent = 0;
 }
 
+static void sbm_sync_tab_controls_locked(SBMenuTab tab) {
+    if (!g_sbPanelBuilt || !sbm_session_ok()) return;
+    for (int i = 0; i < g_bindingCount; i++) {
+        SBControlBinding *b = &g_bindings[i];
+        if ((SBMenuTab)b->tab != tab || !r_is_objc_ptr(b->control)) continue;
+        NSString *k = [NSString stringWithUTF8String:b->key];
+        if (b->kind == SBRowSwitch) {
+            BOOL wantOn = ESPPrefsBool(k, b->defBool != 0);
+            BOOL curOn = (r_msg2_main(b->control, "isOn", 0, 0, 0, 0) & 0xFF) != 0;
+            if (curOn != wantOn) {
+                r_msg2_main(b->control, "setOn:animated:", wantOn ? 1 : 0, 0, 0, 0);
+            }
+        } else if (b->kind == SBRowSlider) {
+            float wantVal = ESPPrefsFloat(k, b->defVal);
+            if (wantVal < b->minVal) wantVal = b->minVal;
+            if (wantVal > b->maxVal) wantVal = b->maxVal;
+            float curVal = b->defVal;
+            r_msg2_main_struct_ret(b->control, "value", &curVal, sizeof(curVal), NULL,0,NULL,0,NULL,0,NULL,0);
+            if (fabsf(curVal - wantVal) > 0.01f) {
+                r_msg2_main_raw(b->control, "setValue:", &wantVal, sizeof(wantVal), NULL,0,NULL,0,NULL,0);
+                if (r_is_objc_ptr(b->valueLbl)) {
+                    char buf[128];
+                    sbm_format_slider_text(buf, sizeof(buf), b, wantVal);
+                    sbm_set_label_text(b->valueLbl, buf);
+                }
+            }
+        } else if (b->kind == SBRowSegment) {
+            NSInteger cnt = (NSInteger)r_msg2_main(b->control, "numberOfSegments", 0, 0, 0, 0);
+            if (cnt <= 0) continue;
+            NSInteger wantIdx = [k isEqualToString:@"AppLanguage"]
+                ? (sbm_is_vi() ? 1 : 0)
+                : (NSInteger)ESPPrefsFloat(k, 0.0f);
+            if (wantIdx < 0) wantIdx = 0;
+            if (wantIdx >= cnt) wantIdx = cnt - 1;
+            NSInteger curIdx = (NSInteger)r_msg2_main(b->control, "selectedSegmentIndex", 0, 0, 0, 0);
+            if (curIdx != wantIdx) {
+                r_msg2_main(b->control, "setSelectedSegmentIndex:", (uint64_t)wantIdx, 0, 0, 0);
+            }
+        }
+    }
+}
+
 static void sbm_select_tab_locked(SBMenuTab tab) {
     if (!g_sbPanelBuilt) return;
     if (tab < 0 || tab >= SBMenuTabCount) tab = SBMenuTabESP;
@@ -1406,6 +1452,8 @@ static void sbm_select_tab_locked(SBMenuTab tab) {
 
     if (!g_sbTabBuilt[tab]) {
         sbm_build_tab_locked(tab);
+    } else {
+        sbm_sync_tab_controls_locked(tab);
     }
     if (prevTab >= 0 && prevTab < SBMenuTabCount && prevTab != tab && r_is_objc_ptr(g_sbTabScrolls[prevTab])) {
         r_msg2_main(g_sbTabScrolls[prevTab], "setHidden:", 1, 0, 0, 0);
@@ -1589,6 +1637,7 @@ static void sbm_set_expanded_locked(BOOL expanded) {
     if (expanded) {
         sbm_ensure_panel_built_locked();
         if (!g_sbPanelBuilt) return;
+        sbm_sync_tab_controls_locked(g_activeTab);
         g_sbPanelExpanded = YES;
         if (r_is_objc_ptr(g_sbIconBtn)) r_msg2_main(g_sbIconBtn, "setHidden:", 1, 0, 0, 0);
         if (r_is_objc_ptr(g_sbPanelShadowWrap)) {

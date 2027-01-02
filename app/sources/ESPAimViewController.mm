@@ -296,6 +296,7 @@ typedef NS_ENUM(NSInteger, ESPSection) {
                 @[ @"s", MDText(MD_OBF_STR("Name"),            MD_OBF_STR("Tên")),              MD_OBF_STR("Name"),      @YES ],
                 @[ @"s", MDText(MD_OBF_STR("Distance"),        MD_OBF_STR("Khoảng cách")),      MD_OBF_STR("Distance"),  @YES ],
                 @[ @"s", MDText(MD_OBF_STR("Player Count"),    MD_OBF_STR("Đếm người")),        MD_OBF_STR("Count"),     @YES ],
+                @[ @"s", MDText(MD_OBF_STR("Alert 360°"),      MD_OBF_STR("Cảnh báo 360°")),    MD_OBF_STR("Alert360"),  @NO ],
                 @[ @"l", MDText(MD_OBF_STR("ESP Distance"),    MD_OBF_STR("Tầm xa ESP")),       MD_OBF_STR("EspDistanceLimit"), @(10.0f), @(500.0f), @(150.0f) ],
             ];
 

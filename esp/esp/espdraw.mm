@@ -748,6 +748,134 @@ static void ESPRenderPawnCore(
     }
 }
 
+void ESPDrawOffscreenAlert360(
+    ESPGeometryBuffers *buffers,
+    float dirX, float dirY,
+    float dis, bool isBot, bool isKnocked,
+    float layerWidth, float layerHeight,
+    CGRect *placedRects, int *placedCount, int maxPlaced
+) {
+    (void)isBot;
+    if (!buffers || layerWidth < 60.0f || layerHeight < 60.0f || dis < 0.0f || !std::isfinite(dis)) return;
+
+    float len = sqrtf(dirX * dirX + dirY * dirY);
+    float ux = 0.0f, uy = 1.0f;
+    if (std::isfinite(len) && len > 1e-4f) {
+        ux = dirX / len;
+        uy = dirY / len;
+    }
+
+    const CGFloat cx = layerWidth * 0.5f;
+    const CGFloat cy = layerHeight * 0.5f;
+    const CGFloat padX = 40.0f;
+    const CGFloat padY = 28.0f;
+    const CGFloat halfRX = fmaxf(12.0f, cx - padX);
+    const CGFloat halfRY = fmaxf(12.0f, cy - padY);
+    const float tx = (fabsf(ux) > 1e-4f) ? (float)(halfRX / fabsf(ux)) : 1e9f;
+    const float ty = (fabsf(uy) > 1e-4f) ? (float)(halfRY / fabsf(uy)) : 1e9f;
+    const float tEdge = fminf(tx, ty);
+
+    CGFloat bx = cx + ux * tEdge;
+    CGFloat by = cy + uy * tEdge;
+
+    NSString *distStr = [NSString stringWithFormat:NSSENCRYPT("%dm"), (int)roundf(dis)];
+    const CGFloat fontSize = 8.0f;
+    const CGFloat textW = (CGFloat)ESPMeasureTextWidth(distStr, fontSize);
+    const CGFloat pillW = fmaxf(28.0f, textW + 10.0f);
+    const CGFloat pillH = 15.0f;
+
+    const CGFloat minX = fmaxf(padX, pillW * 0.5f + 12.0f);
+    const CGFloat maxX = fminf(layerWidth - padX, layerWidth - pillW * 0.5f - 12.0f);
+    const CGFloat minY = fmaxf(padY, pillH * 0.5f + 12.0f);
+    const CGFloat maxY = fminf(layerHeight - padY, layerHeight - pillH * 0.5f - 12.0f);
+    auto clampCenter = [&](CGFloat &x, CGFloat &y) {
+        if (x < minX) x = minX;
+        if (x > maxX) x = maxX;
+        if (y < minY) y = minY;
+        if (y > maxY) y = maxY;
+    };
+    clampCenter(bx, by);
+
+    if (placedRects && placedCount && maxPlaced > 0) {
+        auto overlaps = [&](CGFloat x, CGFloat y) -> bool {
+            CGRect r = CGRectInset(CGRectMake(x - pillW * 0.5f, y - pillH * 0.5f, pillW, pillH), -2.5f, -2.5f);
+            for (int i = 0; i < *placedCount; i++) {
+                if (CGRectIntersectsRect(r, placedRects[i])) return true;
+            }
+            return false;
+        };
+        if (overlaps(bx, by)) {
+            const CGFloat tanX = -uy;
+            const CGFloat tanY = ux;
+            CGFloat chosenX = bx, chosenY = by;
+            bool found = false;
+            for (int stepIdx = 0; stepIdx < 8; stepIdx++) {
+                const int mag = (stepIdx / 2) + 1;
+                const CGFloat sign = (stepIdx & 1) ? -1.0f : 1.0f;
+                CGFloat cxCand = bx + tanX * (20.0f * (CGFloat)mag * sign);
+                CGFloat cyCand = by + tanY * (20.0f * (CGFloat)mag * sign);
+                clampCenter(cxCand, cyCand);
+                if (!overlaps(cxCand, cyCand)) {
+                    chosenX = cxCand;
+                    chosenY = cyCand;
+                    found = true;
+                    break;
+                }
+            }
+            if (!found) return;
+            bx = chosenX;
+            by = chosenY;
+        }
+        if (*placedCount < maxPlaced) {
+            placedRects[(*placedCount)++] = CGRectInset(
+                CGRectMake(bx - pillW * 0.5f, by - pillH * 0.5f, pillW, pillH), -2.5f, -2.5f);
+        }
+    }
+
+    // Color-coded outer border + outward directional pointer rendered on existing HP color paths
+    // (rasterized under nameBgPath -> leaves crisp 1.5pt colored border around the dark pill).
+    CGMutablePathRef accentPath = buffers->hpFillGreenPath;
+    bool *accentDirty = &buffers->hpFillGreenDirty;
+    if (!isKnocked && dis < 40.0f) {
+        accentPath = buffers->hpFillRedPath;
+        accentDirty = &buffers->hpFillRedDirty;
+    } else if (isKnocked || dis < 80.0f) {
+        accentPath = buffers->hpFillOrangePath;
+        accentDirty = &buffers->hpFillOrangeDirty;
+    }
+
+    if (accentPath) {
+        CGRect outerRect = CGRectMake(bx - pillW * 0.5f - 1.5f, by - pillH * 0.5f - 1.5f,
+                                      pillW + 3.0f, pillH + 3.0f);
+        ESPAddRoundedRectCorners(accentPath, outerRect, 5.5f, true, true, true, true);
+
+        const CGFloat ex = (fabsf(ux) > 1e-4f) ? ((pillW * 0.5f + 1.5f) / fabsf(ux)) : 1e9f;
+        const CGFloat ey = (fabsf(uy) > 1e-4f) ? ((pillH * 0.5f + 1.5f) / fabsf(uy)) : 1e9f;
+        const CGFloat dOut = fminf(ex, ey);
+        const CGFloat tipDist  = dOut + 7.5f;
+        const CGFloat baseDist = dOut - 0.5f;
+        const CGFloat tipX  = bx + ux * tipDist;
+        const CGFloat tipY  = by + uy * tipDist;
+        const CGFloat baseX = bx + ux * baseDist;
+        const CGFloat baseY = by + uy * baseDist;
+        const CGFloat halfBase = 4.0f;
+        CGPathMoveToPoint(accentPath, NULL, baseX - uy * halfBase, baseY + ux * halfBase);
+        CGPathAddLineToPoint(accentPath, NULL, tipX, tipY);
+        CGPathAddLineToPoint(accentPath, NULL, baseX + uy * halfBase, baseY - ux * halfBase);
+        CGPathCloseSubpath(accentPath);
+        *accentDirty = true;
+    }
+
+    CGRect innerRect = CGRectMake(bx - pillW * 0.5f, by - pillH * 0.5f, pillW, pillH);
+    if (buffers->nameBgPath) {
+        ESPAddRoundedRectCorners(buffers->nameBgPath, innerRect, 4.5f, true, true, true, true);
+    }
+    if (buffers->nameTextPath) {
+        ESPAppendTextPath(buffers->nameTextPath, distStr, innerRect, fontSize);
+        buffers->nameTextDirty = true;
+    }
+}
+
 // ==========================================
 // HÀM VẼ ESP — FAST PATH
 // Caller (updateFrame) đã đọc sẵn head/hip/bot/knocked trong snapshot
