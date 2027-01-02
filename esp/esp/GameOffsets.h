@@ -291,6 +291,20 @@ typedef struct GameOffsets {
     uint64_t PAvatarDataAvatarId;             // AvatarManager.GPLKFKCPKLO.KCGLNBEJMIN (0x10)
     uint64_t PAvatarDataSkinColor;            // AvatarManager.GPLKFKCPKLO.GHNDGFCPMIB (0x14)
     uint64_t PAvatarDataClothes;              // AvatarManager.GPLKFKCPKLO.IKPNCCINCCM (0x18)
+
+    // Full game wardrobe/item catalog & localization lookup (1.135.1 VN dump verified)
+    uint64_t SingletonModuleAppContextTypeInfo; // GCommon.SingletonModuleAppContext_TypeInfo (0xBA03D88)
+    uint64_t LocManagerTypeInfo;                // GCommon.LocManager_TypeInfo (0xB9FF590)
+    uint64_t LocManagerGetInstanceMethod;       // Method$TsiU.TSingleton<LocManager>.get_instance() (0xBA8BCA8)
+    uint64_t LocManagerTranslationsOff;         // LocManager.m_LocTextTranslations (0x50)
+    uint64_t CSSharedItemDataManagerTypeInfo;   // COW.CSSharedItemDataManager_TypeInfo (0xB9F7418)
+    uint64_t WardrobeManagerDictOff;            // AvatarWardrobeDataManager.m_dictIdToWardrobeData (0x20)
+    uint64_t WardrobeManagerSetsDictOff;        // AvatarWardrobeDataManager.m_dictWardrobeSets (0x68)
+    uint64_t WardrobeAvatarIdOff;               // AvatarWardrobeData.avatarID (0x28)
+    uint64_t WardrobeSetIdOff;                  // AvatarWardrobeData.setID (0x2C)
+    uint64_t CSItemDictOff;                     // CSSharedItemDataManager.m_dictIdToCSItemData (0x20)
+    uint64_t CSItemNameIdOff;                   // CSSharedItemData.nameId (0x14)
+    uint64_t CSItemRareOff;                     // CSSharedItemData.Rare (0x20)
 } GameOffsets;
 
 /** Active offset table for selected game (never NULL). */
@@ -568,6 +582,18 @@ uintptr_t GameTargetModuleBase(void);
 #define kPAvatarDataAvatarId          (GameOffsetsCurrent()->PAvatarDataAvatarId)
 #define kPAvatarDataSkinColor         (GameOffsetsCurrent()->PAvatarDataSkinColor)
 #define kPAvatarDataClothes           (GameOffsetsCurrent()->PAvatarDataClothes)
+#define kSingletonModuleAppContextTypeInfo (GameOffsetsCurrent()->SingletonModuleAppContextTypeInfo)
+#define kLocManagerTypeInfo           (GameOffsetsCurrent()->LocManagerTypeInfo)
+#define kLocManagerGetInstanceMethod  (GameOffsetsCurrent()->LocManagerGetInstanceMethod)
+#define kLocManagerTranslationsOff    (GameOffsetsCurrent()->LocManagerTranslationsOff)
+#define kCSSharedItemDataManagerTypeInfo (GameOffsetsCurrent()->CSSharedItemDataManagerTypeInfo)
+#define kWardrobeManagerDictOff       (GameOffsetsCurrent()->WardrobeManagerDictOff)
+#define kWardrobeManagerSetsDictOff   (GameOffsetsCurrent()->WardrobeManagerSetsDictOff)
+#define kWardrobeAvatarIdOff          (GameOffsetsCurrent()->WardrobeAvatarIdOff)
+#define kWardrobeSetIdOff             (GameOffsetsCurrent()->WardrobeSetIdOff)
+#define kCSItemDictOff                (GameOffsetsCurrent()->CSItemDictOff)
+#define kCSItemNameIdOff              (GameOffsetsCurrent()->CSItemNameIdOff)
+#define kCSItemRareOff                (GameOffsetsCurrent()->CSItemRareOff)
 
 // Layout inside Vehicle / LevelStrop (stable MonoBehaviour-ish fields from dump).
 // Vehicle: Rigidbody @ 0x128, cached pos candidates @ 0x178/0x184/0x190, LevelVehicle @ 0x120

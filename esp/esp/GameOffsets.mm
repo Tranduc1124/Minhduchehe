@@ -250,6 +250,18 @@ static constexpr GameOffsets kOffsetsFF = {
     .PAvatarDataAvatarId = 0x10,
     .PAvatarDataSkinColor = 0x14,
     .PAvatarDataClothes = 0x18,
+    .SingletonModuleAppContextTypeInfo = 0xBA03D88, // 1.135.1: GCommon.SingletonModuleAppContext_TypeInfo
+    .LocManagerTypeInfo = 0xB9FF590,                // 1.135.1: GCommon.LocManager_TypeInfo
+    .LocManagerGetInstanceMethod = 0xBA8BCA8,       // 1.135.1: Method$TsiU.TSingleton<LocManager>.get_instance()
+    .LocManagerTranslationsOff = 0x50,              // 1.135.1: LocManager.m_LocTextTranslations
+    .CSSharedItemDataManagerTypeInfo = 0xB9F7418,   // 1.135.1: COW.CSSharedItemDataManager_TypeInfo
+    .WardrobeManagerDictOff = 0x20,                 // 1.135.1: AvatarWardrobeDataManager.m_dictIdToWardrobeData
+    .WardrobeManagerSetsDictOff = 0x68,             // 1.135.1: AvatarWardrobeDataManager.m_dictWardrobeSets
+    .WardrobeAvatarIdOff = 0x28,                    // 1.135.1: AvatarWardrobeData.avatarID
+    .WardrobeSetIdOff = 0x2C,                       // 1.135.1: AvatarWardrobeData.setID
+    .CSItemDictOff = 0x20,                          // 1.135.1: CSSharedItemDataManager.m_dictIdToCSItemData
+    .CSItemNameIdOff = 0x14,                        // 1.135.1: CSSharedItemData.nameId
+    .CSItemRareOff = 0x20,                          // 1.135.1: CSSharedItemData.Rare
 };
 
 // Target-profile MAX — values from offsetmax.h
@@ -492,6 +504,18 @@ static constexpr GameOffsets kOffsetsFFMax = {
     .PAvatarDataAvatarId = 0,
     .PAvatarDataSkinColor = 0,
     .PAvatarDataClothes = 0,
+    .SingletonModuleAppContextTypeInfo = 0,
+    .LocManagerTypeInfo = 0,
+    .LocManagerGetInstanceMethod = 0,
+    .LocManagerTranslationsOff = 0x50,
+    .CSSharedItemDataManagerTypeInfo = 0,
+    .WardrobeManagerDictOff = 0x20,
+    .WardrobeManagerSetsDictOff = 0x68,
+    .WardrobeAvatarIdOff = 0x28,
+    .WardrobeSetIdOff = 0x2C,
+    .CSItemDictOff = 0x20,
+    .CSItemNameIdOff = 0x14,
+    .CSItemRareOff = 0x20,
 };
 
 // Target-profile Global 1.135.1 (com.dts.freefireth) — verified from supplied IPA binary/metadata.
@@ -501,8 +525,12 @@ static constexpr GameOffsets kOffsetsFFGlobal = []() constexpr {
     g.AimAssistTypeInfo  = 0xBA152C0; // COW.GamePlay.OJEPLDGCFEF_TypeInfo
     g.GameVarDefTypeInfo = 0xBA0F658; // COW.GameVarDef_TypeInfo
     g.HitInfoTypeInfo    = 0xBA12090; // COW.GamePlay.JNHPMNJDKEN_TypeInfo
-    g.UIMaleAvatarTypeInfo = 0;            // FILL: COW.UIMaleAvatar_TypeInfo RVA from Global script.json
-    g.UIModelManagerSingletonTypeInfo = 0; // FILL: SingletonModule<UIModelManager>_TypeInfo RVA from Global script.json
+    g.UIMaleAvatarTypeInfo = 0;            // auto-resolved around kGameFacadeTypeInfo at runtime
+    g.UIModelManagerSingletonTypeInfo = 0;
+    g.SingletonModuleAppContextTypeInfo = 0;
+    g.LocManagerTypeInfo = 0;
+    g.LocManagerGetInstanceMethod = 0;
+    g.CSSharedItemDataManagerTypeInfo = 0;
     return g;
 }();
 

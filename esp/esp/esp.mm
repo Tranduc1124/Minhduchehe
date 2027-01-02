@@ -3,6 +3,7 @@
 #import "offset.h"
 #import "GameOffsets.h"
 #import "CosmeticMod.h"
+#import "bio_aim_engine.hpp"
 #import "../DSMemory.h"
 #import "../../app/KernelBoot.h" // kernelBootLog (diag output to Home log card)
 #import "../../app/sources/MDShield.h"
@@ -2665,6 +2666,21 @@ bool isFastWeaponSwitch = NO;
 bool isAimLegit = NO;
 float fastReloadSpeed = 1.0f;
 
+bool isBioAim = NO;
+int bioAimPreset = 1; // 0 = Legit Ranked, 1 = Drag HS (Vuot tam), 2 = Subtle Assist
+static bioaim::BioAimEngine g_bioAimEngine;
+static Quaternion s_bioPrevAimRot = {0.0f, 0.0f, 0.0f, 1.0f};
+static bool s_bioHasPrevRot = false;
+static CFTimeInterval s_bioPrevTime = 0.0;
+static float s_bioAccumTime = 0.0f;
+static int s_bioLastPreset = -1;
+
+static inline void BioAimResetExternalState(void) {
+    g_bioAimEngine.ResetState();
+    s_bioHasPrevRot = false;
+    s_bioPrevTime = 0.0;
+}
+
 bool isAimbot = NO; bool isAimAssist = NO;
 // The game's own chest magnet. This is the only thing that decides whether it
 // gets stomped: on kills it for the whole match, off leaves it alone even while a
@@ -4330,6 +4346,17 @@ void ESPSyncFromPrefs(void) {
     isDualWeapon       = ESPPrefsBool(MD_OBF_STR("DualWeapon"), NO);
     isFastWeaponSwitch = ESPPrefsBool(MD_OBF_STR("FastWeaponSwitch"), NO);
     CosmeticSyncFromPrefs();
+    {
+        bool newBioAim = ESPPrefsBool(MD_OBF_STR("BioAim"), NO);
+        if (!newBioAim && isBioAim) {
+            BioAimResetExternalState();
+        }
+        isBioAim = newBioAim;
+        int bp = (int)ESPPrefsFloat(MD_OBF_STR("BioAimPreset"), 1.0f);
+        if (bp < 0) bp = 0;
+        if (bp > 2) bp = 2;
+        bioAimPreset = bp;
+    }
     // Legacy: force-off removed InstantHeal / FastMedkit prefs.
     if (ESPPrefsBool(MD_OBF_STR("InstantHeal"), NO)) ESPPrefsSetBool(MD_OBF_STR("InstantHeal"), NO);
     if (ESPPrefsBool(MD_OBF_STR("FastMedkit"), NO)) ESPPrefsSetBool(MD_OBF_STR("FastMedkit"), NO);
@@ -5029,6 +5056,7 @@ static inline uint64_t ESPPhaseNowUS(void) {
                     AimLockClear();
                     ResetGameLogicProcessState();
                     CosmeticModResetProcessState();
+                    BioAimResetExternalState();
                     gAimLockTarget = 0;
                     gAimLockLostFrames = 0;
                     s_lockHoldFrames = 0;
@@ -5338,7 +5366,7 @@ static inline uint64_t ESPPhaseNowUS(void) {
         const bool brutalNeedsFrame = Norecoil || g_brutalPatched.load() || g_brutalHasAddrs.load() ||
             isWeaponNoRecoil || isDualWeapon || isFastWeaponSwitch ||
             WeaponCombatModsNeedFrame() || CosmeticModNeedsFrame();
-        if (!isESP && !isESP2 && !isAimbot && !isAimAssist && !isAimSilent && !isSpeed && !brutalNeedsFrame) {
+        if (!isESP && !isESP2 && !isAimbot && !isAimAssist && !isAimSilent && !isSpeed && !isBioAim && !brutalNeedsFrame) {
             [self clearAllContent];
             if (!self.hidden) self.hidden = YES;
             return;
@@ -5400,6 +5428,7 @@ static inline uint64_t ESPPhaseNowUS(void) {
                     AimLockClear();
                     ResetGameLogicProcessState();
                     CosmeticModResetProcessState();
+                    BioAimResetExternalState();
                     gAimLockTarget = 0;
                     gAimLockLostFrames = 0;
                     s_lockHoldFrames = 0;
@@ -6492,7 +6521,7 @@ static void EspEmitStatusLine(void) {
     if (!isAimSilent) {
         SilentAimClearTarget();
     }
-    bool useAim = (isAimbot || useAssist || useSilent);
+    bool useAim = (isAimbot || useAssist || useSilent || isBioAim);
     const bool useAim180 = isAimbot && aimSphereMode == 1;
     // 360 only with wall-through ON.
     const bool useAim360 = isAimbot && aimSphereMode == 2 && AimThroughAnyCoverNow();
@@ -8418,12 +8447,159 @@ static void EspEmitStatusLine(void) {
     const bool cameraAimActive = (isAimbot || useAssist) && shouldActivate;
     const bool silentActive = useSilent && iAmAlive && isVaildPtr(myPawnObject);
 
+    // ---- Biomechanical Aim ("Vuốt Tâm" Drag-Up + Human Spring-Damper + HS% Guard) ----
+    bool bioAssistedNow = false;
+    bioaim::AssistOutput bioOut;
+    if (isBioAim && iAmAlive && isVaildPtr(myPawnObject) && !cameraAimActive) {
+        if (s_bioLastPreset != bioAimPreset) {
+            s_bioLastPreset = bioAimPreset;
+            bioaim::AimPreset pr = bioaim::AimPreset::LegitRanked;
+            if (bioAimPreset == 1) pr = bioaim::AimPreset::DragHeadshot;
+            else if (bioAimPreset == 2) pr = bioaim::AimPreset::SubtleAssist;
+            g_bioAimEngine.SetConfig(bioaim::AimConfig::MakePreset(pr));
+        }
+
+        bioaim::AimConfig cfg = g_bioAimEngine.GetConfig();
+        cfg.enabled = true;
+        cfg.ignoreKnocked = isAimIgnoreKnock;
+        cfg.requireLineOfSight = !allowThroughWall;
+        cfg.maxRangeMeters = (aimDistance >= 10.0f) ? aimDistance : 140.0f;
+        bool trigFire = rawFire;
+        bool trigScope = rawScope;
+        if (trig == 1) trigScope = false;
+        else if (trig == 2) trigFire = false;
+        g_bioAimEngine.SetConfig(cfg);
+
+        const CFTimeInterval nowBio = CACurrentMediaTime();
+        float dtBio = (s_bioPrevTime > 0.0) ? (float)(nowBio - s_bioPrevTime) : (1.0f / 60.0f);
+        s_bioPrevTime = nowBio;
+        if (dtBio < 0.004f) dtBio = 0.004f;
+        if (dtBio > 0.05f)  dtBio = 0.05f;
+        s_bioAccumTime += dtBio;
+
+        Quaternion liveCurRot = ReadAddr<Quaternion>(myPawnObject + kAimRotation);
+        const bool curRotValid = !(isnan(liveCurRot.x) || isnan(liveCurRot.y) ||
+                                   isnan(liveCurRot.z) || isnan(liveCurRot.w)) &&
+                                 ((liveCurRot.x * liveCurRot.x + liveCurRot.y * liveCurRot.y +
+                                   liveCurRot.z * liveCurRot.z + liveCurRot.w * liveCurRot.w) > 0.25f);
+
+        if (curRotValid) {
+            liveCurRot = Quaternion::Normalized(liveCurRot);
+            if (!s_bioHasPrevRot) {
+                s_bioPrevAimRot = liveCurRot;
+                s_bioHasPrevRot = true;
+            }
+
+            Vector3 eyePos = AimCameraOrigin(myPawnObject, myLocation);
+            if (!looksLikeWorldPos(eyePos)) eyePos = myLocation;
+
+            std::vector<bioaim::TargetSnapshot> bioCandidates;
+            bioCandidates.reserve((size_t)snapN);
+            for (int si = 0; si < snapN; si++) {
+                const EspPawnSnap &s = snaps[si];
+                if (!isVaildPtr(s.pawn) || s.curHP <= 0) continue;
+                if (isAimIgnoreBot && s.isBot) continue;
+                if (isAimIgnoreKnock && s.isKnocked) continue;
+                if (!looksLikeWorldPos(s.head)) continue;
+
+                Vector3 chest = ResolveCachedAimBoneWorld(s.pawn, 2, s.head, s.hip);
+                if (!looksLikeWorldPos(chest) || IsZeroVec(chest)) {
+                    chest = looksLikeWorldPos(s.hip) ? Vector3{s.hip.x, s.hip.y + 0.40f, s.hip.z}
+                                                     : Vector3{s.head.x, s.head.y - 0.36f, s.head.z};
+                }
+                Vector3 vel{0.0f, 0.0f, 0.0f};
+                {
+                    std::lock_guard<std::recursive_mutex> ptLk(g_posTrackMtx);
+                    const PosTrack &tr = g_posTrack[PosTrackSlot(s.pawn)];
+                    if (tr.pawn == s.pawn) {
+                        vel = (fabsf(tr.hipVel.x) > 0.001f || fabsf(tr.hipVel.z) > 0.001f)
+                            ? tr.hipVel : tr.headVel;
+                        if (isnan(vel.x) || isnan(vel.y) || isnan(vel.z) ||
+                            fabsf(vel.x) > 15.0f || fabsf(vel.y) > 15.0f || fabsf(vel.z) > 15.0f) {
+                            vel = Vector3{0.0f, 0.0f, 0.0f};
+                        }
+                    }
+                }
+
+                bioaim::TargetSnapshot ts;
+                ts.id = s.pawn;
+                ts.headPos = {s.head.x, s.head.y, s.head.z};
+                ts.chestPos = {chest.x, chest.y, chest.z};
+                ts.hipPos = {s.hip.x, s.hip.y, s.hip.z};
+                ts.velocity = {vel.x, vel.y, vel.z};
+                ts.curHp = s.curHP;
+                ts.maxHp = s.maxHP;
+                ts.isDead = false;
+                ts.isKnocked = s.isKnocked;
+                ts.isTeammate = false;
+                ts.isVisible = allowThroughWall ? true : GameClearLosToEnemy(myPawnObject, s.pawn, chest);
+                bioCandidates.push_back(ts);
+            }
+
+            bioaim::FrameContext ctx;
+            ctx.cameraEyePos = {eyePos.x, eyePos.y, eyePos.z};
+            ctx.currentAimRot = {s_bioPrevAimRot.x, s_bioPrevAimRot.y, s_bioPrevAimRot.z, s_bioPrevAimRot.w};
+            ctx.userDesiredRot = {liveCurRot.x, liveCurRot.y, liveCurRot.z, liveCurRot.w};
+            ctx.nativeDidAssist = false;
+            ctx.isFiring = trigFire;
+            ctx.isSighting = trigScope;
+            ctx.weaponMaxRange = cfg.maxRangeMeters;
+            ctx.deltaTimeSec = dtBio;
+            ctx.timeSec = s_bioAccumTime;
+
+            bioOut = g_bioAimEngine.Evaluate(ctx, bioCandidates);
+            if (bioOut.assisted && bioOut.lockedTarget != 0) {
+                Quaternion qOut = Quaternion::Normalized(Quaternion{
+                    bioOut.finalRotation.x, bioOut.finalRotation.y,
+                    bioOut.finalRotation.z, bioOut.finalRotation.w
+                });
+                if (!(isnan(qOut.x) || isnan(qOut.y) || isnan(qOut.z) || isnan(qOut.w))) {
+                    bioAssistedNow = true;
+                    s_bioPrevAimRot = qOut;
+                } else {
+                    s_bioPrevAimRot = liveCurRot;
+                }
+            } else {
+                s_bioPrevAimRot = liveCurRot;
+            }
+        }
+    } else if (!isBioAim) {
+        BioAimResetExternalState();
+    }
+
     // The two GameVarDef flags that decide whether the rotation we write is
     // allowed to reach the camera, set while the camera aim is live and put back
     // when it is not. See PatchAimDetectionFlags above: without them the stick
     // overwrites 0x614 and the camera never sources 0x1A8C, which is "the aim
     // picks a target and the camera does not move".
-    PatchAimDetectionFlags(cameraAimActive);
+    PatchAimDetectionFlags(cameraAimActive || bioAssistedNow);
+
+    if (bioAssistedNow) {
+        DisableGameDefaultAimAssist(myPawnObject, isKillGameAA);
+        write_aim_rotations(myPawnObject, s_bioPrevAimRot);
+        if (isAimTargetLine && isShowFovCircle && stats.aimAssistPath && !silentActive) {
+            for (int si = 0; si < snapN; si++) {
+                if (snaps[si].pawn == bioOut.lockedTarget) {
+                    Vector3 drawPt = (bioOut.headBlend >= 0.55f)
+                        ? snaps[si].head
+                        : ResolveCachedAimBoneWorld(snaps[si].pawn, 2, snaps[si].head, snaps[si].hip);
+                    if (IsZeroVec(drawPt) || !looksLikeWorldPos(drawPt)) drawPt = snaps[si].head;
+                    Vector3 w2sBio = WorldToScreenLayer(
+                        drawPt, matrixData,
+                        (float)matrixVpWidth, (float)matrixVpHeight,
+                        (float)viewWidth, (float)viewHeight);
+                    if (std::isfinite(w2sBio.x) && std::isfinite(w2sBio.y) &&
+                        w2sBio.z > 0.001f &&
+                        w2sBio.x >= 0.0f && w2sBio.x <= viewWidth &&
+                        w2sBio.y >= 0.0f && w2sBio.y <= viewHeight) {
+                        CGPathMoveToPoint(stats.aimAssistPath, NULL, screenCenter.x, screenCenter.y);
+                        CGPathAddLineToPoint(stats.aimAssistPath, NULL, w2sBio.x, w2sBio.y);
+                    }
+                    break;
+                }
+            }
+        }
+    }
 
     static int s_aimDiagLog = 0;
     if ((isAimbot || useAssist) && (++s_aimDiagLog % 120 == 1)) {
