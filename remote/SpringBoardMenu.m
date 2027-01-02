@@ -12,6 +12,7 @@
 #import "RemoteCall.h"
 #import "remote_objc.h"
 #import "../esp/esp/ESPPrefs.h"
+#import "../esp/esp/CosmeticMod.h"
 #import "../app/sources/MDTheme.h"
 
 extern void ESPSyncFromPrefs(void);
@@ -43,8 +44,9 @@ static const CGFloat kSBSidebarW = 112.0f;
 typedef NS_ENUM(NSInteger, SBMenuTab) {
     SBMenuTabESP = 0,
     SBMenuTabAim = 1,
-    SBMenuTabSetting = 2,
-    SBMenuTabCount = 3
+    SBMenuTabSkin = 2,
+    SBMenuTabSetting = 3,
+    SBMenuTabCount = 4
 };
 
 enum {
@@ -52,7 +54,11 @@ enum {
     kSBTagPanelHeader  = 1010,
     kSBTagCloseBtn     = 1011,
     kSBTagCollapseBtn  = 1012,
-    kSBTagTabBase      = 1100, // +0..2
+    kSBTagSkinCaptureBtn = 1020,
+    kSBTagSkinPasteBtn   = 1021,
+    kSBTagSkinApplyBtn   = 1022,
+    kSBTagSkinRestoreBtn = 1023,
+    kSBTagTabBase      = 1100, // +0..3
     kSBTagSwitchBase   = 2000, // +idx
     kSBTagSliderBase   = 3000, // +idx
     kSBTagSegBase      = 4000, // +idx
@@ -108,16 +114,19 @@ static uint64_t g_sbHeaderGrip = 0;
 static uint64_t g_sbHeaderTitle = 0;
 static uint64_t g_sbCloseBtn = 0;
 static uint64_t g_sbSidebar = 0;
-static uint64_t g_sbTabBtns[SBMenuTabCount] = { 0, 0, 0 };
+static uint64_t g_sbTabBtns[SBMenuTabCount] = { 0, 0, 0, 0 };
 static uint64_t g_sbIconPanObj = 0;
 static uint64_t g_sbHeaderPanObj = 0;
 static uint64_t g_sbSidebarPanObj = 0;
 
 // Per-tab cached scroll containers (pre-built incrementally while idle, switched via setHidden:).
-static uint64_t g_sbTabScrolls[SBMenuTabCount] = { 0, 0, 0 };
-static uint64_t g_sbTabContents[SBMenuTabCount] = { 0, 0, 0 };
-static BOOL     g_sbTabBuilt[SBMenuTabCount] = { NO, NO, NO };
+static uint64_t g_sbTabScrolls[SBMenuTabCount] = { 0, 0, 0, 0 };
+static uint64_t g_sbTabContents[SBMenuTabCount] = { 0, 0, 0, 0 };
+static BOOL     g_sbTabBuilt[SBMenuTabCount] = { NO, NO, NO, NO };
 static uint64_t g_sbActiveBuildContent = 0;
+static uint64_t g_sbSkinStatusLbl = 0;
+static uint64_t g_sbSkinSummaryLbl = 0;
+static uint32_t g_sbSkinSyncedRev = 0;
 
 // Session style caches (eliminate repeated UIColor/UIFont/"continuous" RPCs).
 #define SBM_FONT_CACHE_MAX 12
@@ -1259,8 +1268,8 @@ static void sbm_refresh_theme_and_sidebar_locked(void) {
         sbm_set_bg_color(g_sbSidebar, light ? 0.92 : 0.05, light ? 0.90 : 0.04, light ? 0.93 : 0.07, light ? 0.45 : 0.42);
     }
 
-    static const char *const kTabsEN[SBMenuTabCount] = { "ESP", "Aim", "Settings" };
-    static const char *const kTabsVI[SBMenuTabCount] = { "ESP", "Ngắm", "Cài đặt" };
+    static const char *const kTabsEN[SBMenuTabCount] = { "ESP", "Aim", "Skin", "Settings" };
+    static const char *const kTabsVI[SBMenuTabCount] = { "ESP", "Ngắm", "Trang phục", "Cài đặt" };
     for (int i = 0; i < SBMenuTabCount; i++) {
         uint64_t tb = g_sbTabBtns[i];
         if (!r_is_objc_ptr(tb)) continue;
@@ -1286,6 +1295,8 @@ static void sbm_invalidate_all_tabs_locked(BOOL allowRemote) {
             sbm_release_main(g_bindings[i].control);
             sbm_release_main(g_bindings[i].valueLbl);
         }
+        sbm_release_main(g_sbSkinStatusLbl);
+        sbm_release_main(g_sbSkinSummaryLbl);
     } else {
         for (int t = 0; t < SBMenuTabCount; t++) {
             g_sbTabScrolls[t] = 0;
@@ -1293,6 +1304,9 @@ static void sbm_invalidate_all_tabs_locked(BOOL allowRemote) {
             g_sbTabBuilt[t] = NO;
         }
     }
+    g_sbSkinStatusLbl = 0;
+    g_sbSkinSummaryLbl = 0;
+    g_sbSkinSyncedRev = 0;
     g_sbActiveBuildContent = 0;
     memset(g_bindings, 0, sizeof(g_bindings));
     g_bindingCount = 0;
@@ -1378,6 +1392,51 @@ static void sbm_build_tab_locked(SBMenuTab tab) {
         sbm_add_switch_locked(tab, "No Recoil", "Không giật", "WeaponNoRecoil", NO, &y, svW, tc);
         sbm_add_switch_locked(tab, "Dual Weapon", "Súng đôi", "DualWeapon", NO, &y, svW, tc);
         sbm_add_switch_locked(tab, "Fast Weapon Switch", "Đổi súng nhanh", "FastWeaponSwitch", NO, &y, svW, tc);
+    } else if (tab == SBMenuTabSkin) {
+        sbm_add_section_header_locked(sbm_loc("APPEARANCE (CLIENT ONLY)", "TRANG PHỤC (CHỈ MÌNH THẤY)"), &y, svW, tc);
+        sbm_add_switch_locked(tab, "Enable Mod Skin", "Bật Mod Skin", "SkinModEnable", NO, &y, svW, tc);
+
+        double cardH = 84.0;
+        uint64_t infoCard = sbm_alloc_init_frame("UIView", CGRectMake(10, y, svW - 20, cardH));
+        if (r_is_objc_ptr(infoCard)) {
+            sbm_set_bg_color_obj(infoCard, tc->cardBgColor);
+            uint64_t cl = r_msg2_main(infoCard, "layer", 0, 0, 0, 0);
+            sbm_set_corner(cl, 11.0, YES);
+            sbm_set_border_cg(cl, 0.8, tc->cardBorderCG);
+
+            BOOL vi = sbm_is_vi();
+            uint64_t stLbl = sbm_alloc_init_frame("UILabel", CGRectMake(12, 8, svW - 44, 30));
+            if (r_is_objc_ptr(stLbl)) {
+                sbm_set_label_font(stLbl, 11.5, UIFontWeightBold);
+                sbm_set_label_color_obj(stLbl, tc->accentColor);
+                r_msg2_main(stLbl, "setNumberOfLines:", 2, 0, 0, 0);
+                NSString *stTxt = CosmeticCopyStatusText(vi);
+                sbm_set_label_text(stLbl, stTxt.UTF8String ?: "");
+                r_msg2_main(infoCard, "addSubview:", stLbl, 0, 0, 0);
+                g_sbSkinStatusLbl = stLbl;
+            }
+
+            uint64_t sumLbl = sbm_alloc_init_frame("UILabel", CGRectMake(12, 40, svW - 44, 38));
+            if (r_is_objc_ptr(sumLbl)) {
+                sbm_set_label_font(sumLbl, 11.0, UIFontWeightMedium);
+                sbm_set_label_color_obj(sumLbl, tc->textColor);
+                r_msg2_main(sumLbl, "setNumberOfLines:", 2, 0, 0, 0);
+                NSString *sumTxt = CosmeticCopySummaryText(vi);
+                sbm_set_label_text(sumLbl, sumTxt.UTF8String ?: "");
+                r_msg2_main(infoCard, "addSubview:", sumLbl, 0, 0, 0);
+                g_sbSkinSummaryLbl = sumLbl;
+            }
+            g_sbSkinSyncedRev = CosmeticStatusRevision();
+
+            r_msg2_main(g_sbActiveBuildContent, "addSubview:", infoCard, 0, 0, 0);
+            sbm_release_main(infoCard);
+            y += cardH + 8.0;
+        }
+
+        sbm_add_action_btn_locked("Capture Worn / Preview IDs", "Lấy ID đang mặc / thử", kSBTagSkinCaptureBtn, &y, svW, tc);
+        sbm_add_action_btn_locked("Paste IDs from Clipboard", "Dán ID từ Clipboard", kSBTagSkinPasteBtn, &y, svW, tc);
+        sbm_add_action_btn_locked("Apply Skin", "Áp dụng Skin", kSBTagSkinApplyBtn, &y, svW, tc);
+        sbm_add_action_btn_locked("Restore Default Outfit", "Khôi phục đồ gốc", kSBTagSkinRestoreBtn, &y, svW, tc);
     } else {
         sbm_add_section_header_locked(sbm_loc("SETTINGS", "CÀI ĐẶT"), &y, svW, tc);
         sbm_add_switch_locked(tab, "Hide Screenshot/Recording", "Ẩn khi chụp & quay màn hình", "StreamerMode", NO, &y, svW, tc);
@@ -1401,8 +1460,25 @@ static void sbm_build_tab_locked(SBMenuTab tab) {
     g_sbActiveBuildContent = 0;
 }
 
+static void sbm_sync_skin_labels_locked(void) {
+    if (!g_sbPanelBuilt || !sbm_session_ok()) return;
+    BOOL vi = sbm_is_vi();
+    if (r_is_objc_ptr(g_sbSkinStatusLbl)) {
+        NSString *st = CosmeticCopyStatusText(vi);
+        sbm_set_label_text(g_sbSkinStatusLbl, st.UTF8String ?: "");
+    }
+    if (r_is_objc_ptr(g_sbSkinSummaryLbl)) {
+        NSString *sum = CosmeticCopySummaryText(vi);
+        sbm_set_label_text(g_sbSkinSummaryLbl, sum.UTF8String ?: "");
+    }
+    g_sbSkinSyncedRev = CosmeticStatusRevision();
+}
+
 static void sbm_sync_tab_controls_locked(SBMenuTab tab) {
     if (!g_sbPanelBuilt || !sbm_session_ok()) return;
+    if (tab == SBMenuTabSkin) {
+        sbm_sync_skin_labels_locked();
+    }
     for (int i = 0; i < g_bindingCount; i++) {
         SBControlBinding *b = &g_bindings[i];
         if ((SBMenuTab)b->tab != tab || !r_is_objc_ptr(b->control)) continue;
@@ -1735,6 +1811,30 @@ static void sbm_handle_button_tap_locked(NSInteger tag) {
         sbm_select_tab_locked((SBMenuTab)(tag - kSBTagTabBase));
         return;
     }
+    if (tag == kSBTagSkinCaptureBtn) {
+        CosmeticRequestCapture();
+        g_sbFastUntilUS = sbm_now_us() + 1200000ULL;
+        return;
+    }
+    if (tag == kSBTagSkinPasteBtn) {
+        CosmeticImportFromPasteboard();
+        sbm_sync_skin_labels_locked();
+        return;
+    }
+    if (tag == kSBTagSkinApplyBtn) {
+        CosmeticRequestApply();
+        sbm_sync_tab_controls_locked(SBMenuTabSkin);
+        ESPSyncFromPrefs();
+        g_sbFastUntilUS = sbm_now_us() + 1200000ULL;
+        return;
+    }
+    if (tag == kSBTagSkinRestoreBtn) {
+        CosmeticRequestRestore();
+        sbm_sync_tab_controls_locked(SBMenuTabSkin);
+        ESPSyncFromPrefs();
+        g_sbFastUntilUS = sbm_now_us() + 1200000ULL;
+        return;
+    }
 }
 
 static void sbm_handle_control_event_locked(SBControlBinding *b) {
@@ -1918,6 +2018,11 @@ static void sbm_poll_step(void) {
             // Spaced 250ms background slice so overlay rendering keeps top priority.
             sbm_prebuild_step_locked();
             g_sbNextPrebuildUS = sbm_now_us() + 250000ULL;
+        }
+
+        if (g_sbPanelExpanded && g_activeTab == SBMenuTabSkin &&
+            CosmeticStatusRevision() != g_sbSkinSyncedRev) {
+            sbm_sync_tab_controls_locked(SBMenuTabSkin);
         }
 
         int wantOrient = sbm_desired_orient_code_locked(NO);
@@ -2239,6 +2344,8 @@ void SBoardMenuForgetLocalStateEx(BOOL allowRemote) {
             sbm_release_main(g_sbTabBtns[i]);
             g_sbTabBtns[i] = 0;
         }
+        sbm_release_main(g_sbSkinStatusLbl);
+        sbm_release_main(g_sbSkinSummaryLbl);
         sbm_release_main(g_sbMenuRoot);
         sbm_release_main(g_sbEventQueue);
         sbm_release_main(g_sbMenuWin);
@@ -2266,6 +2373,9 @@ void SBoardMenuForgetLocalStateEx(BOOL allowRemote) {
     g_sbHeaderTitle = 0;
     g_sbCloseBtn = 0;
     g_sbSidebar = 0;
+    g_sbSkinStatusLbl = 0;
+    g_sbSkinSummaryLbl = 0;
+    g_sbSkinSyncedRev = 0;
     for (int i = 0; i < SBMenuTabCount; i++) g_sbTabBtns[i] = 0;
     g_sbPanelBuilt = NO;
     g_sbPanelExpanded = NO;

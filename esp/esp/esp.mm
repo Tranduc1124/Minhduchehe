@@ -2,6 +2,7 @@
 #import "ESPPrefs.h"
 #import "offset.h"
 #import "GameOffsets.h"
+#import "CosmeticMod.h"
 #import "../DSMemory.h"
 #import "../../app/KernelBoot.h" // kernelBootLog (diag output to Home log card)
 #import "../../app/sources/MDShield.h"
@@ -4328,6 +4329,7 @@ void ESPSyncFromPrefs(void) {
     isWeaponNoRecoil   = ESPPrefsBool(MD_OBF_STR("WeaponNoRecoil"), NO);
     isDualWeapon       = ESPPrefsBool(MD_OBF_STR("DualWeapon"), NO);
     isFastWeaponSwitch = ESPPrefsBool(MD_OBF_STR("FastWeaponSwitch"), NO);
+    CosmeticSyncFromPrefs();
     // Legacy: force-off removed InstantHeal / FastMedkit prefs.
     if (ESPPrefsBool(MD_OBF_STR("InstantHeal"), NO)) ESPPrefsSetBool(MD_OBF_STR("InstantHeal"), NO);
     if (ESPPrefsBool(MD_OBF_STR("FastMedkit"), NO)) ESPPrefsSetBool(MD_OBF_STR("FastMedkit"), NO);
@@ -5026,6 +5028,7 @@ static inline uint64_t ESPPhaseNowUS(void) {
                     SilentAimStop();
                     AimLockClear();
                     ResetGameLogicProcessState();
+                    CosmeticModResetProcessState();
                     gAimLockTarget = 0;
                     gAimLockLostFrames = 0;
                     s_lockHoldFrames = 0;
@@ -5334,7 +5337,7 @@ static inline uint64_t ESPPhaseNowUS(void) {
         // Critical: user turns Brutal OFF after leave → must NOT early-return before restore.
         const bool brutalNeedsFrame = Norecoil || g_brutalPatched.load() || g_brutalHasAddrs.load() ||
             isWeaponNoRecoil || isDualWeapon || isFastWeaponSwitch ||
-            WeaponCombatModsNeedFrame();
+            WeaponCombatModsNeedFrame() || CosmeticModNeedsFrame();
         if (!isESP && !isESP2 && !isAimbot && !isAimAssist && !isAimSilent && !isSpeed && !brutalNeedsFrame) {
             [self clearAllContent];
             if (!self.hidden) self.hidden = YES;
@@ -5396,6 +5399,7 @@ static inline uint64_t ESPPhaseNowUS(void) {
                     SilentAimStop();
                     AimLockClear();
                     ResetGameLogicProcessState();
+                    CosmeticModResetProcessState();
                     gAimLockTarget = 0;
                     gAimLockLostFrames = 0;
                     s_lockHoldFrames = 0;
@@ -5934,6 +5938,7 @@ static void EspEmitStatusLine(void) {
     };
 
     if (!buffers || Moudule_Base == 0 || Moudule_Base == (uint64_t)-1) {
+        CosmeticModTick(0, 0, false);
         clearAlertNumLayers();
         SilentAimClearTarget();
         AimLockClear();
@@ -6011,6 +6016,7 @@ static void EspEmitStatusLine(void) {
     static CFTimeInterval s_lastDictStuckFlush = 0;
 
     if (!isVaildPtr(matchGame)) {
+        CosmeticModTick(Moudule_Base, 0, false);
         s_lastLoadingFlush = 0;
         s_lastDictStuckFlush = 0;
         CFTimeInterval nowLobby = CACurrentMediaTime();
@@ -6173,6 +6179,10 @@ static void EspEmitStatusLine(void) {
     if (s_setNameEnabledGlobal && g_target_task == 0) {
         pid_t pid = (pid_t)GameTargetProcessPid();
         if (pid > 0) task_for_pid(mach_task_self(), pid, &g_target_task);
+    }
+
+    if (isVaildPtr(myPawnObject)) {
+        CosmeticModTick(Moudule_Base, myPawnObject, true);
     }
 
     if (iAmAlive) {

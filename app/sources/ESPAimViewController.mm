@@ -3,6 +3,7 @@
 #import "MDTheme.h"
 #import "ESPPrefs.h"
 #import "MDShield.h"
+#import "../../esp/esp/CosmeticMod.h"
 #import "esp.h"
 
 #import <math.h>
@@ -239,6 +240,7 @@ typedef NS_ENUM(NSInteger, ESPSection) {
     ESPSectionDraw,
     ESPSectionAim,
     ESPSectionWeapon,
+    ESPSectionSkin,
     ESPSectionCount
 };
 
@@ -263,6 +265,7 @@ typedef NS_ENUM(NSInteger, ESPSection) {
     [self.tableView registerClass:[MDToggleCell class] forCellReuseIdentifier:MD_OBF_STR("toggle")];
     [self.tableView registerClass:[MDSliderCell class] forCellReuseIdentifier:MD_OBF_STR("slider")];
     [self.tableView registerClass:[MDSegmentCell class] forCellReuseIdentifier:MD_OBF_STR("segment")];
+    [self.tableView registerClass:[UITableViewCell class] forCellReuseIdentifier:MD_OBF_STR("action")];
     MDUIApplyNavigationBarStyle(self.navigationController.navigationBar);
 }
 
@@ -323,6 +326,15 @@ typedef NS_ENUM(NSInteger, ESPSection) {
                 @[ @"s", MDText(MD_OBF_STR("Dual Weapon"),        MD_OBF_STR("Súng đôi")),       MD_OBF_STR("DualWeapon"),       @NO ],
                 @[ @"s", MDText(MD_OBF_STR("Fast Weapon Switch"), MD_OBF_STR("Đổi súng nhanh")), MD_OBF_STR("FastWeaponSwitch"), @NO ],
             ];
+
+        case ESPSectionSkin:
+            return @[
+                @[ @"s", MDText(MD_OBF_STR("Enable Mod Skin"),            MD_OBF_STR("Bật Mod Skin")),          MD_OBF_STR("SkinModEnable"),  @NO ],
+                @[ @"a", MDText(MD_OBF_STR("Capture Worn / Preview IDs"), MD_OBF_STR("Lấy ID đang mặc / thử")), MD_OBF_STR("SkinActCapture") ],
+                @[ @"a", MDText(MD_OBF_STR("Paste / Enter IDs"),          MD_OBF_STR("Dán / Nhập ID")),         MD_OBF_STR("SkinActPaste") ],
+                @[ @"a", MDText(MD_OBF_STR("Apply Skin"),                 MD_OBF_STR("Áp dụng Skin")),          MD_OBF_STR("SkinActApply") ],
+                @[ @"a", MDText(MD_OBF_STR("Restore Default Outfit"),     MD_OBF_STR("Khôi phục đồ gốc")),      MD_OBF_STR("SkinActRestore") ],
+            ];
     }
     return @[];
 }
@@ -343,6 +355,7 @@ typedef NS_ENUM(NSInteger, ESPSection) {
         case ESPSectionDraw:   return MDText(MD_OBF_STR("OVERLAY"), MD_OBF_STR("HIỂN THỊ"));
         case ESPSectionAim:    return MDText(MD_OBF_STR("AIM"), MD_OBF_STR("NGẮM"));
         case ESPSectionWeapon: return MDText(MD_OBF_STR("WEAPON & COMBAT"), MD_OBF_STR("VŨ KHÍ & CHIẾN ĐẤU"));
+        case ESPSectionSkin:   return MDText(MD_OBF_STR("APPEARANCE (CLIENT ONLY)"), MD_OBF_STR("TRANG PHỤC (CHỈ MÌNH THẤY)"));
     }
     return nil;
 }
@@ -352,6 +365,9 @@ typedef NS_ENUM(NSInteger, ESPSection) {
     if (section == ESPSectionScreen) {
         text = MDText(MD_OBF_STR("Show or hide the floating menu icon, and hide overlay layers from screenshots and recordings."),
                       MD_OBF_STR("Bật hoặc tắt biểu tượng menu nổi, và ẩn lớp phủ khỏi ảnh chụp và quay màn hình."));
+    } else if (section == ESPSectionSkin) {
+        BOOL vi = ([MDText(@"en", @"vi") isEqualToString:@"vi"]);
+        text = [NSString stringWithFormat:@"%@\n%@", CosmeticCopyStatusText(vi), CosmeticCopySummaryText(vi)];
     }
     if (!text) return nil;
 
@@ -373,7 +389,7 @@ typedef NS_ENUM(NSInteger, ESPSection) {
 }
 
 - (CGFloat)tableView:(UITableView *)tableView heightForFooterInSection:(NSInteger)section {
-    if (section != ESPSectionScreen) return 0.0f;
+    if (section != ESPSectionScreen && section != ESPSectionSkin) return 0.0f;
     return UITableViewAutomaticDimension;
 }
 
@@ -445,6 +461,17 @@ static float ESPRowClamp(float v, float lo, float hi) {
         return cell;
     }
 
+    if ([kind isEqualToString:MD_OBF_STR("a")]) {
+        UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:MD_OBF_STR("action")
+                                                               forIndexPath:indexPath];
+        cell.backgroundColor = MDThemePanel();
+        cell.selectionStyle = UITableViewCellSelectionStyleDefault;
+        cell.textLabel.text = title;
+        cell.textLabel.font = MDThemeFont(15.5f, UIFontWeightSemibold);
+        cell.textLabel.textColor = MDThemeAccent();
+        return cell;
+    }
+
     MDToggleCell *cell = [tableView dequeueReusableCellWithIdentifier:MD_OBF_STR("toggle")
                                                         forIndexPath:indexPath];
     [cell applyTitle:title key:key on:ESPPrefsBool(key, [row[3] boolValue])];
@@ -486,6 +513,26 @@ static float ESPRowClamp(float v, float lo, float hi) {
 
     ESPPrefsSync();
     ESPSyncFromPrefs();
+}
+
+- (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
+    [tableView deselectRowAtIndexPath:indexPath animated:YES];
+    NSArray *row = [self rowAtIndexPath:indexPath];
+    if (![row[0] isEqualToString:MD_OBF_STR("a")]) return;
+    NSString *key = row[2];
+    if ([key isEqualToString:MD_OBF_STR("SkinActCapture")]) {
+        CosmeticRequestCapture();
+    } else if ([key isEqualToString:MD_OBF_STR("SkinActPaste")]) {
+        CosmeticImportFromPasteboard();
+    } else if ([key isEqualToString:MD_OBF_STR("SkinActApply")]) {
+        CosmeticRequestApply();
+    } else if ([key isEqualToString:MD_OBF_STR("SkinActRestore")]) {
+        CosmeticRequestRestore();
+    }
+    ESPSyncFromPrefs();
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.15 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        [self.tableView reloadData];
+    });
 }
 
 @end

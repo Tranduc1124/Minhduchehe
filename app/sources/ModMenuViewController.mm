@@ -2,6 +2,7 @@
 #import "MDBrand.h"
 #import "esp.h"
 #import "ESPPrefs.h"
+#import "../../esp/esp/CosmeticMod.h"
 #import "menu.h"
 #import "mahoa.h"
 #import <UIKit/UIKit.h>
@@ -242,7 +243,8 @@ static UIImage *MDSymbol(NSString *name, CGFloat pointSize) {
 static const CGFloat kSegmentTrackTag = 9101;
 static const CGFloat kSegmentLabelTag = 9201;
 static const NSInteger kMultiSelectTrackTag = 9111;
-static const NSInteger kTabCount = 4;
+static const NSInteger kTabCount = 5;
+static const NSInteger kSkinActionTagBase = 9501; // 1=Capture, 2=Paste, 3=Apply, 4=Restore
 
 static const void *kSegCellsKey = &kSegCellsKey;
 static const void *kSegComboPrefsKey = &kSegComboPrefsKey;
@@ -355,7 +357,8 @@ typedef NS_ENUM(NSInteger, MenuTab) {
     MenuTabESP = 0,
     MenuTabAimbot = 1,
     MenuTabOther = 2,
-    MenuTabSettings = 3
+    MenuTabSkin = 3,
+    MenuTabSettings = 4
 };
 
 @interface HTHMenuSecureWrapper : UITextField
@@ -418,6 +421,10 @@ typedef NS_ENUM(NSInteger, MenuTab) {
 @property (nonatomic, weak) UISwitch *pendingSwitch;
 @property (nonatomic, weak) UISlider *activeSlider;
 @property (nonatomic, weak) UIView *pendingSegment;
+@property (nonatomic, weak) UIButton *pendingSkinBtn;
+@property (nonatomic, strong) UILabel *skinStatusLabel;
+@property (nonatomic, strong) UILabel *skinSummaryLabel;
+@property (nonatomic, assign) uint32_t lastSkinRev;
 @property (nonatomic, weak) UIView *pendingColorSwatch;
 @property (nonatomic, weak) UIView *activeSpectrumBoard; // spectrum drag target
 @end
@@ -495,6 +502,12 @@ typedef NS_ENUM(NSInteger, MenuTab) {
         if (!self.view.hidden) self.view.hidden = YES;
     } else {
         if (self.view.hidden) self.view.hidden = NO;
+    }
+
+    if (self.currentTab == MenuTabSkin && CosmeticStatusRevision() != self.lastSkinRev) {
+        self.lastSkinRev = CosmeticStatusRevision();
+        if (self.skinStatusLabel) self.skinStatusLabel.text = CosmeticCopyStatusText(self.isVietnamese);
+        if (self.skinSummaryLabel) self.skinSummaryLabel.text = CosmeticCopySummaryText(self.isVietnamese);
     }
 }
 
@@ -774,12 +787,13 @@ typedef NS_ENUM(NSInteger, MenuTab) {
         @(oxorany("ESP")),
         @(oxorany("Silent")),
         @(oxorany("Other")),
+        [self localized:@(oxorany("Skin")) viText:@(oxorany("Trang phục"))],
         @(oxorany("Settings"))
     ];
-    // Match HTML demo: eye / crosshairs / wand-magic-sparkles / sliders
-    NSArray *tabFA = @[ @"eye", @"crosshairs", @"wand", @"sliders" ];
-    CGFloat tabH = 48.0f;
-    CGFloat tabGap = 6.0f;
+    // Match HTML demo: eye / crosshairs / wand-magic-sparkles / palette / sliders
+    NSArray *tabFA = @[ @"eye", @"crosshairs", @"wand", @"palette", @"sliders" ];
+    CGFloat tabH = 40.0f;
+    CGFloat tabGap = 5.0f;
     CGFloat topPad = 4.0f;
     CGFloat bottomPad = 12.0f;
 
@@ -1526,6 +1540,58 @@ typedef NS_ENUM(NSInteger, MenuTab) {
         // slider). The feature is gone from the engine, so the rows are gone too
         // rather than left toggling a pref nothing reads.
 
+    } else if (tab == MenuTabSkin) {
+        addSectionHeader([self localized:@(oxorany("Appearance (Client Only)")) viText:@(oxorany("Trang phục (Chỉ mình thấy)"))]);
+        addSwitchRow([self localized:@(oxorany("Enable Mod Skin")) viText:@(oxorany("Bật Mod Skin"))], @(oxorany("SkinModEnable")), NO);
+
+        UIView *infoCard = [[UIView alloc] initWithFrame:CGRectMake(10, y, contentWidth - 20, 86.0f)];
+        infoCard.backgroundColor = MDPanel2();
+        infoCard.layer.cornerRadius = 12.0f;
+        infoCard.layer.borderWidth = 1.0f;
+        infoCard.layer.borderColor = MDLine().CGColor;
+        infoCard.clipsToBounds = YES;
+
+        UILabel *stLbl = [[UILabel alloc] initWithFrame:CGRectMake(12, 8, contentWidth - 44, 30)];
+        stLbl.font = MDFont(11.5f, UIFontWeightBold);
+        stLbl.textColor = MDAccent();
+        stLbl.numberOfLines = 2;
+        stLbl.text = CosmeticCopyStatusText(self.isVietnamese);
+        [infoCard addSubview:stLbl];
+        self.skinStatusLabel = stLbl;
+
+        UILabel *sumLbl = [[UILabel alloc] initWithFrame:CGRectMake(12, 40, contentWidth - 44, 40)];
+        sumLbl.font = MDFont(11.0f, UIFontWeightMedium);
+        sumLbl.textColor = MDText();
+        sumLbl.numberOfLines = 2;
+        sumLbl.text = CosmeticCopySummaryText(self.isVietnamese);
+        [infoCard addSubview:sumLbl];
+        self.skinSummaryLabel = sumLbl;
+        self.lastSkinRev = CosmeticStatusRevision();
+
+        [_contentContainer addSubview:infoCard];
+        y += 94.0f;
+
+        void (^addSkinBtn)(NSString *, NSInteger) = ^(NSString *title, NSInteger btnTag) {
+            UIButton *b = [UIButton buttonWithType:UIButtonTypeCustom];
+            b.frame = CGRectMake(10, y, contentWidth - 20, 40.0f);
+            b.backgroundColor = MDPanel2();
+            b.layer.cornerRadius = 11.0f;
+            b.layer.borderWidth = 1.0f;
+            b.layer.borderColor = MDAccentSoft(0.35f).CGColor;
+            b.tag = btnTag;
+            [b setTitle:title forState:UIControlStateNormal];
+            [b setTitleColor:MDText() forState:UIControlStateNormal];
+            b.titleLabel.font = MDFont(13.0f, UIFontWeightBold);
+            b.userInteractionEnabled = NO;
+            [self->_contentContainer addSubview:b];
+            y += 48.0f;
+        };
+
+        addSkinBtn([self localized:@(oxorany("Capture Worn / Preview IDs")) viText:@(oxorany("Lấy ID đang mặc / thử"))], kSkinActionTagBase + 0);
+        addSkinBtn([self localized:@(oxorany("Paste IDs from Clipboard")) viText:@(oxorany("Dán ID từ Clipboard"))], kSkinActionTagBase + 1);
+        addSkinBtn([self localized:@(oxorany("Apply Skin")) viText:@(oxorany("Áp dụng Skin"))], kSkinActionTagBase + 2);
+        addSkinBtn([self localized:@(oxorany("Restore Default Outfit")) viText:@(oxorany("Khôi phục đồ gốc"))], kSkinActionTagBase + 3);
+
     } else if (tab == MenuTabSettings) {
         addSectionHeader([self localized:@(oxorany("Menu Mode")) viText:@(oxorany("Chế Độ Menu"))]);
         NSArray *menuOpts = @[@(oxorany("Menu Pro ( Lag ) ")), @(oxorany("Menu Lite ( No Lag )"))];
@@ -2220,6 +2286,24 @@ typedef NS_ENUM(NSInteger, MenuTab) {
     }
 }
 
+- (void)handleSkinButtonTap:(NSInteger)tag {
+    if (tag == kSkinActionTagBase + 0) {
+        CosmeticRequestCapture();
+    } else if (tag == kSkinActionTagBase + 1) {
+        CosmeticImportFromPasteboard();
+    } else if (tag == kSkinActionTagBase + 2) {
+        CosmeticRequestApply();
+        if (self.currentTab == MenuTabSkin) [self loadTabContent:self.currentTab];
+    } else if (tag == kSkinActionTagBase + 3) {
+        CosmeticRequestRestore();
+        if (self.currentTab == MenuTabSkin) [self loadTabContent:self.currentTab];
+    }
+    ESPSyncFromPrefs();
+    self.lastSkinRev = CosmeticStatusRevision();
+    if (self.skinStatusLabel) self.skinStatusLabel.text = CosmeticCopyStatusText(self.isVietnamese);
+    if (self.skinSummaryLabel) self.skinSummaryLabel.text = CosmeticCopySummaryText(self.isVietnamese);
+}
+
 - (void)tabButtonTapped:(UIButton *)sender {
     MenuTab tab = (MenuTab)sender.tag;
     if (tab == self.currentTab) return;
@@ -2382,6 +2466,7 @@ typedef NS_ENUM(NSInteger, MenuTab) {
         _pendingSwitch = nil;
         _pendingSegment = nil;
         _pendingColorSwatch = nil;
+        _pendingSkinBtn = nil;
         _activeSlider = nil;
         _activeSpectrumBoard = nil;
         _pendingTabIdx = -1;
@@ -2478,7 +2563,12 @@ typedef NS_ENUM(NSInteger, MenuTab) {
                     }
                 }
 
-                if (!_pendingSwitch && (!_pendingSegment) && (!_activeSlider) && (!_pendingColorSwatch)) {
+                if (!_pendingSwitch && [rowView isKindOfClass:[UIButton class]] &&
+                    rowView.tag >= kSkinActionTagBase && rowView.tag < kSkinActionTagBase + 4) {
+                    _pendingSkinBtn = (UIButton *)rowView;
+                }
+
+                if (!_pendingSwitch && (!_pendingSegment) && (!_activeSlider) && (!_pendingColorSwatch) && (!_pendingSkinBtn)) {
                     for (UIView *sub in _contentContainer.subviews) {
                         if ([sub isKindOfClass:[UISlider class]] && CGRectContainsPoint(sub.frame, inContent)) {
                             _activeSlider = (UISlider *)sub;
@@ -2616,6 +2706,8 @@ typedef NS_ENUM(NSInteger, MenuTab) {
                 NSInteger idx = _pendingColorSwatch.tag - kColorSwatchBaseTag;
                 NSString *prefix = objc_getAssociatedObject(_pendingColorSwatch, kColorPrefixKey);
                 [self applyColorPreset:idx forPrefix:prefix];
+            } else if (_pendingSkinBtn) {
+                [self handleSkinButtonTap:_pendingSkinBtn.tag];
             }
         }
 
@@ -2660,6 +2752,7 @@ typedef NS_ENUM(NSInteger, MenuTab) {
         _pendingSwitch = nil;
         _pendingSegment = nil;
         _pendingColorSwatch = nil;
+        _pendingSkinBtn = nil;
         _activeSlider = nil;
         _activeSpectrumBoard = nil;
         _pendingTabIdx = -1;

@@ -239,3 +239,7 @@
 #define MAX_kWeaponCombineType 0
 #define MAX_kRepCombineType 0
 
+// Cosmetic / Outfit TypeInfos — unverified on MAX 2.132.1 (isolated to 0 so target skips safely)
+#define MAX_kUIMaleAvatarTypeInfo 0            // FILL: COW.UIMaleAvatar_TypeInfo RVA from MAX script.json
+#define MAX_kUIModelManagerSingletonTypeInfo 0 // FILL: SingletonModule<UIModelManager>_TypeInfo RVA from MAX script.json
+

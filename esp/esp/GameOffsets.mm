@@ -225,6 +225,31 @@ static constexpr GameOffsets kOffsetsFF = {
     .WeaponGunFeelCtrl = 0x320,     // 1.135.1: LLKBKJNHFAO gun-feel controller
     .WeaponCombineType = 0x488,     // 1.135.1: LLKBKJNHFAO.OCHKILJGAMA
     .RepCombineType = 0x238,        // 1.135.1: UGCWeaponRepItem.<CombineType>k__BackingField
+    .UIMaleAvatarTypeInfo = 0xBA0F1A8,            // 1.135.1: COW.UIMaleAvatar_TypeInfo
+    .UIModelManagerSingletonTypeInfo = 0xBA8B100, // 1.135.1: GCommon.SingletonModule<UIModelManager>_TypeInfo
+    .UIMaleAvatarLocalAvatar = 0x0,
+    .UIAvatarReady = 0xB8,
+    .UIAvatarPendingBuild = 0xBD,
+    .UIAvatarResetOnEnable = 0xF0,
+    .UIStatedInternalState = 0x3B8,
+    .UIStatedCurrentState = 0x3C0,
+    .UIStatedSlotClothes = 0x90,
+    .UIAvatarStateAvatarId = 0x10,
+    .UIAvatarStateSkinColor = 0x1C,
+    .UIAvatarStateClothes = 0x28,
+    .WardrobeItemId = 0x30,
+    .WardrobeItemType = 0x34,
+    .UIModelMgrModelLists = 0x20,
+    .UIModelAvatarCurrent = 0x38,
+    .UIModelAvatarDataDirty = 0x10,
+    .UIModelAvatarDataId = 0x14,
+    .UIModelAvatarDataIsFemale = 0x18,
+    .UIModelAvatarDataSkinColor = 0x1C,
+    .UIModelAvatarDataClothDict = 0x28,
+    .AvatarMgrPAvatarData = 0xC0,
+    .PAvatarDataAvatarId = 0x10,
+    .PAvatarDataSkinColor = 0x14,
+    .PAvatarDataClothes = 0x18,
 };
 
 // Target-profile MAX — values from offsetmax.h
@@ -442,6 +467,31 @@ static constexpr GameOffsets kOffsetsFFMax = {
     .WeaponGunFeelCtrl = MAX_kWeaponGunFeelCtrl,
     .WeaponCombineType = MAX_kWeaponCombineType,
     .RepCombineType = MAX_kRepCombineType,
+    .UIMaleAvatarTypeInfo = MAX_kUIMaleAvatarTypeInfo,
+    .UIModelManagerSingletonTypeInfo = MAX_kUIModelManagerSingletonTypeInfo,
+    .UIMaleAvatarLocalAvatar = 0,
+    .UIAvatarReady = 0,
+    .UIAvatarPendingBuild = 0,
+    .UIAvatarResetOnEnable = 0,
+    .UIStatedInternalState = 0,
+    .UIStatedCurrentState = 0,
+    .UIStatedSlotClothes = 0,
+    .UIAvatarStateAvatarId = 0,
+    .UIAvatarStateSkinColor = 0,
+    .UIAvatarStateClothes = 0,
+    .WardrobeItemId = 0,
+    .WardrobeItemType = 0,
+    .UIModelMgrModelLists = 0,
+    .UIModelAvatarCurrent = 0,
+    .UIModelAvatarDataDirty = 0,
+    .UIModelAvatarDataId = 0,
+    .UIModelAvatarDataIsFemale = 0,
+    .UIModelAvatarDataSkinColor = 0,
+    .UIModelAvatarDataClothDict = 0,
+    .AvatarMgrPAvatarData = 0,
+    .PAvatarDataAvatarId = 0,
+    .PAvatarDataSkinColor = 0,
+    .PAvatarDataClothes = 0,
 };
 
 // Target-profile Global 1.135.1 (com.dts.freefireth) — verified from supplied IPA binary/metadata.
@@ -451,6 +501,8 @@ static constexpr GameOffsets kOffsetsFFGlobal = []() constexpr {
     g.AimAssistTypeInfo  = 0xBA152C0; // COW.GamePlay.OJEPLDGCFEF_TypeInfo
     g.GameVarDefTypeInfo = 0xBA0F658; // COW.GameVarDef_TypeInfo
     g.HitInfoTypeInfo    = 0xBA12090; // COW.GamePlay.JNHPMNJDKEN_TypeInfo
+    g.UIMaleAvatarTypeInfo = 0;            // FILL: COW.UIMaleAvatar_TypeInfo RVA from Global script.json
+    g.UIModelManagerSingletonTypeInfo = 0; // FILL: SingletonModule<UIModelManager>_TypeInfo RVA from Global script.json
     return g;
 }();
 
