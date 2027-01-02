@@ -182,8 +182,6 @@ extern int aimMode;
 
 extern bool isStreamerMode;
 extern bool isAimAssist;
-extern bool isBioAim;
-extern int bioAimPreset;
 
 
 extern UIColor *colorBox;

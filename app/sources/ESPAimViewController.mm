@@ -3,214 +3,9 @@
 #import "MDTheme.h"
 #import "ESPPrefs.h"
 #import "MDShield.h"
-#import "../../esp/esp/CosmeticMod.h"
 #import "esp.h"
 
 #import <math.h>
-
-#pragma mark - Game Skin Catalog Browser
-
-@interface MDSkinCatalogViewController : UIViewController <UITableViewDataSource, UITableViewDelegate, UISearchResultsUpdating>
-@property (nonatomic, strong) UITableView *tableView;
-@property (nonatomic, strong) UISegmentedControl *catSegment;
-@property (nonatomic, strong) UILabel *bannerLabel;
-@property (nonatomic, strong) NSArray<NSDictionary *> *items;
-@property (nonatomic, copy) NSString *searchText;
-@property (nonatomic, assign) NSInteger selectedCategorySlot;
-@property (nonatomic, strong) NSTimer *pollTimer;
-@property (nonatomic, assign) uint32_t lastRev;
-@end
-
-@implementation MDSkinCatalogViewController
-
-static const NSInteger kCatalogCatSlots[] = { 0, 12, 3, 4, 5, 11, 1, 8, 13 };
-
-- (BOOL)isVI {
-    return [MDText(@"en", @"vi") isEqualToString:@"vi"];
-}
-
-- (void)viewDidLoad {
-    [super viewDidLoad];
-    BOOL vi = [self isVI];
-    self.title = vi ? MD_OBF_STR("Bảng ID Skin Game") : MD_OBF_STR("Game Skin ID Table");
-    self.view.backgroundColor = MDThemeBg();
-
-    self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc]
-        initWithTitle:(vi ? MD_OBF_STR("Tải bảng ID") : MD_OBF_STR("Fetch IDs"))
-                style:UIBarButtonItemStylePlain
-               target:self
-               action:@selector(fetchTapped)];
-
-    NSArray *cats = vi
-        ? @[ @"Tất cả", @"Bộ", @"Áo", @"Quần", @"Giày", @"Tóc", @"Mũ", @"Mặt", @"Balo" ]
-        : @[ @"All", @"Set", @"Top", @"Legs", @"Shoes", @"Hair", @"Hat", @"Mask", @"Bag" ];
-    _catSegment = [[UISegmentedControl alloc] initWithItems:cats];
-    _catSegment.selectedSegmentIndex = 0;
-    _catSegment.translatesAutoresizingMaskIntoConstraints = NO;
-    [_catSegment addTarget:self action:@selector(catChanged:) forControlEvents:UIControlEventValueChanged];
-    if (@available(iOS 13.0, *)) {
-        _catSegment.selectedSegmentTintColor = MDThemeAccent();
-        [_catSegment setTitleTextAttributes:@{ NSForegroundColorAttributeName: UIColor.whiteColor }
-                                   forState:UIControlStateSelected];
-    }
-
-    _bannerLabel = [[UILabel alloc] initWithFrame:CGRectZero];
-    _bannerLabel.font = MDThemeFont(12.5f, UIFontWeightSemibold);
-    _bannerLabel.textColor = MDThemeAccent();
-    _bannerLabel.numberOfLines = 2;
-    _bannerLabel.translatesAutoresizingMaskIntoConstraints = NO;
-
-    _tableView = [[UITableView alloc] initWithFrame:CGRectZero style:UITableViewStyleInsetGrouped];
-    _tableView.dataSource = self;
-    _tableView.delegate = self;
-    _tableView.backgroundColor = MDThemeBg();
-    _tableView.translatesAutoresizingMaskIntoConstraints = NO;
-
-    [self.view addSubview:_catSegment];
-    [self.view addSubview:_bannerLabel];
-    [self.view addSubview:_tableView];
-
-    UILayoutGuide *g = self.view.safeAreaLayoutGuide;
-    [NSLayoutConstraint activateConstraints:@[
-        [_catSegment.topAnchor constraintEqualToAnchor:g.topAnchor constant:8.0f],
-        [_catSegment.leadingAnchor constraintEqualToAnchor:g.leadingAnchor constant:12.0f],
-        [_catSegment.trailingAnchor constraintEqualToAnchor:g.trailingAnchor constant:-12.0f],
-        [_catSegment.heightAnchor constraintEqualToConstant:32.0f],
-
-        [_bannerLabel.topAnchor constraintEqualToAnchor:_catSegment.bottomAnchor constant:6.0f],
-        [_bannerLabel.leadingAnchor constraintEqualToAnchor:g.leadingAnchor constant:16.0f],
-        [_bannerLabel.trailingAnchor constraintEqualToAnchor:g.trailingAnchor constant:-16.0f],
-
-        [_tableView.topAnchor constraintEqualToAnchor:_bannerLabel.bottomAnchor constant:6.0f],
-        [_tableView.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
-        [_tableView.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
-        [_tableView.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor],
-    ]];
-
-    UISearchController *sc = [[UISearchController alloc] initWithSearchResultsController:nil];
-    sc.searchResultsUpdater = self;
-    sc.obscuresBackgroundDuringPresentation = NO;
-    sc.searchBar.placeholder = vi ? MD_OBF_STR("Tìm tên hoặc ID (VD: 203000...)") : MD_OBF_STR("Search name or ID...");
-    self.navigationItem.searchController = sc;
-    self.navigationItem.hidesSearchBarWhenScrolling = NO;
-    self.definesPresentationContext = YES;
-
-    _selectedCategorySlot = 0;
-    _lastRev = 0;
-    if (CosmeticCatalogTotalCount() < 50 && !CosmeticCatalogIsScanning()) {
-        CosmeticRequestScanCatalog();
-    }
-    [self reloadCatalog];
-
-    __weak __typeof(self) ws = self;
-    _pollTimer = [NSTimer scheduledTimerWithTimeInterval:0.5 repeats:YES block:^(NSTimer * _Nonnull t) {
-        (void)t;
-        uint32_t rev = CosmeticStatusRevision();
-        if (rev != ws.lastRev) {
-            [ws reloadCatalog];
-        }
-    }];
-}
-
-- (void)dealloc {
-    [_pollTimer invalidate];
-}
-
-- (void)fetchTapped {
-    CosmeticRequestScanCatalog();
-    [self reloadCatalog];
-}
-
-- (void)catChanged:(UISegmentedControl *)seg {
-    NSInteger idx = seg.selectedSegmentIndex;
-    if (idx < 0 || idx >= (NSInteger)(sizeof(kCatalogCatSlots) / sizeof(kCatalogCatSlots[0]))) idx = 0;
-    _selectedCategorySlot = kCatalogCatSlots[idx];
-    [self reloadCatalog];
-}
-
-- (void)updateSearchResultsForSearchController:(UISearchController *)searchController {
-    _searchText = searchController.searchBar.text ?: @"";
-    [self reloadCatalog];
-}
-
-- (void)reloadCatalog {
-    BOOL vi = [self isVI];
-    _lastRev = CosmeticStatusRevision();
-    _items = CosmeticLoadCatalogItems(_selectedCategorySlot, _searchText, vi);
-    NSInteger total = CosmeticCatalogTotalCount();
-    NSString *st = CosmeticCopyStatusText(vi);
-    _bannerLabel.text = [NSString stringWithFormat:@"%@ (%ld / %ld)", st, (long)_items.count, (long)total];
-    [_tableView reloadData];
-}
-
-- (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
-    return (NSInteger)_items.count;
-}
-
-- (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
-    static NSString *kCellId = @"SkinCatRow";
-    UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:kCellId];
-    if (!cell) {
-        cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:kCellId];
-        cell.backgroundColor = MDThemePanel();
-        UIButton *applyBtn = [UIButton buttonWithType:UIButtonTypeSystem];
-        applyBtn.frame = CGRectMake(0, 0, 74, 30);
-        applyBtn.layer.cornerRadius = 8.0f;
-        applyBtn.backgroundColor = [MDThemeAccent() colorWithAlphaComponent:0.16f];
-        applyBtn.titleLabel.font = MDThemeFont(12.5f, UIFontWeightBold);
-        [applyBtn setTitleColor:MDThemeAccent() forState:UIControlStateNormal];
-        [applyBtn addTarget:self action:@selector(applyButtonTapped:) forControlEvents:UIControlEventTouchUpInside];
-        cell.accessoryView = applyBtn;
-    }
-
-    BOOL vi = [self isVI];
-    NSDictionary *d = _items[indexPath.row];
-    uint32_t itemId = [d[@"itemId"] unsignedIntValue];
-    NSInteger slot = [d[@"slot"] integerValue];
-    NSString *nm = d[@"name"];
-    NSString *slotName = CosmeticSlotDisplayName(slot, vi);
-    cell.textLabel.font = MDThemeFont(14.5f, UIFontWeightSemibold);
-    cell.textLabel.textColor = MDThemeText();
-    cell.textLabel.text = (nm.length > 0) ? nm : [NSString stringWithFormat:@"%@ #%u", slotName, itemId];
-    cell.detailTextLabel.font = MDThemeFont(12.0f, UIFontWeightMedium);
-    cell.detailTextLabel.textColor = MDThemeMuted();
-    cell.detailTextLabel.text = [NSString stringWithFormat:@"%@ • ID: %u", slotName, itemId];
-
-    UIButton *btn = (UIButton *)cell.accessoryView;
-    btn.tag = indexPath.row;
-    [btn setTitle:(vi ? MD_OBF_STR("Áp dụng") : MD_OBF_STR("Apply")) forState:UIControlStateNormal];
-    return cell;
-}
-
-- (void)applyButtonTapped:(UIButton *)sender {
-    NSInteger row = sender.tag;
-    if (row >= 0 && row < (NSInteger)_items.count) {
-        [self equipCatalogRow:_items[row]];
-    }
-}
-
-- (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
-    [tableView deselectRowAtIndexPath:indexPath animated:YES];
-    if (indexPath.row < (NSInteger)_items.count) {
-        [self equipCatalogRow:_items[indexPath.row]];
-    }
-}
-
-- (void)equipCatalogRow:(NSDictionary *)itemDict {
-    NSInteger slot = [itemDict[@"slot"] integerValue];
-    BOOL clearOthers = (slot == 12);
-    CosmeticApplyCatalogItem(itemDict, clearOthers);
-    ESPSyncFromPrefs();
-    BOOL vi = [self isVI];
-    NSString *nm = itemDict[@"name"];
-    uint32_t itemId = [itemDict[@"itemId"] unsignedIntValue];
-    _bannerLabel.text = [NSString stringWithFormat:@"%@: %@ (#%u)",
-                         vi ? MD_OBF_STR("Đã áp dụng") : MD_OBF_STR("Applied"),
-                         nm.length > 0 ? nm : CosmeticSlotDisplayName(slot, vi),
-                         itemId];
-}
-
-@end
 
 #pragma mark - Switch row
 
@@ -444,7 +239,6 @@ typedef NS_ENUM(NSInteger, ESPSection) {
     ESPSectionDraw,
     ESPSectionAim,
     ESPSectionWeapon,
-    ESPSectionSkin,
     ESPSectionCount
 };
 
@@ -469,7 +263,6 @@ typedef NS_ENUM(NSInteger, ESPSection) {
     [self.tableView registerClass:[MDToggleCell class] forCellReuseIdentifier:MD_OBF_STR("toggle")];
     [self.tableView registerClass:[MDSliderCell class] forCellReuseIdentifier:MD_OBF_STR("slider")];
     [self.tableView registerClass:[MDSegmentCell class] forCellReuseIdentifier:MD_OBF_STR("segment")];
-    [self.tableView registerClass:[UITableViewCell class] forCellReuseIdentifier:MD_OBF_STR("action")];
     MDUIApplyNavigationBarStyle(self.navigationController.navigationBar);
 }
 
@@ -509,9 +302,6 @@ typedef NS_ENUM(NSInteger, ESPSection) {
 
         case ESPSectionAim:
             return @[
-                @[ @"s", MDText(MD_OBF_STR("Bio Aim (Drag HS)"), MD_OBF_STR("Bio Aim (Vuốt tâm)")),     MD_OBF_STR("BioAim"),        @NO ],
-                @[ MD_OBF_STR("g"), MDText(MD_OBF_STR("Bio Aim Mode"), MD_OBF_STR("Chế độ Bio Aim")),    MD_OBF_STR("BioAimPreset"),  @(1.0f),
-                   @[ MDText(MD_OBF_STR("Legit"), MD_OBF_STR("Legit")), MDText(MD_OBF_STR("Drag HS"), MD_OBF_STR("Vuốt tâm")), MDText(MD_OBF_STR("Subtle"), MD_OBF_STR("Nhẹ")) ] ],
                 @[ @"s", MDText(MD_OBF_STR("FOV Circle"),        MD_OBF_STR("Vòng FOV")),               MD_OBF_STR("ShowFovCircle"), @YES ],
                 @[ @"l", MDText(MD_OBF_STR("FOV Size"),          MD_OBF_STR("Kích thước FOV")),         MD_OBF_STR("FovSize"),       @(10.0f), @(190.0f), @(120.0f) ],
                 @[ @"s", MDText(MD_OBF_STR("Aim Silent"),        MD_OBF_STR("Aim Silent")),             MD_OBF_STR("AimSilent"),     @NO ],
@@ -533,22 +323,6 @@ typedef NS_ENUM(NSInteger, ESPSection) {
                 @[ @"s", MDText(MD_OBF_STR("Dual Weapon"),        MD_OBF_STR("Súng đôi")),       MD_OBF_STR("DualWeapon"),       @NO ],
                 @[ @"s", MDText(MD_OBF_STR("Fast Weapon Switch"), MD_OBF_STR("Đổi súng nhanh")), MD_OBF_STR("FastWeaponSwitch"), @NO ],
             ];
-
-        case ESPSectionSkin: {
-            NSInteger total = CosmeticCatalogTotalCount();
-            NSString *browseTitle = total > 0
-                ? [NSString stringWithFormat:MDText(MD_OBF_STR("Browse Game Skin Table (%ld IDs)"), MD_OBF_STR("Chọn Skin từ bảng ID (%ld món)")), (long)total]
-                : MDText(MD_OBF_STR("Browse Game Skin Table"), MD_OBF_STR("Mở bảng ID Skin Game"));
-            return @[
-                @[ @"s", MDText(MD_OBF_STR("Enable Mod Skin"),            MD_OBF_STR("Bật Mod Skin")),          MD_OBF_STR("SkinModEnable"),  @NO ],
-                @[ @"a", browseTitle,                                                                            MD_OBF_STR("SkinActCatalog") ],
-                @[ @"a", MDText(MD_OBF_STR("Fetch Full Game ID Table"),   MD_OBF_STR("Lấy toàn bộ bảng ID Game")), MD_OBF_STR("SkinActScan") ],
-                @[ @"a", MDText(MD_OBF_STR("Capture Worn / Preview IDs"), MD_OBF_STR("Lấy ID đang mặc / thử")), MD_OBF_STR("SkinActCapture") ],
-                @[ @"a", MDText(MD_OBF_STR("Paste / Enter IDs"),          MD_OBF_STR("Dán / Nhập ID")),         MD_OBF_STR("SkinActPaste") ],
-                @[ @"a", MDText(MD_OBF_STR("Apply Skin"),                 MD_OBF_STR("Áp dụng Skin")),          MD_OBF_STR("SkinActApply") ],
-                @[ @"a", MDText(MD_OBF_STR("Restore Default Outfit"),     MD_OBF_STR("Khôi phục đồ gốc")),      MD_OBF_STR("SkinActRestore") ],
-            ];
-        }
     }
     return @[];
 }
@@ -569,7 +343,6 @@ typedef NS_ENUM(NSInteger, ESPSection) {
         case ESPSectionDraw:   return MDText(MD_OBF_STR("OVERLAY"), MD_OBF_STR("HIỂN THỊ"));
         case ESPSectionAim:    return MDText(MD_OBF_STR("AIM"), MD_OBF_STR("NGẮM"));
         case ESPSectionWeapon: return MDText(MD_OBF_STR("WEAPON & COMBAT"), MD_OBF_STR("VŨ KHÍ & CHIẾN ĐẤU"));
-        case ESPSectionSkin:   return MDText(MD_OBF_STR("APPEARANCE (CLIENT ONLY)"), MD_OBF_STR("TRANG PHỤC (CHỈ MÌNH THẤY)"));
     }
     return nil;
 }
@@ -579,9 +352,6 @@ typedef NS_ENUM(NSInteger, ESPSection) {
     if (section == ESPSectionScreen) {
         text = MDText(MD_OBF_STR("Show or hide the floating menu icon, and hide overlay layers from screenshots and recordings."),
                       MD_OBF_STR("Bật hoặc tắt biểu tượng menu nổi, và ẩn lớp phủ khỏi ảnh chụp và quay màn hình."));
-    } else if (section == ESPSectionSkin) {
-        BOOL vi = ([MDText(@"en", @"vi") isEqualToString:@"vi"]);
-        text = [NSString stringWithFormat:@"%@\n%@", CosmeticCopyStatusText(vi), CosmeticCopySummaryText(vi)];
     }
     if (!text) return nil;
 
@@ -603,7 +373,7 @@ typedef NS_ENUM(NSInteger, ESPSection) {
 }
 
 - (CGFloat)tableView:(UITableView *)tableView heightForFooterInSection:(NSInteger)section {
-    if (section != ESPSectionScreen && section != ESPSectionSkin) return 0.0f;
+    if (section != ESPSectionScreen) return 0.0f;
     return UITableViewAutomaticDimension;
 }
 
@@ -675,17 +445,6 @@ static float ESPRowClamp(float v, float lo, float hi) {
         return cell;
     }
 
-    if ([kind isEqualToString:MD_OBF_STR("a")]) {
-        UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:MD_OBF_STR("action")
-                                                               forIndexPath:indexPath];
-        cell.backgroundColor = MDThemePanel();
-        cell.selectionStyle = UITableViewCellSelectionStyleDefault;
-        cell.textLabel.text = title;
-        cell.textLabel.font = MDThemeFont(15.5f, UIFontWeightSemibold);
-        cell.textLabel.textColor = MDThemeAccent();
-        return cell;
-    }
-
     MDToggleCell *cell = [tableView dequeueReusableCellWithIdentifier:MD_OBF_STR("toggle")
                                                         forIndexPath:indexPath];
     [cell applyTitle:title key:key on:ESPPrefsBool(key, [row[3] boolValue])];
@@ -727,32 +486,6 @@ static float ESPRowClamp(float v, float lo, float hi) {
 
     ESPPrefsSync();
     ESPSyncFromPrefs();
-}
-
-- (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
-    [tableView deselectRowAtIndexPath:indexPath animated:YES];
-    NSArray *row = [self rowAtIndexPath:indexPath];
-    if (![row[0] isEqualToString:MD_OBF_STR("a")]) return;
-    NSString *key = row[2];
-    if ([key isEqualToString:MD_OBF_STR("SkinActCatalog")]) {
-        MDSkinCatalogViewController *vc = [[MDSkinCatalogViewController alloc] init];
-        [self.navigationController pushViewController:vc animated:YES];
-        return;
-    } else if ([key isEqualToString:MD_OBF_STR("SkinActScan")]) {
-        CosmeticRequestScanCatalog();
-    } else if ([key isEqualToString:MD_OBF_STR("SkinActCapture")]) {
-        CosmeticRequestCapture();
-    } else if ([key isEqualToString:MD_OBF_STR("SkinActPaste")]) {
-        CosmeticImportFromPasteboard();
-    } else if ([key isEqualToString:MD_OBF_STR("SkinActApply")]) {
-        CosmeticRequestApply();
-    } else if ([key isEqualToString:MD_OBF_STR("SkinActRestore")]) {
-        CosmeticRequestRestore();
-    }
-    ESPSyncFromPrefs();
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.15 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        [self.tableView reloadData];
-    });
 }
 
 @end

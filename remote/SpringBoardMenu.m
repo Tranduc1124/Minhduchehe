@@ -12,7 +12,6 @@
 #import "RemoteCall.h"
 #import "remote_objc.h"
 #import "../esp/esp/ESPPrefs.h"
-#import "../esp/esp/CosmeticMod.h"
 #import "../app/sources/MDTheme.h"
 
 extern void ESPSyncFromPrefs(void);
@@ -44,9 +43,8 @@ static const CGFloat kSBSidebarW = 112.0f;
 typedef NS_ENUM(NSInteger, SBMenuTab) {
     SBMenuTabESP = 0,
     SBMenuTabAim = 1,
-    SBMenuTabSkin = 2,
-    SBMenuTabSetting = 3,
-    SBMenuTabCount = 4
+    SBMenuTabSetting = 2,
+    SBMenuTabCount = 3
 };
 
 enum {
@@ -54,18 +52,10 @@ enum {
     kSBTagPanelHeader  = 1010,
     kSBTagCloseBtn     = 1011,
     kSBTagCollapseBtn  = 1012,
-    kSBTagSkinCaptureBtn = 1020,
-    kSBTagSkinPasteBtn   = 1021,
-    kSBTagSkinApplyBtn   = 1022,
-    kSBTagSkinRestoreBtn = 1023,
-    kSBTagSkinScanBtn    = 1024,
-    kSBTagSkinPrevBtn    = 1025,
-    kSBTagSkinNextBtn    = 1026,
-    kSBTagTabBase      = 1100, // +0..3
+    kSBTagTabBase      = 1100, // +0..2
     kSBTagSwitchBase   = 2000, // +idx
     kSBTagSliderBase   = 3000, // +idx
     kSBTagSegBase      = 4000, // +idx
-    kSBTagSkinItemBase = 5000, // +0..11
 };
 
 typedef enum {
@@ -118,19 +108,16 @@ static uint64_t g_sbHeaderGrip = 0;
 static uint64_t g_sbHeaderTitle = 0;
 static uint64_t g_sbCloseBtn = 0;
 static uint64_t g_sbSidebar = 0;
-static uint64_t g_sbTabBtns[SBMenuTabCount] = { 0, 0, 0, 0 };
+static uint64_t g_sbTabBtns[SBMenuTabCount] = { 0, 0, 0 };
 static uint64_t g_sbIconPanObj = 0;
 static uint64_t g_sbHeaderPanObj = 0;
 static uint64_t g_sbSidebarPanObj = 0;
 
 // Per-tab cached scroll containers (pre-built incrementally while idle, switched via setHidden:).
-static uint64_t g_sbTabScrolls[SBMenuTabCount] = { 0, 0, 0, 0 };
-static uint64_t g_sbTabContents[SBMenuTabCount] = { 0, 0, 0, 0 };
-static BOOL     g_sbTabBuilt[SBMenuTabCount] = { NO, NO, NO, NO };
+static uint64_t g_sbTabScrolls[SBMenuTabCount] = { 0, 0, 0 };
+static uint64_t g_sbTabContents[SBMenuTabCount] = { 0, 0, 0 };
+static BOOL     g_sbTabBuilt[SBMenuTabCount] = { NO, NO, NO };
 static uint64_t g_sbActiveBuildContent = 0;
-static uint64_t g_sbSkinStatusLbl = 0;
-static uint64_t g_sbSkinSummaryLbl = 0;
-static uint32_t g_sbSkinSyncedRev = 0;
 
 // Session style caches (eliminate repeated UIColor/UIFont/"continuous" RPCs).
 #define SBM_FONT_CACHE_MAX 12
@@ -180,12 +167,6 @@ static SBMFastPan g_iconPan = { 0 };
 static SBMFastPan g_headerPan = { 0 };
 static BOOL g_loggedPanOnce = NO;
 static BOOL g_loggedPanelPanOnce = NO;
-
-static NSInteger g_sbSkinPage = 0;
-static NSInteger g_sbSkinLastCatalogCount = -1;
-static NSArray<NSDictionary *> *g_sbSkinPageItems = nil;
-static const NSInteger kSBSkinPageSize = 12;
-static const NSInteger kSBSkinCatSlots[] = { 0, 12, 3, 4, 5, 11, 1, 8, 13 };
 
 static SBControlBinding g_bindings[SB_MAX_BINDINGS];
 static int g_bindingCount = 0;
@@ -1278,8 +1259,8 @@ static void sbm_refresh_theme_and_sidebar_locked(void) {
         sbm_set_bg_color(g_sbSidebar, light ? 0.92 : 0.05, light ? 0.90 : 0.04, light ? 0.93 : 0.07, light ? 0.45 : 0.42);
     }
 
-    static const char *const kTabsEN[SBMenuTabCount] = { "ESP", "Aim", "Skin", "Settings" };
-    static const char *const kTabsVI[SBMenuTabCount] = { "ESP", "Ngắm", "Trang phục", "Cài đặt" };
+    static const char *const kTabsEN[SBMenuTabCount] = { "ESP", "Aim", "Settings" };
+    static const char *const kTabsVI[SBMenuTabCount] = { "ESP", "Ngắm", "Cài đặt" };
     for (int i = 0; i < SBMenuTabCount; i++) {
         uint64_t tb = g_sbTabBtns[i];
         if (!r_is_objc_ptr(tb)) continue;
@@ -1305,8 +1286,6 @@ static void sbm_invalidate_all_tabs_locked(BOOL allowRemote) {
             sbm_release_main(g_bindings[i].control);
             sbm_release_main(g_bindings[i].valueLbl);
         }
-        sbm_release_main(g_sbSkinStatusLbl);
-        sbm_release_main(g_sbSkinSummaryLbl);
     } else {
         for (int t = 0; t < SBMenuTabCount; t++) {
             g_sbTabScrolls[t] = 0;
@@ -1314,9 +1293,6 @@ static void sbm_invalidate_all_tabs_locked(BOOL allowRemote) {
             g_sbTabBuilt[t] = NO;
         }
     }
-    g_sbSkinStatusLbl = 0;
-    g_sbSkinSummaryLbl = 0;
-    g_sbSkinSyncedRev = 0;
     g_sbActiveBuildContent = 0;
     memset(g_bindings, 0, sizeof(g_bindings));
     g_bindingCount = 0;
@@ -1377,11 +1353,6 @@ static void sbm_build_tab_locked(SBMenuTab tab) {
                               10.0f, 500.0f, 150.0f, NO, YES, NO, &y, svW, tc);
     } else if (tab == SBMenuTabAim) {
         sbm_add_section_header_locked(sbm_loc("AIM", "NGẮM"), &y, svW, tc);
-        sbm_add_switch_locked(tab, "Bio Aim (Drag HS)", "Bio Aim (Vuốt tâm)", "BioAim", NO, &y, svW, tc);
-        sbm_add_segment_locked(tab, "Bio Aim Mode", "Chế độ Bio Aim", "BioAimPreset",
-                               sbm_is_vi() ? @[@"Legit", @"Vuốt tâm", @"Nhẹ"] : @[@"Legit", @"Drag HS", @"Subtle"],
-                               (int)ESPPrefsFloat(@"BioAimPreset", 1.0f),
-                               &y, svW, tc);
         sbm_add_switch_locked(tab, "FOV Circle", "Vòng FOV", "ShowFovCircle", YES, &y, svW, tc);
         sbm_add_slider_locked(tab, "FOV Size", "Kích thước FOV", "FovSize",
                               10.0f, 190.0f, 120.0f, NO, NO, YES, &y, svW, tc);
@@ -1407,164 +1378,6 @@ static void sbm_build_tab_locked(SBMenuTab tab) {
         sbm_add_switch_locked(tab, "No Recoil", "Không giật", "WeaponNoRecoil", NO, &y, svW, tc);
         sbm_add_switch_locked(tab, "Dual Weapon", "Súng đôi", "DualWeapon", NO, &y, svW, tc);
         sbm_add_switch_locked(tab, "Fast Weapon Switch", "Đổi súng nhanh", "FastWeaponSwitch", NO, &y, svW, tc);
-    } else if (tab == SBMenuTabSkin) {
-        sbm_add_section_header_locked(sbm_loc("APPEARANCE (CLIENT ONLY)", "TRANG PHỤC (CHỈ MÌNH THẤY)"), &y, svW, tc);
-        sbm_add_switch_locked(tab, "Enable Mod Skin", "Bật Mod Skin", "SkinModEnable", NO, &y, svW, tc);
-
-        double cardH = 84.0;
-        uint64_t infoCard = sbm_alloc_init_frame("UIView", CGRectMake(10, y, svW - 20, cardH));
-        if (r_is_objc_ptr(infoCard)) {
-            sbm_set_bg_color_obj(infoCard, tc->cardBgColor);
-            uint64_t cl = r_msg2_main(infoCard, "layer", 0, 0, 0, 0);
-            sbm_set_corner(cl, 11.0, YES);
-            sbm_set_border_cg(cl, 0.8, tc->cardBorderCG);
-
-            BOOL vi = sbm_is_vi();
-            uint64_t stLbl = sbm_alloc_init_frame("UILabel", CGRectMake(12, 8, svW - 44, 30));
-            if (r_is_objc_ptr(stLbl)) {
-                sbm_set_label_font(stLbl, 11.5, UIFontWeightBold);
-                sbm_set_label_color_obj(stLbl, tc->accentColor);
-                r_msg2_main(stLbl, "setNumberOfLines:", 2, 0, 0, 0);
-                NSString *stTxt = CosmeticCopyStatusText(vi);
-                sbm_set_label_text(stLbl, stTxt.UTF8String ?: "");
-                r_msg2_main(infoCard, "addSubview:", stLbl, 0, 0, 0);
-                g_sbSkinStatusLbl = stLbl;
-            }
-
-            uint64_t sumLbl = sbm_alloc_init_frame("UILabel", CGRectMake(12, 40, svW - 44, 38));
-            if (r_is_objc_ptr(sumLbl)) {
-                sbm_set_label_font(sumLbl, 11.0, UIFontWeightMedium);
-                sbm_set_label_color_obj(sumLbl, tc->textColor);
-                r_msg2_main(sumLbl, "setNumberOfLines:", 2, 0, 0, 0);
-                NSString *sumTxt = CosmeticCopySummaryText(vi);
-                sbm_set_label_text(sumLbl, sumTxt.UTF8String ?: "");
-                r_msg2_main(infoCard, "addSubview:", sumLbl, 0, 0, 0);
-                g_sbSkinSummaryLbl = sumLbl;
-            }
-            g_sbSkinSyncedRev = CosmeticStatusRevision();
-
-            r_msg2_main(g_sbActiveBuildContent, "addSubview:", infoCard, 0, 0, 0);
-            sbm_release_main(infoCard);
-            y += cardH + 8.0;
-        }
-
-        sbm_add_action_btn_locked("Fetch Full Game ID Table", "Lấy toàn bộ bảng ID Game", kSBTagSkinScanBtn, &y, svW, tc);
-        sbm_add_action_btn_locked("Capture Worn / Preview IDs", "Lấy ID đang mặc / thử", kSBTagSkinCaptureBtn, &y, svW, tc);
-        sbm_add_action_btn_locked("Paste IDs from Clipboard", "Dán ID từ Clipboard", kSBTagSkinPasteBtn, &y, svW, tc);
-        sbm_add_action_btn_locked("Apply Skin", "Áp dụng Skin", kSBTagSkinApplyBtn, &y, svW, tc);
-        sbm_add_action_btn_locked("Restore Default Outfit", "Khôi phục đồ gốc", kSBTagSkinRestoreBtn, &y, svW, tc);
-
-        sbm_add_section_header_locked(sbm_loc("GAME SKIN TABLE", "BẢNG ID SKIN GAME"), &y, svW, tc);
-        NSInteger catIdx = (NSInteger)ESPPrefsFloat(@"SkinCatalogCat", 0.0f);
-        if (catIdx < 0 || catIdx >= (NSInteger)(sizeof(kSBSkinCatSlots) / sizeof(kSBSkinCatSlots[0]))) catIdx = 0;
-        sbm_add_segment_locked(tab, "Category", "Phân loại", "SkinCatalogCat",
-                               sbm_is_vi()
-                                   ? @[@"Tất cả", @"Bộ", @"Áo", @"Quần", @"Giày", @"Tóc", @"Mũ", @"Mặt", @"Balo"]
-                                   : @[@"All", @"Set", @"Top", @"Legs", @"Shoes", @"Hair", @"Hat", @"Mask", @"Bag"],
-                               (int)catIdx, &y, svW, tc);
-
-        NSArray<NSDictionary *> *allCat = CosmeticLoadCatalogItems(kSBSkinCatSlots[catIdx], nil, sbm_is_vi());
-        g_sbSkinLastCatalogCount = CosmeticCatalogTotalCount();
-        NSInteger totalPages = MAX(1, ((NSInteger)allCat.count + kSBSkinPageSize - 1) / kSBSkinPageSize);
-        if (g_sbSkinPage < 0) g_sbSkinPage = 0;
-        if (g_sbSkinPage >= totalPages) g_sbSkinPage = totalPages - 1;
-
-        double navH = 34.0;
-        uint64_t prevBtn = sbm_alloc_init_frame("UIButton", CGRectMake(10, y, 64, navH));
-        if (r_is_objc_ptr(prevBtn)) {
-            sbm_set_bg_color_obj(prevBtn, tc->cardBgColor);
-            sbm_set_corner(r_msg2_main(prevBtn, "layer", 0,0,0,0), 9.0, YES);
-            sbm_set_border_cg(r_msg2_main(prevBtn, "layer", 0,0,0,0), 0.8, tc->cardBorderCG);
-            sbm_set_btn_title(prevBtn, "<");
-            sbm_set_btn_title_color_obj(prevBtn, tc->textColor);
-            r_msg2_main(prevBtn, "setTag:", (uint64_t)kSBTagSkinPrevBtn, 0, 0, 0);
-            sbm_hook_target(prevBtn, UIControlEventTouchUpInside);
-            r_msg2_main(g_sbActiveBuildContent, "addSubview:", prevBtn, 0, 0, 0);
-            sbm_release_main(prevBtn);
-        }
-        uint64_t nextBtn = sbm_alloc_init_frame("UIButton", CGRectMake(svW - 74.0, y, 64, navH));
-        if (r_is_objc_ptr(nextBtn)) {
-            sbm_set_bg_color_obj(nextBtn, tc->cardBgColor);
-            sbm_set_corner(r_msg2_main(nextBtn, "layer", 0,0,0,0), 9.0, YES);
-            sbm_set_border_cg(r_msg2_main(nextBtn, "layer", 0,0,0,0), 0.8, tc->cardBorderCG);
-            sbm_set_btn_title(nextBtn, ">");
-            sbm_set_btn_title_color_obj(nextBtn, tc->textColor);
-            r_msg2_main(nextBtn, "setTag:", (uint64_t)kSBTagSkinNextBtn, 0, 0, 0);
-            sbm_hook_target(nextBtn, UIControlEventTouchUpInside);
-            r_msg2_main(g_sbActiveBuildContent, "addSubview:", nextBtn, 0, 0, 0);
-            sbm_release_main(nextBtn);
-        }
-        uint64_t pgLbl = sbm_alloc_init_frame("UILabel", CGRectMake(78, y, svW - 156, navH));
-        if (r_is_objc_ptr(pgLbl)) {
-            char pbuf[64];
-            snprintf(pbuf, sizeof(pbuf), "%ld / %ld  (%ld)",
-                     (long)(g_sbSkinPage + 1), (long)totalPages, (long)allCat.count);
-            sbm_set_label_font(pgLbl, 11.5, UIFontWeightSemibold);
-            sbm_set_label_color_obj(pgLbl, tc->tabUnselTextColor);
-            r_msg2_main(pgLbl, "setTextAlignment:", 1, 0, 0, 0);
-            sbm_set_label_text(pgLbl, pbuf);
-            r_msg2_main(g_sbActiveBuildContent, "addSubview:", pgLbl, 0, 0, 0);
-            sbm_release_main(pgLbl);
-        }
-        y += navH + 7.0;
-
-        NSInteger startIdx = g_sbSkinPage * kSBSkinPageSize;
-        NSInteger endIdx = MIN((NSInteger)allCat.count, startIdx + kSBSkinPageSize);
-        NSMutableArray<NSDictionary *> *pageArr = [NSMutableArray array];
-        BOOL vi = sbm_is_vi();
-        for (NSInteger ci = startIdx; ci < endIdx; ci++) {
-            NSDictionary *d = allCat[ci];
-            [pageArr addObject:d];
-            uint32_t iid = [d[@"itemId"] unsignedIntValue];
-            NSInteger sl = [d[@"slot"] integerValue];
-            NSString *nm = d[@"name"];
-            NSString *slName = CosmeticSlotDisplayName(sl, vi);
-            NSString *rowTitle = (nm.length > 0) ? nm : [NSString stringWithFormat:@"%@ #%u", slName, iid];
-            NSString *rowSub = [NSString stringWithFormat:@"[%@] ID: %u", slName, iid];
-
-            double rowH = 44.0;
-            uint64_t rowCard = sbm_alloc_init_frame("UIView", CGRectMake(10, y, svW - 20, rowH));
-            if (r_is_objc_ptr(rowCard)) {
-                sbm_set_bg_color_obj(rowCard, tc->cardBgColor);
-                uint64_t rl = r_msg2_main(rowCard, "layer", 0,0,0,0);
-                sbm_set_corner(rl, 10.0, YES);
-                sbm_set_border_cg(rl, 0.8, tc->cardBorderCG);
-
-                uint64_t tl = sbm_alloc_init_frame("UILabel", CGRectMake(10, 5, svW - 114, 17));
-                if (r_is_objc_ptr(tl)) {
-                    sbm_set_label_font(tl, 11.5, UIFontWeightSemibold);
-                    sbm_set_label_color_obj(tl, tc->textColor);
-                    sbm_set_label_text(tl, rowTitle.UTF8String ?: "");
-                    r_msg2_main(rowCard, "addSubview:", tl, 0, 0, 0);
-                    sbm_release_main(tl);
-                }
-                uint64_t slLbl = sbm_alloc_init_frame("UILabel", CGRectMake(10, 23, svW - 114, 15));
-                if (r_is_objc_ptr(slLbl)) {
-                    sbm_set_label_font(slLbl, 10.5, UIFontWeightMedium);
-                    sbm_set_label_color_obj(slLbl, tc->tabUnselTextColor);
-                    sbm_set_label_text(slLbl, rowSub.UTF8String ?: "");
-                    r_msg2_main(rowCard, "addSubview:", slLbl, 0, 0, 0);
-                    sbm_release_main(slLbl);
-                }
-                uint64_t apBtn = sbm_alloc_init_frame("UIButton", CGRectMake(svW - 96.0, 8.0, 68.0, 28.0));
-                if (r_is_objc_ptr(apBtn)) {
-                    sbm_set_bg_color_obj(apBtn, tc->actionBgColor);
-                    sbm_set_corner(r_msg2_main(apBtn, "layer", 0,0,0,0), 8.0, YES);
-                    sbm_set_border_cg(r_msg2_main(apBtn, "layer", 0,0,0,0), 0.8, tc->actionBorderCG);
-                    sbm_set_btn_title(apBtn, vi ? "Áp dụng" : "Apply");
-                    sbm_set_label_font(r_msg2_main(apBtn, "titleLabel", 0,0,0,0), 11.0, UIFontWeightBold);
-                    sbm_set_btn_title_color_obj(apBtn, tc->actionTextColor);
-                    r_msg2_main(apBtn, "setTag:", (uint64_t)(kSBTagSkinItemBase + (ci - startIdx)), 0, 0, 0);
-                    sbm_hook_target(apBtn, UIControlEventTouchUpInside);
-                    r_msg2_main(rowCard, "addSubview:", apBtn, 0, 0, 0);
-                    sbm_release_main(apBtn);
-                }
-                r_msg2_main(g_sbActiveBuildContent, "addSubview:", rowCard, 0, 0, 0);
-                sbm_release_main(rowCard);
-            }
-            y += rowH + 5.0;
-        }
-        g_sbSkinPageItems = pageArr;
     } else {
         sbm_add_section_header_locked(sbm_loc("SETTINGS", "CÀI ĐẶT"), &y, svW, tc);
         sbm_add_switch_locked(tab, "Hide Screenshot/Recording", "Ẩn khi chụp & quay màn hình", "StreamerMode", NO, &y, svW, tc);
@@ -1588,25 +1401,8 @@ static void sbm_build_tab_locked(SBMenuTab tab) {
     g_sbActiveBuildContent = 0;
 }
 
-static void sbm_sync_skin_labels_locked(void) {
-    if (!g_sbPanelBuilt || !sbm_session_ok()) return;
-    BOOL vi = sbm_is_vi();
-    if (r_is_objc_ptr(g_sbSkinStatusLbl)) {
-        NSString *st = CosmeticCopyStatusText(vi);
-        sbm_set_label_text(g_sbSkinStatusLbl, st.UTF8String ?: "");
-    }
-    if (r_is_objc_ptr(g_sbSkinSummaryLbl)) {
-        NSString *sum = CosmeticCopySummaryText(vi);
-        sbm_set_label_text(g_sbSkinSummaryLbl, sum.UTF8String ?: "");
-    }
-    g_sbSkinSyncedRev = CosmeticStatusRevision();
-}
-
 static void sbm_sync_tab_controls_locked(SBMenuTab tab) {
     if (!g_sbPanelBuilt || !sbm_session_ok()) return;
-    if (tab == SBMenuTabSkin) {
-        sbm_sync_skin_labels_locked();
-    }
     for (int i = 0; i < g_bindingCount; i++) {
         SBControlBinding *b = &g_bindings[i];
         if ((SBMenuTab)b->tab != tab || !r_is_objc_ptr(b->control)) continue;
@@ -1939,61 +1735,6 @@ static void sbm_handle_button_tap_locked(NSInteger tag) {
         sbm_select_tab_locked((SBMenuTab)(tag - kSBTagTabBase));
         return;
     }
-    if (tag == kSBTagSkinCaptureBtn) {
-        CosmeticRequestCapture();
-        g_sbFastUntilUS = sbm_now_us() + 1200000ULL;
-        return;
-    }
-    if (tag == kSBTagSkinPasteBtn) {
-        CosmeticImportFromPasteboard();
-        sbm_sync_skin_labels_locked();
-        return;
-    }
-    if (tag == kSBTagSkinApplyBtn) {
-        CosmeticRequestApply();
-        sbm_sync_tab_controls_locked(SBMenuTabSkin);
-        ESPSyncFromPrefs();
-        g_sbFastUntilUS = sbm_now_us() + 1200000ULL;
-        return;
-    }
-    if (tag == kSBTagSkinRestoreBtn) {
-        CosmeticRequestRestore();
-        sbm_sync_tab_controls_locked(SBMenuTabSkin);
-        ESPSyncFromPrefs();
-        g_sbFastUntilUS = sbm_now_us() + 1200000ULL;
-        return;
-    }
-    if (tag == kSBTagSkinScanBtn) {
-        CosmeticRequestScanCatalog();
-        g_sbFastUntilUS = sbm_now_us() + 2000000ULL;
-        return;
-    }
-    if (tag == kSBTagSkinPrevBtn) {
-        if (g_sbSkinPage > 0) g_sbSkinPage--;
-        sbm_invalidate_all_tabs_locked(YES);
-        sbm_select_tab_locked(SBMenuTabSkin);
-        g_sbFastUntilUS = sbm_now_us() + 750000ULL;
-        return;
-    }
-    if (tag == kSBTagSkinNextBtn) {
-        g_sbSkinPage++;
-        sbm_invalidate_all_tabs_locked(YES);
-        sbm_select_tab_locked(SBMenuTabSkin);
-        g_sbFastUntilUS = sbm_now_us() + 750000ULL;
-        return;
-    }
-    if (tag >= kSBTagSkinItemBase && tag < kSBTagSkinItemBase + kSBSkinPageSize) {
-        NSInteger idx = tag - kSBTagSkinItemBase;
-        if (idx >= 0 && idx < (NSInteger)g_sbSkinPageItems.count) {
-            NSDictionary *item = g_sbSkinPageItems[idx];
-            NSInteger sl = [item[@"slot"] integerValue];
-            CosmeticApplyCatalogItem(item, sl == 12);
-            ESPSyncFromPrefs();
-            sbm_sync_tab_controls_locked(SBMenuTabSkin);
-            g_sbFastUntilUS = sbm_now_us() + 1200000ULL;
-        }
-        return;
-    }
 }
 
 static void sbm_handle_control_event_locked(SBControlBinding *b) {
@@ -2043,13 +1784,6 @@ static void sbm_handle_control_event_locked(SBControlBinding *b) {
             sbm_refresh_theme_and_sidebar_locked();
             sbm_invalidate_all_tabs_locked(YES);
             sbm_select_tab_locked(g_activeTab);
-            g_sbNextPrebuildUS = sbm_now_us() + 250000ULL;
-        } else if ([k isEqualToString:@"SkinCatalogCat"]) {
-            ESPPrefsSetFloat(k, (float)segIdx);
-            ESPPrefsSync();
-            g_sbSkinPage = 0;
-            sbm_invalidate_all_tabs_locked(YES);
-            sbm_select_tab_locked(SBMenuTabSkin);
             g_sbNextPrebuildUS = sbm_now_us() + 250000ULL;
         } else {
             ESPPrefsSetFloat(k, (float)segIdx);
@@ -2184,16 +1918,6 @@ static void sbm_poll_step(void) {
             // Spaced 250ms background slice so overlay rendering keeps top priority.
             sbm_prebuild_step_locked();
             g_sbNextPrebuildUS = sbm_now_us() + 250000ULL;
-        }
-
-        if (g_sbPanelExpanded && g_activeTab == SBMenuTabSkin &&
-            CosmeticStatusRevision() != g_sbSkinSyncedRev) {
-            if (CosmeticCatalogTotalCount() != g_sbSkinLastCatalogCount) {
-                sbm_invalidate_all_tabs_locked(YES);
-                sbm_select_tab_locked(SBMenuTabSkin);
-            } else {
-                sbm_sync_tab_controls_locked(SBMenuTabSkin);
-            }
         }
 
         int wantOrient = sbm_desired_orient_code_locked(NO);
@@ -2515,8 +2239,6 @@ void SBoardMenuForgetLocalStateEx(BOOL allowRemote) {
             sbm_release_main(g_sbTabBtns[i]);
             g_sbTabBtns[i] = 0;
         }
-        sbm_release_main(g_sbSkinStatusLbl);
-        sbm_release_main(g_sbSkinSummaryLbl);
         sbm_release_main(g_sbMenuRoot);
         sbm_release_main(g_sbEventQueue);
         sbm_release_main(g_sbMenuWin);
@@ -2544,9 +2266,6 @@ void SBoardMenuForgetLocalStateEx(BOOL allowRemote) {
     g_sbHeaderTitle = 0;
     g_sbCloseBtn = 0;
     g_sbSidebar = 0;
-    g_sbSkinStatusLbl = 0;
-    g_sbSkinSummaryLbl = 0;
-    g_sbSkinSyncedRev = 0;
     for (int i = 0; i < SBMenuTabCount; i++) g_sbTabBtns[i] = 0;
     g_sbPanelBuilt = NO;
     g_sbPanelExpanded = NO;
